@@ -34,8 +34,9 @@
 >
 > | 优先级 | Finding | 当前分类 | 行动 |
 > |---|---|---|---|
-> | 1 | P0-RISK-001 | 已确认问题 | 补齐 PnL 生产更新与日亏熔断链 |
+> | 1 | P0-RISK-001 | 已确认问题 | 补齐 PnL 生产更新与日亏熔断链（**M1 进程内接线已授权 2026-10-17；M2 待 HA-007/持久化**） |
 > | 2 | P0-RISK-002 | 已确认问题 | 补齐结算时间注册及 fail-closed |
+> | — | P0-RISK-003 | 新登记 P0（2026-10-17） | 盘中平仓 Realized PnL 风控接入（先设计，**不混入 M1**） |
 > | 3 | P1-RISK-UNIT-001 | 已确认问题 | 统一 shares/USDC 和阻断风控权威（归入 **R6-G1**） |
 > | 4 | P1-010 / B4 | 待验证并发后果 | 消除非原子读改写并补并发测试 |
 > | 5 | B1 / P1-008 | 部分实现 | 完成预留释放回归测试 |
@@ -62,7 +63,7 @@
 
 #### P0-RISK-001 日亏熔断没有接入生产盈亏更新链
 
-- **Status**: ⬜ **OPEN / TODO**（分类：已确认问题）
+- **Status**: ⬜ **OPEN / TODO**（分类：已确认问题）｜**M1 进程内接线已授权（2026-10-17 指令）**
 - **Owner**: 待派（实施者）
 - **确认依据**: `src/fast/risk_engine.rs:1159–1185` `RiskEngine::post_check` 更新持仓、日亏和回撤；`src/grpc/service.rs:416–425` `settle_fill`/`settle_token` 当前**只调用 `FillLedger` 结算**；生产源码搜索**未发现 `post_check` 的生产调用**（找到的外部调用位于测试代码）。
 - **结论**: 日亏熔断实现存在，但**无证据证明真实成交或结算路径会更新日亏状态** → 不能认定为已接入生产。
@@ -72,11 +73,24 @@
   3. 保证重复事件不会重复计入盈亏；
   4. 验证熔断触发后交易执行路径**确实拒绝新订单**；
   5. 明确熔断状态的重启恢复与复位规则。
-- **Allowed Files**: `polymarket-rust/polymarket-rust/src/grpc/service.rs`、`polymarket-rust/polymarket-rust/src/bin/server.rs`（如需）；`risk_engine.rs` 仅限新增 getter / 接线，**阈值与判定逻辑不改**（如确需改动须先申请）
+- **M1/M2 拆分（2026-10-17 架构裁决校准，见设计稿 §18）**:
+  - **M1（本轮授权 — 进程内消费端风控管线接线）**: `MarketEvent::Settlement → ExecutionService::apply_settlement → FillLedger::settle_by_token_with_pnl → RiskEngine::report_pnl → TradingGate/RiskState` 的**纯内存受控闭环**。
+  - **M2（后续阻塞范围 — 生产端到端闭环）**: 依赖 HA-007（UMA 链上轮询 POC-1/2/3）及 PG 运行时持久化接入。
+  - **诚实红线**: M1 完成后 `P0-RISK-001` 整体状态仅可标 **`PARTIAL (M1 In-Memory Wired; Production Source & Persistence BLOCKED)`**，**严禁标记 `VERIFIED` / `CLOSED`**（无上游 UMA 生产事件源时，生产日亏熔断无法自动触发）。
+  - **settlement_ts 内存态硬边界**: `FillLedger` 强制记录权威 `settlement_ts`（废除结算路径 `now_secs()`）；仅当 `settlement_ts` 所属 UTC 日 == 当前 UTC 日才累加今日 `DailyLossLimit`；跨日迟到 → `warn!` + 跳过今日累加（权威归属交后续 PG `accounting_effects`）；`settlement_ts == 0` 或未来异常 → FAIL-CLOSED 拒绝 + `error!`。
+- **Allowed Files**: `polymarket-rust/polymarket-rust/src/grpc/service.rs`、`polymarket-rust/polymarket-rust/src/bin/server.rs`（如需）；`risk_engine.rs` 仅限新增 getter / 接线，**阈值与判定逻辑不改**（如确需改动须先申请）；**M1 特批新增 `fast/fill_records.rs`**（仅新增 `settle_by_token_with_pnl` 返回权威 `(count, pnl_delta)`，不改 accounting 口径）
 - **Forbidden**: `strategy_engine/`、RiskConfig 阈值含义、交易语义、资金控制逻辑
-- **Required Tests**: PnL 生产调用链测试 + 幂等测试 + 熔断触发后拒单测试
+- **Required Tests**: 当日结算熔断闭环 + 跨日迟到结算隔离 + 进程内幂等 + 非法边界 FAIL-CLOSED + mutation（断 `report_pnl` 必 FAILED）
 - **关闭条件**: 生产调用链、幂等测试、熔断触发测试及**独立审查**全部通过。
-- **关联**: 设计稿 `docs/design/settlement_pnl_risk_wiring.md`（Draft v7，待审查；P0-2 UMA POC BLOCKED → 需 HA-007）
+- **关联**: 设计稿 `docs/design/settlement_pnl_risk_wiring.md`（Draft v7，待审查；P0-2 UMA POC BLOCKED → 需 HA-007；**§18 = 2026-10-17 架构裁决校准与 M1 受限实施**）；`docs/R5B_REVIEW_FINDINGS_2026-10-12.md` 不适用（本项为新授权实施）。**M1 不混入 P0-RISK-003（盘中平仓 Realized PnL）。**
+
+#### P0-RISK-003 盘中提前平仓（SELL Fill）Realized PnL 风控接入
+
+- **Status**: ⬜ **OPEN / TODO**（**新登记 P0，2026-10-17**；先设计，**不混入 M1**）
+- **Owner**: 待派
+- **漏洞描述**: `RiskEngine::on_fill`（`risk_engine.rs:1202-1212`）刻意不更新 PnL；`compute_pnl`（`fill_records.rs:291-297`）仅在市场最终 `Settlement` 触发。策略在结算前通过 `SELL` 提前止损平仓（如 $0.40 买入、$0.25 卖出）产生的**真实已实现亏损完全绕过 `DailyLossLimit`**。
+- **处置要求**: 后续里程碑单独设计（FIFO/均价成本 + 平仓盈亏核算 + 风控接入）；**未经设计授权不得仓促修改 FIFO/均价成本逻辑**（涉及风险语义变更）。
+- **Forbidden**: 未授权修改成本核算/风控口径。
 
 #### P0-RISK-002 结算时间未接入生产注册链
 

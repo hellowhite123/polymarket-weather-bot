@@ -247,11 +247,16 @@ impl OrderFill {
         }
     }
 
-    /// 标记结算。
-    fn mark_settled(&mut self, pnl: f64) {
-        self.settled_at = Some(now_secs());
+    /// 标记结算（使用权威结算时间戳，M1 / P0-RISK-001）。
+    fn mark_settled_at(&mut self, pnl: f64, settled_at: u64) {
+        self.settled_at = Some(settled_at);
         self.pnl = Some(pnl);
         self.status = FillStatus::Settled;
+    }
+
+    /// 标记结算。
+    fn mark_settled(&mut self, pnl: f64) {
+        self.mark_settled_at(pnl, now_secs());
     }
 
     /// 标记取消。
@@ -398,15 +403,45 @@ impl FillLedger {
     ///
     /// P1-029：遍历 fill 级历史，每笔 fill 独立计算盈亏并回填（成交价不同，
     /// 盈亏分别计算更精确），再聚合到订单级。返回结算的 fill 笔数。
+    ///
+    /// 兼容包装：内部委托 [`Self::settle_by_token_with_pnl`] 并丢弃 `pnl_delta`；
+    /// 结算路径的权威时间戳请改用 `settle_by_token_with_pnl`（M1 / P0-RISK-001）。
     pub fn settle_by_token(&self, token_id: &str, outcome: f64) -> usize {
+        self.settle_by_token_with_pnl(token_id, outcome, now_secs())
+            .0
+    }
+
+    /// 按 token 批量结算并返回权威 `pnl_delta`（M1 / P0-RISK-001）。
+    ///
+    /// - 只结算 `status == FillStatus::Filled` 的记录（已结算的跳过 → 进程内幂等，
+    ///   重复调用返回 `(0, 0.0)`，不重复累加）；
+    /// - `settled_at` 使用**传入的权威结算时间戳**（不再使用 `now_secs()`）；
+    /// - 返回 `(settled_count, total_pnl_delta)`，`pnl_delta` 为本次新结算 fill 的
+    ///   盈亏合计（权威口径 = [`compute_pnl`]，含 `-fee`，与既有 net 口径一致）。
+    pub fn settle_by_token_with_pnl(
+        &self,
+        token_id: &str,
+        settlement_price: f64,
+        settled_at: u64,
+    ) -> (usize, f64) {
         let mut fills = self.fills.write().unwrap();
         let mut order_pnl: HashMap<String, f64> = HashMap::new();
-        let mut count = 0;
+        let mut total_pnl = 0.0f64;
+        let mut count = 0usize;
         for rec in fills.values_mut() {
             if rec.token_id == token_id && rec.status == FillStatus::Filled {
-                let pnl = compute_pnl(&rec.side, rec.size, rec.filled_price, outcome, rec.fee);
-                rec.mark_settled(pnl);
+                let pnl = compute_pnl(
+                    &rec.side,
+                    rec.size,
+                    rec.filled_price,
+                    settlement_price,
+                    rec.fee,
+                );
+                rec.settled_at = Some(settled_at);
+                rec.pnl = Some(pnl);
+                rec.status = FillStatus::Settled;
                 *order_pnl.entry(rec.order_id.clone()).or_insert(0.0) += pnl;
+                total_pnl += pnl;
                 count += 1;
             }
         }
@@ -415,10 +450,10 @@ impl FillLedger {
         let mut orders = self.orders.write().unwrap();
         for (order_id, pnl) in order_pnl {
             if let Some(o) = orders.get_mut(&order_id) {
-                o.mark_settled(pnl);
+                o.mark_settled_at(pnl, settled_at);
             }
         }
-        count
+        (count, total_pnl)
     }
 
     /// 取消：标记指定订单为已取消（返回是否命中）。
@@ -862,5 +897,53 @@ mod tests {
             (agg.pnl.unwrap() - 23.0).abs() < 1e-9,
             "订单级盈亏应为 23.0"
         );
+    }
+
+    /// M1 / P0-RISK-001：`settle_by_token_with_pnl` 返回权威 `(count, delta)`，
+    /// `settled_at` 使用传入的权威时间戳，且重复调用幂等返回 `(0, 0.0)`。
+    #[test]
+    fn test_settle_by_token_with_pnl_authoritative_ts_and_delta() {
+        let ledger = FillLedger::new();
+        let mut f1 = FillRecord::new(
+            "oa".to_string(),
+            "t".to_string(),
+            "BUY".to_string(),
+            0.5,
+            10.0,
+        );
+        f1.trade_id = "tr1".to_string();
+        f1.mark_filled(0.50, 0.0);
+        ledger.record(f1);
+        let mut f2 = FillRecord::new(
+            "ob".to_string(),
+            "t".to_string(),
+            "SELL".to_string(),
+            0.4,
+            20.0,
+        );
+        f2.trade_id = "tr2".to_string();
+        f2.mark_filled(0.40, 0.0);
+        ledger.record(f2);
+
+        let ts = 1_700_000_000u64; // 权威结算时间戳（非 now_secs()）
+        let (count, delta) = ledger.settle_by_token_with_pnl("t", 1.0, ts);
+        assert_eq!(count, 2);
+        // BUY 10@0.5 → +5.0；SELL 20@0.4 → 20*(0.4-1.0) = -12.0 → 合计 -7.0
+        assert!(
+            (delta + 7.0).abs() < 1e-9,
+            "权威 pnl_delta 应为 -7.0，实际 {}",
+            delta
+        );
+
+        for r in ledger.list() {
+            assert_eq!(r.settled_at, Some(ts), "settled_at 必须为权威时间戳");
+            assert_eq!(r.status, FillStatus::Settled);
+        }
+        assert_eq!(ledger.get("oa").unwrap().settled_at, Some(ts));
+        assert_eq!(ledger.get("ob").unwrap().settled_at, Some(ts));
+
+        // 幂等：二次调用返回 (0, 0.0)
+        let (c2, d2) = ledger.settle_by_token_with_pnl("t", 1.0, ts);
+        assert_eq!((c2, d2), (0, 0.0), "重复结算必须幂等返回 (0, 0.0)");
     }
 }

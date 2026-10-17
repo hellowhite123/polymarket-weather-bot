@@ -6,6 +6,7 @@ use polymarket_rust::fast::risk_engine::{RiskConfig, RiskEngine};
 use polymarket_rust::types::enums::Side;
 
 #[test]
+#[allow(deprecated)] // post_check 仅测试保留：构造存量仓位（M1 起 fill/settlement 路径禁用）
 fn p0_003_position_limit_per_market_rejected() {
     let cfg = RiskConfig {
         max_position_per_market: 500.0,
@@ -26,6 +27,7 @@ fn p0_003_position_limit_per_market_rejected() {
 }
 
 #[test]
+#[allow(deprecated)] // post_check 仅测试保留：构造存量仓位（M1 起 fill/settlement 路径禁用）
 fn p0_003_global_exposure_rejected() {
     let cfg = RiskConfig {
         max_position_per_market: 10_000.0, // 放宽单市场
@@ -45,6 +47,7 @@ fn p0_003_global_exposure_rejected() {
 }
 
 #[test]
+#[allow(deprecated)] // post_check 仅测试保留：构造存量仓位（M1 起 fill/settlement 路径禁用）
 fn p0_003_sell_always_allowed_to_reduce_exposure() {
     let engine = RiskEngine::new(RiskConfig::default());
     engine.post_check("m1", Side::Buy, 400.0, 400.0, 0.0, 10_000.0);

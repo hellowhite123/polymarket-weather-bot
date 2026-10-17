@@ -9,16 +9,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use chrono::Utc;
+use chrono::{TimeZone, Utc};
 use tokio::sync::{broadcast, Mutex};
 use tonic::{Request, Response, Status};
 
 use crate::clob::client::ClobConfig;
 use crate::fast::executor::FastExecutor;
-use crate::fast::fill_records::{compute_slippage, FillLedger, FillRecord};
+use crate::fast::fill_records::{compute_slippage, now_secs, FillLedger, FillRecord};
 use crate::fast::market_events::{MarketEvent, TradeEvent};
 use crate::fast::order_state::OrderStore;
-use crate::fast::risk_engine::RiskEngine;
+use crate::fast::risk_engine::{BreachLevel, RiskEngine};
 use crate::fast::state_sync::{
     InDoubtOrder, InDoubtResolution, RecoveryAction, RecoveryPlan,
 };
@@ -166,6 +166,17 @@ fn derive_price(side: Side, making: &str, taking: &str) -> Option<f64> {
         Side::Buy => maker / taker,
         Side::Sell => taker / maker,
     })
+}
+
+/// 返回 unix 秒对应的 UTC 日（"YYYY-MM-DD"），与 `risk_engine` 内部 `date_util` 口径一致。
+///
+/// M1 / P0-RISK-001：`apply_settlement` 据此判定 `settlement_ts` 是否属于当日，
+/// 仅当日结算才累加今日 `DailyLossLimit`（跨日迟到结算跳过，防错桶）。
+fn utc_day_of(unix_secs: u64) -> String {
+    Utc.timestamp_opt(unix_secs as i64, 0)
+        .single()
+        .map(|dt| dt.format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
 }
 
 /// 执行服务实现。
@@ -422,6 +433,107 @@ impl ExecutionServiceImpl {
     /// 自动结算该市场下所有未结算成交，回填盈亏。返回结算条数。
     pub fn settle_token(&self, token_id: &str, outcome: f64) -> usize {
         self.fill_ledger.settle_by_token(token_id, outcome)
+    }
+
+    /// M1 / P0-RISK-001：结算事件统一入口（进程内受控闭环）。
+    ///
+    /// `MarketEvent::Settlement` 经 `consume_trade_events` 转发至此：
+    /// 1. 入口 FAIL-CLOSED：拒绝 NaN / 超出 `[0,1]` 的 `outcome`、`settlement_ts == 0`、
+    ///    以及未来异常时间戳（> now + 3600s 容差），不触碰任何风控状态；
+    /// 2. `FillLedger::settle_by_token_with_pnl` 结算该市场全部未结算 fill
+    ///    （进程内幂等：已结算 fill 跳过，重复调用返回 `(0, 0.0)`），
+    ///    `settled_at` 使用权威 `settlement_ts`；
+    /// 3. 仅当 `settlement_ts` 所属 UTC 日 == 当前 UTC 日，才将权威 `pnl_delta`
+    ///    上报 `RiskEngine::report_pnl` 并同步 `RiskStateInternal` 投影；
+    ///    跨日迟到结算 → `warn!` + 跳过今日累加（权威归属交后续 PG `accounting_effects`）。
+    ///
+    /// 返回 `(settled_count, pnl_delta)`。
+    pub async fn apply_settlement(
+        &self,
+        token_id: &str,
+        outcome: f64,
+        settlement_ts: u64,
+    ) -> (usize, f64) {
+        // 1. 入口 FAIL-CLOSED 校验
+        if !outcome.is_finite() || !(0.0..=1.0).contains(&outcome) {
+            tracing::error!(
+                "apply_settlement: 非法 outcome={} token={} 拒绝处理（FAIL-CLOSED）",
+                outcome,
+                token_id
+            );
+            return (0, 0.0);
+        }
+        if settlement_ts == 0 {
+            tracing::error!(
+                "apply_settlement: settlement_ts=0 token={} 拒绝处理（FAIL-CLOSED）",
+                token_id
+            );
+            return (0, 0.0);
+        }
+        let now = now_secs();
+        if settlement_ts > now + 3600 {
+            tracing::error!(
+                "apply_settlement: 未来异常 settlement_ts={} (now={}) token={} 拒绝处理（FAIL-CLOSED）",
+                settlement_ts,
+                now,
+                token_id
+            );
+            return (0, 0.0);
+        }
+
+        // 2. 权威结算记账（进程内幂等）
+        let (settled, pnl_delta) =
+            self.fill_ledger
+                .settle_by_token_with_pnl(token_id, outcome, settlement_ts);
+        if settled == 0 {
+            return (0, 0.0);
+        }
+        if !pnl_delta.is_finite() {
+            tracing::error!(
+                "apply_settlement: 非有限 pnl_delta={} token={}，不上报风控（FAIL-CLOSED 告警）",
+                pnl_delta,
+                token_id
+            );
+            return (settled, 0.0);
+        }
+
+        // 3. 同 UTC 日校验（跨日迟到结算不得污染今日日亏熔断）
+        let settle_day = utc_day_of(settlement_ts);
+        let today = utc_day_of(now);
+        if settle_day != today {
+            tracing::warn!(
+                "apply_settlement: 跨日迟到结算 token={} settlement_ts={}（UTC {}，今日 {}）pnl_delta={:.4} —— 跳过今日 DailyLossLimit 累加（权威归属交 PG accounting_effects）",
+                token_id,
+                settlement_ts,
+                settle_day,
+                today,
+                pnl_delta
+            );
+            return (settled, pnl_delta);
+        }
+
+        // 4. 上报日亏风控 + 同步投影
+        if let Some(re) = self.risk_engine.as_ref() {
+            let level = re.report_pnl(pnl_delta);
+            let mut rs = self.risk_state.lock().await;
+            rs.daily_pnl = re.daily_pnl();
+            rs.daily_circuit_breaker = level >= BreachLevel::Restricted;
+            tracing::info!(
+                "apply_settlement: token={} 结算 {} 笔 pnl_delta={:.4} 日亏级别={} daily_pnl={:.2}",
+                token_id,
+                settled,
+                pnl_delta,
+                level,
+                rs.daily_pnl
+            );
+        } else {
+            tracing::error!(
+                "apply_settlement: RiskEngine 未挂载，结算 PnL 无法进入日亏风控（FAIL-CLOSED 告警）token={} pnl_delta={:.4}",
+                token_id,
+                pnl_delta
+            );
+        }
+        (settled, pnl_delta)
     }
 
     /// P1-006：异步成交同步。
@@ -746,7 +858,14 @@ pub async fn consume_trade_events(
             Ok(MarketEvent::Trade(trade)) => {
                 service.on_market_trade(&trade).await;
             }
-            // 非 Trade 事件：当前阶段不处理
+            // M1 / P0-RISK-001：结算事件接入进程内受控闭环
+            //（apply_settlement 内部 FAIL-CLOSED + 同 UTC 日校验 + 进程内幂等）
+            Ok(MarketEvent::Settlement(evt)) => {
+                service
+                    .apply_settlement(&evt.token_id, evt.outcome, evt.settled_at)
+                    .await;
+            }
+            // 其他非 Trade 事件：当前阶段不处理
             Ok(_other) => {}
             // Lagged：channel 仍可用，但丢了事件（可能含成交）——告警后继续
             Err(broadcast::error::RecvError::Lagged(n)) => {
@@ -1952,6 +2071,7 @@ mod tests {
     /// 断言 error_message 是「风控预检拦截」而非「FastExecutor 未初始化」，
     /// 即证明拒单发生在执行路径之前（不调 FastExecutor）。
     #[tokio::test]
+    #[allow(deprecated)] // 测试用 post_check 构造存量仓位（M1 起 fill/settlement 路径禁用）
     async fn test_place_order_over_limit_rejected_before_executor() {
         use crate::fast::order_state::OrderStateStatus;
         use crate::fast::trading_gate::TradingGateState;
@@ -2894,5 +3014,267 @@ mod tests {
     #[ignore = "DEFERRED per DCR-001 方案 A（durable persistence 未实现）"]
     fn test_b2_durable_restart_recovery_deferred() {
         panic!("DEFERRED: durable persistence 未实现，需新 DCR + Human 批准后补写");
+    }
+
+    // ========================================================================
+    // M1 / P0-RISK-001：结算 → 日亏熔断进程内受控闭环
+    // ========================================================================
+
+    /// M1 测试①：当日结算熔断闭环——亏损结算突破 Halt 后 place_order 被拒，投影同步。
+    #[tokio::test]
+    async fn test_m1_same_day_settlement_halts_new_orders() {
+        use crate::fast::fill_records::{now_secs, FillRecord};
+        use crate::fast::risk_engine::BreachLevel;
+        use crate::fast::trading_gate::TradingGateState;
+        use pb::execution_service_server::ExecutionService;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig {
+            daily_loss_halt: 1.0, // 极低阈值：一亏即熔断
+            daily_loss_limit: 0.5,
+            daily_loss_warn: 0.1,
+            ..Default::default()
+        })));
+
+        // 亏损 fill：BUY 10 @ 0.5，结算 outcome=0.0 → pnl = 10*(0-0.5) = -5.0
+        let mut rec = FillRecord::new(
+            "o-m1".to_string(),
+            "t-m1".to_string(),
+            "BUY".to_string(),
+            0.5,
+            10.0,
+        );
+        rec.mark_filled(0.5, 0.0);
+        service.fill_ledger().record(rec);
+
+        let (settled, pnl) = service.apply_settlement("t-m1", 0.0, now_secs()).await;
+        assert_eq!(settled, 1);
+        assert!(
+            (pnl + 5.0).abs() < 1e-9,
+            "权威 pnl_delta 应为 -5.0，实际 {}",
+            pnl
+        );
+
+        // 引擎熔断级别 + 投影同步
+        let engine = service.risk_engine.as_ref().unwrap();
+        assert_eq!(engine.daily_breach_level(), BreachLevel::Halted);
+        assert!((engine.daily_pnl() + 5.0).abs() < 1e-9);
+        {
+            let rs = service.risk_state.lock().await;
+            assert!(
+                rs.daily_circuit_breaker,
+                "RiskState 投影 daily_circuit_breaker 应同步为 true"
+            );
+            assert!((rs.daily_pnl + 5.0).abs() < 1e-9);
+        }
+
+        // place_order 必须被拒（熔断），且拒绝发生在执行路径之前
+        let req = pb::AggregatedOrder {
+            order_id: "o-m1-new".to_string(),
+            token_id: "t-m1".to_string(),
+            direction: pb::Direction::BuyYes as i32,
+            quantity: 10.0,
+            status: pb::OrderStatus::Open as i32,
+            target_price: 0.5,
+            paper_trading: false,
+            ..Default::default()
+        };
+        let result = service
+            .place_order(Request::new(req))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(!result.success);
+        assert!(
+            result.error_message.contains("熔断"),
+            "应因日亏熔断被拒，实际: {}",
+            result.error_message
+        );
+    }
+
+    /// M1 测试②（关键）：跨日迟到结算隔离——fill 记录昨日权威时间戳，
+    /// 但今日 DailyLossLimit 不被扣减、不误触今日熔断。
+    #[tokio::test]
+    async fn test_m1_late_settlement_isolated_from_today() {
+        use crate::fast::fill_records::{now_secs, FillRecord, FillStatus};
+        use crate::fast::risk_engine::BreachLevel;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig {
+            daily_loss_halt: 1.0,
+            daily_loss_limit: 0.5,
+            daily_loss_warn: 0.1,
+            ..Default::default()
+        })));
+
+        let mut rec = FillRecord::new(
+            "o-late".to_string(),
+            "t-late".to_string(),
+            "BUY".to_string(),
+            0.5,
+            10.0,
+        );
+        rec.mark_filled(0.5, 0.0);
+        service.fill_ledger().record(rec);
+
+        let yesterday = now_secs() - 86400;
+        let (settled, pnl) = service.apply_settlement("t-late", 0.0, yesterday).await;
+        assert_eq!(settled, 1, "fill 应正常结算（记账层）");
+        assert!((pnl + 5.0).abs() < 1e-9);
+
+        // fill 记录权威昨日时间戳（非 now_secs()）
+        let f = service
+            .fill_ledger()
+            .list()
+            .into_iter()
+            .find(|r| r.order_id == "o-late")
+            .unwrap();
+        assert_eq!(f.status, FillStatus::Settled);
+        assert_eq!(
+            f.settled_at,
+            Some(yesterday),
+            "settled_at 必须为传入的权威 settlement_ts"
+        );
+
+        // 今日日亏未被扣减、未误触熔断
+        let engine = service.risk_engine.as_ref().unwrap();
+        assert_eq!(engine.daily_pnl(), 0.0);
+        assert_eq!(engine.daily_breach_level(), BreachLevel::Normal);
+        {
+            let rs = service.risk_state.lock().await;
+            assert!(!rs.daily_circuit_breaker);
+            assert_eq!(rs.daily_pnl, 0.0);
+        }
+    }
+
+    /// M1 测试③：进程内幂等——同一 token 重复结算返回 (0, 0.0)，日亏不重复累加。
+    #[tokio::test]
+    async fn test_m1_apply_settlement_idempotent() {
+        use crate::fast::fill_records::{now_secs, FillRecord};
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig::default())));
+
+        let mut rec = FillRecord::new(
+            "o-idem".to_string(),
+            "t-idem".to_string(),
+            "BUY".to_string(),
+            0.5,
+            10.0,
+        );
+        rec.mark_filled(0.5, 0.0);
+        service.fill_ledger().record(rec);
+
+        let today = now_secs();
+        let first = service.apply_settlement("t-idem", 1.0, today).await;
+        assert_eq!(first.0, 1);
+        assert!((first.1 - 5.0).abs() < 1e-9);
+
+        let second = service.apply_settlement("t-idem", 1.0, today).await;
+        assert_eq!(second, (0, 0.0), "重复结算必须幂等返回 (0, 0.0)");
+
+        let engine = service.risk_engine.as_ref().unwrap();
+        assert!(
+            (engine.daily_pnl() - 5.0).abs() < 1e-9,
+            "日亏不得重复累加，实际 {}",
+            engine.daily_pnl()
+        );
+    }
+
+    /// M1 测试④：非法边界 FAIL-CLOSED 拦截（outcome 越界 / NaN / ts=0 / 未来），
+    /// 且不污染 FillLedger 与风控状态。
+    #[tokio::test]
+    async fn test_m1_apply_settlement_rejects_illegal_inputs() {
+        use crate::fast::fill_records::{now_secs, FillRecord, FillStatus};
+        use crate::fast::risk_engine::BreachLevel;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig::default())));
+
+        let mut rec = FillRecord::new(
+            "o-bad".to_string(),
+            "t-bad".to_string(),
+            "BUY".to_string(),
+            0.5,
+            10.0,
+        );
+        rec.mark_filled(0.5, 0.0);
+        service.fill_ledger().record(rec);
+
+        let today = now_secs();
+        for (outcome, ts) in [
+            (1.5, today),        // outcome 超上界
+            (-0.1, today),       // outcome 超下界
+            (f64::NAN, today),   // NaN
+            (0.5, 0),            // settlement_ts == 0
+            (0.5, today + 7200), // 未来异常时间戳
+        ] {
+            let r = service.apply_settlement("t-bad", outcome, ts).await;
+            assert_eq!(
+                r,
+                (0, 0.0),
+                "非法输入必须 FAIL-CLOSED 返回 (0, 0.0): outcome={} ts={}",
+                outcome,
+                ts
+            );
+        }
+
+        // 风控状态未被污染
+        let engine = service.risk_engine.as_ref().unwrap();
+        assert_eq!(engine.daily_pnl(), 0.0);
+        assert_eq!(engine.daily_breach_level(), BreachLevel::Normal);
+        {
+            let rs = service.risk_state.lock().await;
+            assert!(!rs.daily_circuit_breaker);
+            assert_eq!(rs.daily_pnl, 0.0);
+        }
+        // fill 未被结算
+        let f = service.fill_ledger().list().into_iter().next().unwrap();
+        assert_eq!(f.status, FillStatus::Filled);
+        assert!(f.pnl.is_none());
+    }
+
+    /// M1 测试⑤（辅助）：Settlement 事件经 consume_trade_events 转发到 apply_settlement。
+    #[tokio::test]
+    async fn test_m1_consume_settlement_event_wired() {
+        use crate::fast::fill_records::FillRecord;
+        use crate::fast::market_events::SettlementEvent;
+        use crate::fast::risk_engine::BreachLevel;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig {
+            daily_loss_halt: 1.0,
+            daily_loss_limit: 0.5,
+            daily_loss_warn: 0.1,
+            ..Default::default()
+        })));
+
+        let mut rec = FillRecord::new(
+            "o-evt".to_string(),
+            "t-evt".to_string(),
+            "BUY".to_string(),
+            0.5,
+            10.0,
+        );
+        rec.mark_filled(0.5, 0.0);
+        service.fill_ledger().record(rec);
+
+        let (tx, rx) = broadcast::channel(8);
+        let svc = Arc::new(service.clone());
+        tx.send(MarketEvent::Settlement(SettlementEvent {
+            token_id: "t-evt".to_string(),
+            outcome: 0.0,
+            settled_at: crate::fast::fill_records::now_secs(),
+            uma_proposal: false,
+        }))
+        .unwrap();
+        drop(tx);
+
+        consume_trade_events(svc, rx).await;
+
+        let svc_ref = service.risk_engine.as_ref().unwrap();
+        assert_eq!(svc_ref.daily_breach_level(), BreachLevel::Halted);
+        assert!((svc_ref.daily_pnl() + 5.0).abs() < 1e-9);
     }
 }

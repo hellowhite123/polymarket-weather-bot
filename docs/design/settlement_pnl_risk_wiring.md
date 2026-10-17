@@ -1,6 +1,7 @@
 # 设计方案：结算 / 已实现盈亏 → 日亏熔断接线（P0-RISK-001）— Draft v7
 
 - **状态**：**Draft v7** — 按「G1-001 v6 独立复审（CHANGES_REQUESTED，P0-3 transaction-model consistency）」定点整改：**统一 D1 SQLite single-transaction semantics，消除 Case C 与 D1 transaction boundary 冲突**。仅改 §5.4/§5.5/§5.6/§6/§6.4/§14.6/§14.7/§14.11 + 新增 §14.12（§11 为必要联动），**待独立复审**。
+  - 🆕 **2026-10-17 Human 指令**：下达「架构裁决校准、范围重定与 M1 受限实施」两阶段指令，**新增 §18**（HA-006 校准 / M1·M2 拆分 / settlement_ts 内存态硬边界 / P0-RISK-003 登记 + M1 实施授权）。§18 为最新裁决，与 §4.4/§15/§16 的「POC 前禁止生产实现」以 **M1 范围（纯内存受控闭环）为限定例外**，M2 及跨重启持久化（P0-3/P0-4）**仍然 BLOCKED**。
 - **作者**：OpenCode（工程实施者）
 - **日期**：2026-09-22
 - **关联**：`MASTER_TASKS.md` G1-001、`BUG_TRACKER.md` P0-RISK-001、`docs/design/CONSENSUS_DESIGN_ROUND_06.md`（本轮复审结论）、`docs/design/REVIEW_CHECKLIST_DESIGN_V6.md`
@@ -502,3 +503,37 @@ UMA/Settlement Authority
 | Allowed/Forbidden | ✅（§15） |
 
 > **P0-2 未关闭 ⇒ G1-001 仍不能进入 implementation。** v7 提交后 **STOP**，等待独立复审；本表不构成自证 / APPROVED。请提供 HA-007 环境以解除 POC BLOCKED。
+
+---
+
+## 18. 2026-10-17 架构裁决校准、范围重定与 M1 受限实施（Human 指令）
+
+> 来源：Human《P0-RISK-001 架构裁决校准、范围重定与 M1 受限实施指令》（2026-10-17）。本节为**最新裁决**，优先于 §4.4 / §15 / §16 中与本指令冲突的表述（仅限 M1 范围）。
+
+### 18.1 严格界定 HA-006 的解除程度（Schema 定稿 ≠ 运行时持久化闭环）
+- **校准声明**：`commit 1a689f9`（PostgreSQL Schema v3.1，DB-HA-2）仅代表**数据库选型与表结构设计已冻结为 PostgreSQL**，消除了「选 SQLite 还是 PG」的选型摇摆。
+- **保留阻塞**：运行时 Rust 层持久化通道（`DbEventBus` / WAL spill）、D1 事务生产写入、重启后状态回灌/恢复逻辑**完全未实现**。**跨重启 Exactly-Once（P0-3/P0-4）依然 BLOCKED**，不得因 Schema 定稿而宣称持久化已解封。
+
+### 18.2 严格界定 P0-RISK-001 的 M1/M2（防伪报）
+- **M1（本轮授权 — 进程内消费端风控管线接线）**：仅打通 `MarketEvent::Settlement → ExecutionService::apply_settlement → FillLedger → RiskEngine::report_pnl → TradingGate/RiskState` 的**纯内存受控闭环**。
+- **M2（后续阻塞范围 — 生产端到端闭环）**：依赖 HA-007（UMA 链上轮询 POC-1/2/3）及 PG 运行时持久化接入。
+- **诚实红线**：**M1 完成后 `P0-RISK-001` 整体状态只能标记 `PARTIAL (M1 In-Memory Wired; Production Source & Persistence BLOCKED)`，严禁 `VERIFIED` / `CLOSED`**——无上游 UMA 生产事件源时，生产环境真实日亏熔断无法自动触发。
+
+### 18.3 settlement_ts 在内存态与持久态的硬边界（M1 强制规范）
+- `FillLedger` 结算路径**强制接收并记录权威 `settlement_ts`**（废除 `now_secs()`；`fill_records.rs:151/251/378/389` 相关路径以新方法 `settle_by_token_with_pnl` 为准，旧 `settle_by_token` 仅作兼容包装）。
+- **风控内存态跨日保护**（`apply_settlement` 调用 `report_pnl` 前必须判定）：
+  - 仅当 `settlement_ts` UTC 日 == 当前 UTC 日 → 允许累加今日 `DailyLossLimit`；
+  - `settlement_ts` UTC 日 < 当前日（跨日迟到结算）→ `warn!` + **跳过今日累加**（防昨夜亏损误触今日熔断 / 昨夜盈利错误抵消今日限额）；权威归属交由后续 PG `accounting_effects` 按 `(settlement_ts AT TIME ZONE 'UTC')::date` 聚合；
+  - `settlement_ts == 0` 或**明显属于未来**（> now + 3600s 容差）→ **FAIL-CLOSED 拒绝处理** + `error!`。
+
+### 18.4 新登记 P0 级风控漏洞：P0-RISK-003 盘中提前平仓（SELL Fill）Realized PnL 缺失
+- **漏洞**：`on_fill` 刻意不更新 PnL；`compute_pnl` 仅在最终 `Settlement` 触发。策略结算前 `SELL` 提前止损平仓（如 $0.40 买入、$0.25 卖出）产生的真实已实现亏损**完全绕过 `DailyLossLimit`**。
+- **处置**：本轮 M1 **不混入**平仓成本核算（避免仓促修改 FIFO/均价成本）；已在 `MASTER_TASKS.md` 正式新建 **P0-RISK-003** 高优任务；后续须先出设计并经 Human 授权（风险语义变更）。
+
+### 18.5 M1 实施授权（文件与技术规范）
+- **授权文件**：`src/fast/fill_records.rs`（M1 特批）、`src/fast/risk_engine.rs`、`src/grpc/service.rs`、`MASTER_TASKS.md`、本设计文档。
+- **`fill_records.rs`**：新增 `settle_by_token_with_pnl(&self, token_id, settlement_price, settled_at) -> (usize, f64)`——只结算 `status == Filled` 的记录，`settled_at` 使用传入权威时间戳，返回 `(settled_count, total_pnl_delta)`；原 `settle_by_token` 委托新方法并丢弃 delta 保持兼容。
+- **`risk_engine.rs`**：新增 `report_pnl(pnl) -> BreachLevel` 转发、`daily_pnl()`、`daily_breach_level()` 读取接口（纯接线，不改阈值/分级）；`post_check` 加 `#[deprecated]`（fill/settlement 路径禁用，防止与 `on_fill` 重复累加仓位）。
+- **`service.rs`**：新增 `apply_settlement(token_id, outcome, settlement_ts) -> (usize, f64)`（入口 FAIL-CLOSED：拒绝 `NaN`/超出 `[0,1]` 的 outcome、`settlement_ts==0`、未来时间戳；`settled_count>0` 且同日 → `report_pnl` + 同步 `RiskStateInternal` 投影）；`consume_trade_events` 接入 `MarketEvent::Settlement` 分支。
+- **验收测试（M1 必绿）**：① 当日结算熔断闭环（place_order 被拒 + 投影同步）；② 跨日迟到结算隔离（Fill 记昨日 ts、今日不累加）；③ 进程内幂等（二次 `(0, 0.0)`）；④ 非法边界拦截（1.5 / -0.1 / NaN / ts=0 / 未来）；⑤ mutation（注释 `report_pnl` → 测试①必 FAILED）。
+- **诚实声明**：M1 = 纯内存受控闭环；**生产结算事件源（UMA 轮询）与跨重启持久化仍未实现**，属 M2/HA-007/HA-006 范围。

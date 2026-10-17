@@ -1156,6 +1156,9 @@ impl RiskEngine {
     /// 下单后更新风控状态
     ///
     /// `pnl`: 此笔交易的盈亏（正=盈利，负=亏损）
+    #[deprecated(
+        note = "Do not call in fill/settlement path; duplicates position updates with on_fill. Use report_pnl for PnL-only wiring (M1 / P0-RISK-001)."
+    )]
     pub fn post_check(
         &self,
         token_id: &str,
@@ -1182,6 +1185,24 @@ impl RiskEngine {
 
         // 更新回撤
         self.drawdown_tracker.update(equity);
+    }
+
+    /// M1 / P0-RISK-001：结算路径上报已实现盈亏并触发日亏熔断检查。
+    ///
+    /// 纯接线转发 [`DailyLossLimit::report_pnl`]——不更新仓位、不更新回撤。
+    /// 调用方（service 适配层）负责：权威 `pnl_delta` 来源、同 UTC 日校验与幂等。
+    pub fn report_pnl(&self, pnl: f64) -> BreachLevel {
+        self.daily_loss.report_pnl(pnl)
+    }
+
+    /// M1 / P0-RISK-001：当日累计盈亏读取接口（供投影同步）。
+    pub fn daily_pnl(&self) -> f64 {
+        self.daily_loss.daily_pnl()
+    }
+
+    /// M1 / P0-RISK-001：当前熔断级别读取接口（供投影同步）。
+    pub fn daily_breach_level(&self) -> BreachLevel {
+        self.daily_loss.current_level()
     }
     // ========================================================================
     // 钩子 C: 真实成交后更新持仓
@@ -1351,6 +1372,7 @@ mod tests {
     // ========== PositionLimits ==========
 
     #[test]
+    #[allow(deprecated)] // post_check 仅测试保留：验证旧「下单后」钩子的仓位语义（M1 起 fill/settlement 路径禁用）
     fn test_position_limit_per_market() {
         let engine = make_engine();
         // 开仓 400 USDC (上限 500)
@@ -1365,6 +1387,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)] // post_check 仅测试保留（M1 起 fill/settlement 路径禁用）
     fn test_position_limit_global() {
         let cfg = RiskConfig {
             max_position_per_market: 10000.0, // 放宽单市场限制
@@ -1378,6 +1401,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)] // post_check 仅测试保留（M1 起 fill/settlement 路径禁用）
     fn test_sell_reduces_exposure() {
         let engine = make_engine();
         engine.post_check("m1", Side::Buy, 400.0, 400.0, 0.0, 10000.0);
@@ -1523,6 +1547,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)] // post_check 仅测试保留（M1 起 fill/settlement 路径禁用）
     fn test_engine_pre_check_halted() {
         let cfg = RiskConfig {
             daily_loss_halt: 1.0, // 极低阈值，一亏就熔断
@@ -1531,6 +1556,34 @@ mod tests {
         let engine = RiskEngine::new(cfg);
         engine.post_check("t", Side::Buy, 100.0, 100.0, -50.0, 10000.0);
         assert!(engine.pre_check("t", Side::Buy, 100.0, 100.0, 50).is_err());
+    }
+
+    /// M1 / P0-RISK-001：`report_pnl` 纯接线转发（不加仓、不改回撤），
+    /// `daily_pnl()` / `daily_breach_level()` 读取接口一致。
+    #[test]
+    fn test_report_pnl_forwards_to_daily_loss() {
+        let cfg = RiskConfig {
+            daily_loss_warn: 1.0,
+            daily_loss_limit: 5.0,
+            daily_loss_halt: 10.0,
+            ..Default::default()
+        };
+        let engine = RiskEngine::new(cfg);
+
+        assert_eq!(engine.report_pnl(-3.0), BreachLevel::Warning);
+        assert!((engine.daily_pnl() + 3.0).abs() < 1e-9);
+        assert_eq!(engine.daily_breach_level(), BreachLevel::Warning);
+
+        assert_eq!(engine.report_pnl(-4.0), BreachLevel::Restricted); // 累计 -7
+        assert!((engine.daily_pnl() + 7.0).abs() < 1e-9);
+        assert_eq!(engine.daily_breach_level(), BreachLevel::Restricted);
+
+        assert_eq!(engine.report_pnl(-5.0), BreachLevel::Halted); // 累计 -12
+        assert_eq!(engine.daily_breach_level(), BreachLevel::Halted);
+
+        // 日内单调升级：盈利回补不降级
+        assert_eq!(engine.report_pnl(100.0), BreachLevel::Halted);
+        assert_eq!(engine.daily_breach_level(), BreachLevel::Halted);
     }
 
     #[test]

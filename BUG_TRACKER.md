@@ -14,8 +14,9 @@
 | **P0 硬阻塞（新增）** | **P0-BUYNO-001** BUY_NO 概率/市价二次取反 + 限价错位 | 🔴 OPEN（R6-G1） |
 | **P0 硬阻塞（新增）** | **P0-GAMMA-001** Gamma 字段 JSON 字符串解析失败 + 静默 Mock 回退 | 🔴 OPEN（R6-G2） |
 | **P0 硬阻塞（新增）** | **P0-FORECAST-001** 非降水指标返回物理量而非 [0,1] 概率 | 🔴 OPEN（R6-G2） |
-| P0 硬阻塞（延续） | **P0-RISK-001** 日亏熔断生产零调用 | 🔴 OPEN（见二-F） |
+| P0 硬阻塞（延续） | **P0-RISK-001** 日亏熔断生产零调用 | 🔴 **PARTIAL — M1 进程内接线 IMPLEMENTED（2026-10-17）**；生产结算源（UMA）& 跨重启持久化仍 BLOCKED（见二-F） |
 | P0 硬阻塞（延续） | **P0-RISK-002** 结算窗口未注册 + 未知即放行 | 🔴 OPEN（见二-F） |
+| P0 硬阻塞（新登记） | **P0-RISK-003** 盘中平仓（SELL Fill）Realized PnL 缺失 | 🔴 OPEN（2026-10-17 新登记；先设计，**不混入 M1**） |
 | P1 开放 | P1-RISK-UNIT-001（＝B3）风险单位不一致 | 🟠 不能关闭（R6-G1，须 proto 变更授权） |
 | P1 开放（新增） | **P1-RISK-015** 撤单后迟到成交 → 预留二次释放 + 终态倒退 | 🟠 OPEN（R6-G3） |
 | P1 开放（新增） | **P1-CONSIST-016** 已成交 in-doubt 永久锁死 TradingGate + 指纹时间戳过严 + cursor 未编码 | 🟠 OPEN（R6-G3） |
@@ -25,7 +26,7 @@
 
 **✅ Round 05 正式晋升 `VERIFIED`（9 项，🔒 禁止回退）**：R5-001+A7、R5-002+A8、R5-003、R5-004、R5-007/R5-008、A2(P1-007)、A4(P1-012)、A5(P1-013)、A6(P1-014)。详见「二-G」§1。
 
-**测试门禁现状**：Rust `cargo check` 0 error；`cargo test` **401 passed / 0 failed**；Python `pytest` **126 passed / 0 failed**；doctest 因本机 `ERROR_PIPE_BUSY`(231) 环境性失败；`fmt/clippy -D warnings` = **PRE-EXISTING BASELINE FAILURE**（禁止声称 PASS）；Docker 未实机验证。
+**测试门禁现状**：Rust `cargo check` 0 error；`cargo test` **409 passed / 0 failed / 1 ignored**（lib 386 + bin 4 + p0_production_validation 18 + doctest 1；ignored = B2 durable-restart DEFERRED）；`cargo clippy --all-targets` **0 error**（25 条预存 warning，无本次新增）；Python `pytest` **126 passed / 0 failed**；doctest 因本机 `ERROR_PIPE_BUSY`(231) 环境性失败（本次全量运行 doctest 1 passed——单跑不触发管道耗尽）；`fmt/clippy -D warnings` = **PRE-EXISTING BASELINE FAILURE**（禁止声称 PASS）；Docker 未实机验证。
 
 **详见章节**：**「二-G」＝Round 05 独立终审裁决 + Round 06 双 AI 交叉核验清单（10-14，最新）**；「二-F」＝Round 05 完整源码审查与整改方案（10-13）。
 
@@ -198,7 +199,7 @@
 
 | 编号 | 问题 | 严重度 | 本次裁决 | BUG_TRACKER 既有编号 |
 |------|------|--------|---------|---------------------|
-| P0-RISK-001 | 日亏熔断从未触发（`post_check` 生产零调用） | 🔴 P0 | **CONFIRMED（仍开放）** | 同左（二-C，G1） |
+| P0-RISK-001 | 日亏熔断从未触发（`post_check` 生产零调用） | 🔴 P0 | **CONFIRMED（仍开放）→ M1 进程内接线 IMPLEMENTED（2026-10-17，PARTIAL；生产源 + 持久化 BLOCKED）** | 同左（二-C，G1） |
 | P0-RISK-002 | 结算窗口保护未在生产注册（2h 禁开 Buy 未接线，未知即放行） | 🔴 P0 | **CONFIRMED（仍开放）** | 同左（二-C，G1） |
 | P1-RISK-UNIT-001 | Python 风控混用 shares 与 USDC（双权威 1000 vs 500） | 🟠 P1 | **CONFIRMED 开放，不能关闭** | 同左（二-E，B3） |
 | P1-010 | 下单响应状态覆盖风险（非原子 R-M-W） | 🟠 P1 | **PARTIAL（B4 复核：非原子属实，覆盖机制不可达，存在可达隐患）** | 同左（二-E，B4） |
@@ -242,6 +243,13 @@
 - `grep -rn "post_check" src/` 显示**至少一处生产调用点**（非 `#[cfg(test)]`）；
 - 新增测试断言：日亏累计超限后 `place_order` 返回错误且 **`FastExecutor` 未被调用**（与 P0-018 同款验证方式）；
 - 三重证据齐备后由**非实施者**判 `VERIFIED`。
+
+**M1 实施注记（2026-10-17，Human 指令「架构裁决校准、范围重定与 M1 受限实施」）**
+- M1 = 进程内受控闭环：`MarketEvent::Settlement → ExecutionService::apply_settlement → FillLedger::settle_by_token_with_pnl（权威 (count, pnl_delta)，settled_at=权威 settlement_ts）→ RiskEngine::report_pnl → RiskStateInternal 投影同步`；`consume_trade_events` 接入 Settlement 分支；`post_check` 加 `#[deprecated]`（fill/settlement 路径禁用，防与 `on_fill` 重复累加仓位）。
+- settlement_ts 内存态硬边界：仅当日 UTC 累加今日 DailyLossLimit；跨日迟到 → `warn!` + 跳过；`ts==0`/未来异常 → FAIL-CLOSED 拒绝。
+- 测试：当日熔断闭环（place_order 被拒 + 投影同步）/ 跨日迟到隔离 / 进程内幂等 `(0, 0.0)` / 非法边界拦截 / mutation（断 `report_pnl` → 熔断测试必 FAILED，已执行并还原）；全量 **409 passed / 0 failed / 1 ignored**；clippy **0 error**。
+- **整体状态 = PARTIAL (M1 In-Memory Wired; Production Source & Persistence BLOCKED)**：生产结算源（UMA 轮询 POC-1/2/3，HA-007）与跨重启持久化（HA-006）未实现，**严禁 VERIFIED / CLOSED**。
+- 新登记 **P0-RISK-003**（盘中平仓 Realized PnL 缺失，见 MASTER_TASKS / 设计稿 §18.4）。
 
 ---
 
