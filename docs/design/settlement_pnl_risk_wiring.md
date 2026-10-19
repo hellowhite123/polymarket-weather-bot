@@ -2,6 +2,7 @@
 
 - **状态**：**Draft v7** — 按「G1-001 v6 独立复审（CHANGES_REQUESTED，P0-3 transaction-model consistency）」定点整改：**统一 D1 SQLite single-transaction semantics，消除 Case C 与 D1 transaction boundary 冲突**。仅改 §5.4/§5.5/§5.6/§6/§6.4/§14.6/§14.7/§14.11 + 新增 §14.12（§11 为必要联动），**待独立复审**。
   - 🆕 **2026-10-17 Human 指令**：下达「架构裁决校准、范围重定与 M1 受限实施」两阶段指令，**新增 §18**（HA-006 校准 / M1·M2 拆分 / settlement_ts 内存态硬边界 / P0-RISK-003 登记 + M1 实施授权）。§18 为最新裁决，与 §4.4/§15/§16 的「POC 前禁止生产实现」以 **M1 范围（纯内存受控闭环）为限定例外**，M2 及跨重启持久化（P0-3/P0-4）**仍然 BLOCKED**。
+  - 🔗 **M2 落地编排（2026-10-19）**：见 `docs/design/trading_database_integration_plan.md` **§V2**（M2 结算持久化架构评审：议题 A–E + 依赖拓扑 + Phase 0–8）。**HD-1 ~ HD-11 已由 Human 正式裁决冻结**（§V2.9；含 **FillLedger Preview/Commit 两阶段**、**Phase 5 与 HA-007 POC-2 解绑**）；Phase 0 已授权提交、Phase 1 已授权启动（唯一结算入口 + 消除 P0-RISK-004 旁路）。本文件**不重复维护**完整计划，仅保留冻结语义。
 - **作者**：OpenCode（工程实施者）
 - **日期**：2026-09-22
 - **关联**：`MASTER_TASKS.md` G1-001、`BUG_TRACKER.md` P0-RISK-001、`docs/design/CONSENSUS_DESIGN_ROUND_06.md`（本轮复审结论）、`docs/design/REVIEW_CHECKLIST_DESIGN_V6.md`
