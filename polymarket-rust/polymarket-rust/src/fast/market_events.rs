@@ -20,13 +20,12 @@
 //! ```
 
 use crate::clob::auth::{create_l2_headers, L2HeaderArgs};
-use crate::fast::fill_records::FillLedger;
 use crate::types::clob_types::{ApiKeyCreds, OrderBookSummary};
 use ethers::signers::LocalWallet;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::RwLock;
 use std::time::Duration;
 use tokio::sync::broadcast;
 
@@ -224,8 +223,6 @@ pub struct MarketEventPoller {
     event_count: AtomicU64,
     /// 已知结算的市场
     settled_markets: RwLock<HashSet<String>>,
-    /// 成交记录账簿（可选）。挂载后 `mark_settled` 会自动回填盈亏。
-    fill_ledger: Option<Arc<FillLedger>>,
     /// 自己的钱包地址（P0-013：归属 MAKER 成交时在 maker_orders 里匹配）。
     owner_address: Option<String>,
     /// P0-EXEC-004：L2 认证上下文（未配置时 `/data/*` 会 401）。
@@ -252,16 +249,9 @@ impl MarketEventPoller {
             poll_count: AtomicU64::new(0),
             event_count: AtomicU64::new(0),
             settled_markets: RwLock::new(HashSet::new()),
-            fill_ledger: None,
             owner_address: None,
             l2_auth: None,
         }
-    }
-
-    /// 挂载成交记录账簿。此后 `mark_settled` 会自动回填该市场所有成交的盈亏。
-    pub fn with_fill_ledger(mut self, ledger: Arc<FillLedger>) -> Self {
-        self.fill_ledger = Some(ledger);
-        self
     }
 
     /// 挂载自己的钱包地址（P0-013：归属 MAKER 成交时用于匹配 maker_orders）。
@@ -596,27 +586,21 @@ impl MarketEventPoller {
         outcome
     }
 
-    /// 标记市场已结算
-    pub fn mark_settled(&self, token_id: &str, outcome: f64) {
+    /// 标记市场已结算（**纯事件生产者**）。
+    ///
+    /// P0-RISK-004 / Phase 1 冻结约束：
+    /// - 本方法**只广播** `MarketEvent::Settlement`，**绝不**直接修改 `FillLedger`
+    ///   （结算事实必须经唯一入口 `ExecutionService::apply_settlement` 消费）；
+    /// - `settled_at` 必须为**权威结算时间戳**（UTC 秒），由调用方显式传入；
+    ///   本方法**不再使用 `now_secs()` 伪造结算时间**；
+    /// - 同一 token 仅广播一次（幂等）。
+    pub fn mark_settled(&self, token_id: &str, outcome: f64, settled_at: u64) {
         let mut settled = self.settled_markets.write().unwrap();
         if settled.insert(token_id.to_string()) {
-            // 自动回填成交记录的盈亏（若已挂载账簿）
-            if let Some(ref ledger) = self.fill_ledger {
-                let n = ledger.settle_by_token(token_id, outcome);
-                if n > 0 {
-                    tracing::info!(
-                        "market_events: 市场 {} 结算 outcome={}, 回填 {} 条成交盈亏",
-                        token_id,
-                        outcome,
-                        n
-                    );
-                }
-            }
-
             let event = SettlementEvent {
                 token_id: token_id.to_string(),
                 outcome,
-                settled_at: now_secs(),
+                settled_at,
                 uma_proposal: false,
             };
             let _ = self.tx.send(MarketEvent::Settlement(event));
@@ -1119,16 +1103,20 @@ mod tests {
     #[test]
     fn test_mark_settled() {
         let poller = MarketEventPoller::new("https://example.com");
-        poller.mark_settled("token-1", 1.0);
+        poller.mark_settled("token-1", 1.0, 1_700_000_000);
         let stats = poller.stats();
         assert_eq!(stats.settled_markets, 1);
     }
 
-    #[test]
-    fn test_mark_settled_backfills_pnl() {
+    /// Phase 1 / P0-RISK-004（关键防旁路回归）：`mark_settled` 是**纯事件生产者**——
+    /// 广播 `Settlement` 事件且携带**权威 `settled_at`**，但**绝不**改动 `FillLedger`。
+    /// 变异防护：若有人重新在 `mark_settled` 内引入 `ledger.settle_by_token(...)` 预结算，
+    /// 本测试的 fill 会变为 `Settled` → 断言失败（测试可发现该回归）。
+    #[tokio::test]
+    async fn test_mark_settled_emits_only_never_settles_ledger() {
         use crate::fast::fill_records::{FillLedger, FillRecord, FillStatus};
 
-        let ledger = Arc::new(FillLedger::new());
+        let ledger = FillLedger::new();
         let mut r = FillRecord::new(
             "o1".to_string(),
             "token-1".to_string(),
@@ -1139,14 +1127,45 @@ mod tests {
         r.mark_filled(0.5, 0.0);
         ledger.record(r);
 
-        let poller =
-            MarketEventPoller::new("https://example.com").with_fill_ledger(ledger.clone());
-        poller.mark_settled("token-1", 1.0);
+        let poller = MarketEventPoller::new("https://example.com");
+        let mut rx = poller.subscribe();
+        let authoritative_ts = 1_700_000_000u64;
+        poller.mark_settled("token-1", 1.0, authoritative_ts);
 
-        // 结算回填：BUY 10 @ 0.5 结算 1.0 → +5.0
+        // 事件已广播，且携带权威 settled_at
+        match rx.recv().await.unwrap() {
+            MarketEvent::Settlement(ev) => {
+                assert_eq!(ev.token_id, "token-1");
+                assert_eq!(ev.settled_at, authoritative_ts);
+                assert!((ev.outcome - 1.0).abs() < 1e-9);
+            }
+            other => panic!("应只广播 Settlement，实际: {other:?}"),
+        }
+
+        // FillLedger 未被触碰（生产者不得预结算）
         let rec = ledger.get("o1").unwrap();
-        assert_eq!(rec.status, FillStatus::Settled);
-        assert!((rec.pnl.unwrap() - 5.0).abs() < 1e-9);
+        assert_eq!(
+            rec.status,
+            FillStatus::Filled,
+            "mark_settled 不得直接改动 FillLedger（P0-RISK-004 防旁路）"
+        );
+        assert!(rec.pnl.is_none());
+    }
+
+    /// Phase 1：同一 token 重复 `mark_settled` 只广播一次（幂等），避免重复结算事件。
+    #[tokio::test]
+    async fn test_mark_settled_idempotent_single_event() {
+        let poller = MarketEventPoller::new("https://example.com");
+        let mut rx = poller.subscribe();
+        poller.mark_settled("token-dup", 1.0, 1_700_000_000);
+        poller.mark_settled("token-dup", 0.0, 1_700_000_001); // 重复 token → 不再广播
+
+        let ev = rx.recv().await.unwrap();
+        assert!(matches!(ev, MarketEvent::Settlement(_)));
+        // 第二次不应再有事件（recv 超时）
+        let again = tokio::time::timeout(std::time::Duration::from_millis(100), rx.recv()).await;
+        assert!(again.is_err(), "重复 mark_settled 不得重复广播结算事件");
+        assert_eq!(poller.stats().settled_markets, 1);
     }
 
     // ── P0-013：Trade 归属 attribution ──

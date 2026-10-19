@@ -482,11 +482,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!("MarketEventPoller 监控 token 数: {}", token_ids.len());
 
         // P0-EXEC-004：挂载 L2 认证（/data/trades、/data/orders 需 HMAC 头）
+        // P0-RISK-004 / Phase 1：Poller 是**纯事件生产者**，不再持有 FillLedger。
+        // 结算事实只能经 `consume_trade_events` → `apply_settlement` 唯一入口消费。
         let poller = Arc::new(
             MarketEventPoller::new(&clob_host)
                 .with_l2_auth(wallet.clone(), api_creds.clone())
-                .with_owner_address(address.clone())
-                .with_fill_ledger(service.fill_ledger().clone()),
+                .with_owner_address(address.clone()),
         );
 
         // 消费循环：Trade 事件 → on_market_trade

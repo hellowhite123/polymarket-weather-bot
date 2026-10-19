@@ -17,7 +17,7 @@
 | P0 硬阻塞（延续） | **P0-RISK-001** 日亏熔断生产零调用 | 🔴 **PARTIAL — M1 进程内接线 IMPLEMENTED（2026-10-17）**；生产结算源（UMA）& 跨重启持久化仍 BLOCKED（见二-F） |
 | P0 硬阻塞（延续） | **P0-RISK-002** 结算窗口未注册 + 未知即放行 | 🔴 OPEN（见二-F） |
 | P0 硬阻塞（新登记） | **P0-RISK-003** 盘中平仓（SELL Fill）Realized PnL 缺失 | 🔴 OPEN（2026-10-17 新登记；先设计，**不混入 M1**） |
-| P0 硬阻塞（新登记·候选） | **P0-RISK-004** Settlement Poller Pre-settlement Bypasses PnL Risk Accounting（`mark_settled` 预结算 → 事件幂等短路 → 绕过 `report_pnl`） | 🟠 OPEN — P0 **候选** / **M2 BLOCKED**（无生产调用者；待独立审查定级，见二-F） |
+| P0 硬阻塞（新登记） | **P0-RISK-004** Settlement Poller Pre-settlement Bypasses PnL Risk Accounting（`mark_settled` 预结算 → 事件幂等短路 → 绕过 `report_pnl`） | 🟢 **FIXED（Phase 1 代码级旁路已消除，2026-10-19；最终状态待独立审查定级）**；**生产结算源仍未接通（HA-007 UMA BLOCKED）**（见二-F） |
 | P1 开放 | P1-RISK-UNIT-001（＝B3）风险单位不一致 | 🟠 不能关闭（R6-G1，须 proto 变更授权） |
 | P1 开放（新增） | **P1-RISK-015** 撤单后迟到成交 → 预留二次释放 + 终态倒退 | 🟠 OPEN（R6-G3） |
 | P1 开放（新增） | **P1-CONSIST-016** 已成交 in-doubt 永久锁死 TradingGate + 指纹时间戳过严 + cursor 未编码 | 🟠 OPEN（R6-G3） |
@@ -27,7 +27,7 @@
 
 **✅ Round 05 正式晋升 `VERIFIED`（9 项，🔒 禁止回退）**：R5-001+A7、R5-002+A8、R5-003、R5-004、R5-007/R5-008、A2(P1-007)、A4(P1-012)、A5(P1-013)、A6(P1-014)。详见「二-G」§1。
 
-**测试门禁现状**：Rust `cargo check` 0 error；`cargo test` **415 passed / 0 failed / 1 ignored**（lib 392 + bin 4 + p0_production_validation 18 + doctest 1；ignored = B2 durable-restart DEFERRED；含 M1.1 提交 `87560c5`）；`cargo clippy --all-targets` **0 error**（预存 warning，无本次新增）；Python `pytest` **126 passed / 0 failed**；doctest 因本机 `ERROR_PIPE_BUSY`(231) 环境性失败（本次全量运行 doctest 1 passed——单跑不触发管道耗尽）；`fmt/clippy -D warnings` = **PRE-EXISTING BASELINE FAILURE**（禁止声称 PASS）；Docker 未实机验证。
+**测试门禁现状**：Rust `cargo check` 0 error；`cargo test` **419 passed / 0 failed / 1 ignored**（lib 396 + bin 4 + p0_production_validation 18 + doctest 1；ignored = B2 durable-restart DEFERRED；含 M1.1 提交 `87560c5` + Phase 1 提交）；`cargo clippy --all-targets` **0 error**（预存 warning，无本次新增）；Python `pytest` **126 passed / 0 failed**；doctest 因本机 `ERROR_PIPE_BUSY`(231) 环境性失败（本次全量运行 doctest 1 passed——单跑不触发管道耗尽）；`cargo fmt --check` = **PRE-EXISTING BASELINE FAILURE（本次 Phase 1 未新增 fmt hunk，净 −1：74→73）**（禁止声称 PASS）；`clippy -D warnings` 仍为基线失败；Docker 未实机验证。
 
 **详见章节**：**「二-G」＝Round 05 独立终审裁决 + Round 06 双 AI 交叉核验清单（10-14，最新）**；「二-F」＝Round 05 完整源码审查与整改方案（10-13）。
 
@@ -273,37 +273,37 @@
 
 ---
 
-#### P0-RISK-004（候选，待独立审查定级） — Settlement Poller Pre-settlement Bypasses PnL Risk Accounting
+#### P0-RISK-004 — Settlement Poller Pre-settlement Bypasses PnL Risk Accounting
 
-**严重性**：P0 **候选** / **M2 阻塞项**；最终等级由独立审查依实际生产调用链确定。**当前无生产调用者**，属**未接入生产的潜在旁路**，不得表述为已发生的生产事故。
+**严重性**：P0 **候选**；最终等级由独立审查依实际生产调用链确定。**修复前无生产调用者**，属**未接入生产的潜在旁路**，不得表述为已发生的生产事故。
 
-**根因（调用链，2026-10-19 实读核实）**
-1. `MarketEventPoller::mark_settled`（`src/fast/market_events.rs:600-625`）对首次结算 token **先**调用 `fill_ledger.settle_by_token(token_id, outcome)`（`:604-614`），把该市场全部 `Filled` 成交改写为 `Settled` 并回填 PnL；
-2. **之后**才构造并发送 `SettlementEvent { settled_at: now_secs(), .. }`（`:616-622`）→ `MarketEvent::Settlement`；
-3. `consume_trade_events`（`src/grpc/service.rs:918-922`）→ `ExecutionService::apply_settlement` → `FillLedger::settle_by_token_with_pnl`；因 fill 已被步骤 1 置 `Settled`，返回 `(0, 0.0)` → `apply_settlement` 在 `settled == 0` 处**提前返回**（`service.rs:531-533`）；
-4. `RiskEngine::report_pnl` 仅在 `Ok(true)` 分支执行（`service.rs:546-559`），**永不到达** → 结算 PnL 不进入 `DailyLossLimit`。
+**根因（修复前调用链，2026-10-19 实读核实）**
+1. `MarketEventPoller::mark_settled`（`src/fast/market_events.rs`）对首次结算 token **先**调用 `fill_ledger.settle_by_token(token_id, outcome)`，把该市场全部 `Filled` 成交改写为 `Settled` 并回填 PnL；
+2. **之后**才构造并发送 `SettlementEvent { settled_at: now_secs(), .. }` → `MarketEvent::Settlement`；
+3. `consume_trade_events` → `ExecutionService::apply_settlement` → `FillLedger::settle_by_token_with_pnl`；因 fill 已被步骤 1 置 `Settled`，返回 `(0, 0.0)` → `apply_settlement` 在 `settled == 0` 处**提前返回**；
+4. `RiskEngine::report_pnl` 仅在 `Ok(true)` 分支执行，**永不到达** → 结算 PnL 不进入 `DailyLossLimit`。
 
-**权威时间戳问题**：事件 `settled_at`（`market_events.rs:619`）与 `settle_by_token` 内部 `settled_at`（`fill_records.rs:409-412`）均取 `now_secs()`，即用本地当前时间代替权威 `settlement_ts`，与设计稿 §9 / §18.3 冲突。
-
-**生产调用者核实**：全仓检索 `mark_settled` 仅命中定义 + 测试（`market_events.rs:1120/1128/1144`）+ 文档；`SettlementEvent` 生产端唯一出处在 `market_events.rs:616`（其余为测试）。**结论：旁路当前无生产调用者**；生产 Settlement 事件源（HA-007 UMA 轮询）仍 BLOCKED。注：`server.rs:489` 已将 `fill_ledger` 挂载到 poller（`with_fill_ledger`），故 M2 一旦调用 `mark_settled` 即触发旁路。
+**权威时间戳问题（修复前）**：事件 `settled_at` 与 `settle_by_token` 内部 `settled_at` 均取 `now_secs()`，即用本地当前时间代替权威 `settlement_ts`，与设计稿 §9 / §18.3 冲突。
 
 **强制设计约束（冻结）**
 - `MarketEventPoller` **只允许**生成 / 发送结算事件，**严禁**提前调用 `fill_ledger.settle_by_token(...)` 或任何直接变更结算状态的接口。
 
-**修复方向**
-- 由统一结算处理路径（`apply_settlement` 单点）负责结算事实的幂等落账；
-- 使用权威 `settlement_ts`，不得以本地当前时间替代；
-- 结算会计影响与 PnL 风控更新之间须可恢复、可重放；
-- 接入 PG `accounting_effects` 时验证事务边界、Exactly-Once 语义与重复事件行为。
+**修复（Phase 1，2026-10-19；提交见本轮记录）**
+- `MarketEventPoller` **移除** `fill_ledger` 字段与 `with_fill_ledger`；`mark_settled(token_id, outcome, settled_at)` 改为**纯事件生产者**：只广播 `MarketEvent::Settlement`，携带**调用方传入的权威 `settled_at`**，内部**不再**使用 `now_secs()`；
+- `server.rs` **不再**向 poller 挂载 `FillLedger`（移除 `.with_fill_ledger(...)`）；
+- **删除**死代码旁路入口 `service::settle_token` / `service::settle_fill`（全仓无调用者、非 RPC；不改 Proto/gRPC）；
+- `apply_settlement` 保持**唯一**结算消费 / 风险入账入口。
 
-**必需测试**
-1. Poller 只发事件，不提前修改 `FillLedger`；
-2. `SettlementEvent` 到达后，结算事实被正确记录；
-3. PnL 确实进入 `RiskEngine`，并影响当日风险投影（`daily_pnl` / `breach_level`）；
-4. 重复事件不重复记账，也不绕过首次 PnL 上报；
-5. 失败 / 重启 / 事件重放不造成结算事实与 PnL 投影永久不一致。
+**测试证据（Phase 1）**
+- `market_events.rs`：`test_mark_settled_emits_only_never_settles_ledger`（**防旁路回归 mutation**：若重引入预结算 → fill 变 `Settled` → 测试 FAIL）；`test_mark_settled_idempotent_single_event`；
+- `service.rs`：`test_phase1_mark_settled_end_to_end_unique_entry`（`mark_settled → 广播 → consume_trade_events → apply_settlement → FillLedger + report_pnl + 熔断拒单`）；`test_phase1_duplicate_settlement_event_no_double_pnl`；`test_phase1_illegal_settlement_event_no_partial_state`；
+- 全量：`cargo test` **419 passed / 0 failed / 1 ignored**（lib 396 + bin 4 + p0_production_validation 18 + doctest 1；ignored = B2 durable-restart DEFERRED）。
 
-**状态**：🟠 **OPEN — 待修复 / M2 BLOCKED**（候选 P0，待独立审查定级）；**严禁 `VERIFIED` / `CLOSED`**。修复涉及 `market_events.rs` 与结算语义，属 M2 范围，须先经授权。
+**生产调用链状态（分开报告）**
+- ✅ **测试路径闭环**：已由上述端到端单测覆盖；
+- ❌ **生产调用链未接通**：`mark_settled` 仍**无生产调用者**；生产 Settlement 事件源（HA-007 UMA 轮询）仍 BLOCKED。**不得**宣称生产结算源已接通。
+
+**状态**：🟢 **FIXED — Phase 1 代码级旁路已消除（2026-10-19）；最终状态待独立审查定级，严禁自行 `VERIFIED` / `CLOSED`**。剩余风险：生产结算源未接通 + 跨重启持久化（M2 / P0-3 / P0-4）未实现。`P0-RISK-001` 仍 PARTIAL；整体 **LIVE NO-GO**。
 
 ---
 
@@ -360,7 +360,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 | 门禁 | 命令 | 期望 | 本次已知状态 |
 |------|------|------|-------------|
 | Rust 编译 | `cargo check --target x86_64-pc-windows-msvc` | **0 error** | ✅ 0 error |
-| Rust 测试 | `cargo test --target x86_64-pc-windows-msvc` | **全绿** | ✅ **401 passed**（lib 379 + server 4 + p0_production_validation 18），0 failed |
+| Rust 测试 | `cargo test --target x86_64-pc-windows-msvc` | **全绿** | ✅ **419 passed / 0 failed / 1 ignored**（lib 396 + server 4 + p0_production_validation 18 + doctest 1） |
 | Rust 文档测试 | `cargo test --doc` | 全绿 | ⚠️ FAILED — `ERROR_PIPE_BUSY`(code 231) spawn `rustc.exe` 失败，**本机环境级管道耗尽，非代码缺陷**（`lib.rs:10` 不在改动范围） |
 | Rust Lint | `cargo fmt --check` / `cargo clippy -D warnings` | — | ⚠️ **PRE-EXISTING BASELINE FAILURE**（非本次引入）；**禁止声称 PASS**，**禁止借整改之名扩大范围清理** |
 | Python 测试 | `python -m pytest` | **全绿** | ✅ **109 passed / 0 failed / 0 error**（基线 103，+6） |

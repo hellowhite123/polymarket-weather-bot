@@ -452,18 +452,11 @@ impl ExecutionServiceImpl {
         self.fill_ledger.to_json()
     }
 
-    /// 结算某笔订单（更新盈亏，返回是否命中）。
-    pub fn settle_fill(&self, order_id: &str, pnl: f64) -> bool {
-        self.fill_ledger.settle(order_id, pnl)
-    }
-
-    /// 按市场结算：给定 token_id 与结算结果 outcome（0.0 或 1.0），
-    /// 自动结算该市场下所有未结算成交，回填盈亏。返回结算条数。
-    pub fn settle_token(&self, token_id: &str, outcome: f64) -> usize {
-        self.fill_ledger.settle_by_token(token_id, outcome)
-    }
-
     /// M1 / P0-RISK-001：结算事件统一入口（进程内受控闭环）。
+    ///
+    /// **唯一性约束（Phase 1 / P0-RISK-004）**：本方法是全仓**唯一**的结算消费与
+    /// 风险入账入口。此前存在的 `settle_token` / `settle_fill` 旁路入口已删除，
+    /// 结算事实只允许经 `MarketEvent::Settlement` → `consume_trade_events` → 本方法流转。
     ///
     /// `MarketEvent::Settlement` 经 `consume_trade_events` 转发至此：
     /// 1. 入口 FAIL-CLOSED：拒绝 NaN / 超出 `[0,1]` 的 `outcome`、`settlement_ts == 0`、
@@ -3567,5 +3560,199 @@ mod tests {
         let engine = service.risk_engine.as_ref().unwrap();
         assert_eq!(engine.daily_pnl(), 0.0);
         assert_eq!(engine.daily_breach_level(), BreachLevel::Normal);
+    }
+
+    // ========================================================================
+    // Phase 1 / P0-RISK-004：唯一结算入口（生产链路内存闭环）
+    // ========================================================================
+
+    /// Phase 1（关键）：完整生产链路内存闭环——
+    /// `MarketEventPoller::mark_settled(权威 settled_at) → 广播 →
+    /// consume_trade_events → apply_settlement（唯一入口）→ FillLedger 结算 +
+    /// RiskEngine::report_pnl + 投影 → TradingGate Halt 实际拒单`。
+    #[tokio::test]
+    async fn test_phase1_mark_settled_end_to_end_unique_entry() {
+        use crate::fast::fill_records::{now_secs, FillRecord, FillStatus};
+        use crate::fast::market_events::MarketEventPoller;
+        use crate::fast::risk_engine::BreachLevel;
+        use crate::fast::trading_gate::TradingGateState;
+        use pb::execution_service_server::ExecutionService;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig {
+            daily_loss_halt: 1.0, // 极低阈值：一亏即熔断
+            daily_loss_limit: 0.5,
+            daily_loss_warn: 0.1,
+            ..Default::default()
+        })));
+
+        // 亏损 fill：BUY 10 @ 0.5，结算 outcome=0.0 → pnl = 10*(0-0.5) = -5.0
+        let mut rec = FillRecord::new(
+            "o-p1".to_string(),
+            "t-p1".to_string(),
+            "BUY".to_string(),
+            0.5,
+            10.0,
+        );
+        rec.mark_filled(0.5, 0.0);
+        service.fill_ledger().record(rec);
+
+        // 生产者（Poller，纯事件）与唯一消费者接线
+        let poller = MarketEventPoller::new("https://example.com");
+        let rx = poller.subscribe();
+        let svc = Arc::new(service);
+
+        // 生产者广播结算事件（权威 settled_at = 今日，非 now_secs 伪造于生产者内）
+        let authoritative_ts = now_secs();
+        poller.mark_settled("t-p1", 0.0, authoritative_ts);
+        drop(poller); // 关闭广播发送端 → 消费者处理完缓冲事件后退出
+
+        consume_trade_events(svc.clone(), rx).await;
+
+        // FillLedger 结算事实 + 权威 settled_at
+        let f = svc
+            .fill_ledger()
+            .list()
+            .into_iter()
+            .find(|r| r.order_id == "o-p1")
+            .unwrap();
+        assert_eq!(
+            f.status,
+            FillStatus::Settled,
+            "事件必须经唯一入口落到 FillLedger"
+        );
+        assert_eq!(f.settled_at, Some(authoritative_ts));
+        assert!((f.pnl.unwrap() + 5.0).abs() < 1e-9);
+
+        // RiskEngine 投影
+        let engine = svc.risk_engine.as_ref().unwrap();
+        assert_eq!(engine.daily_breach_level(), BreachLevel::Halted);
+        assert!((engine.daily_pnl() + 5.0).abs() < 1e-9);
+
+        // Halt 实际拒单（日亏熔断路径：place_order 返回 Ok{success=false}，error 含「熔断」）
+        let req = pb::AggregatedOrder {
+            order_id: "o-p1-new".to_string(),
+            token_id: "t-p1".to_string(),
+            direction: pb::Direction::BuyYes as i32,
+            quantity: 10.0,
+            status: pb::OrderStatus::Open as i32,
+            target_price: 0.5,
+            paper_trading: false,
+            ..Default::default()
+        };
+        let result = svc
+            .place_order(Request::new(req))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(!result.success, "结算触发熔断后 place_order 必须被拒");
+        assert!(
+            result.error_message.contains("熔断"),
+            "应因日亏熔断被拒，实际: {}",
+            result.error_message
+        );
+    }
+
+    /// Phase 1：重复结算事件经消费路径**不重复产生 PnL**（进程内幂等）。
+    #[tokio::test]
+    async fn test_phase1_duplicate_settlement_event_no_double_pnl() {
+        use crate::fast::fill_records::{now_secs, FillRecord};
+        use crate::fast::market_events::SettlementEvent;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig::default())));
+
+        let mut rec = FillRecord::new(
+            "o-dup".to_string(),
+            "t-dup".to_string(),
+            "BUY".to_string(),
+            0.5,
+            10.0,
+        );
+        rec.mark_filled(0.5, 0.0);
+        service.fill_ledger().record(rec);
+
+        let (tx, rx) = broadcast::channel(8);
+        let svc = Arc::new(service);
+        let ts = now_secs();
+        let mk = || SettlementEvent {
+            token_id: "t-dup".to_string(),
+            outcome: 1.0,
+            settled_at: ts,
+            uma_proposal: false,
+        };
+        tx.send(MarketEvent::Settlement(mk())).unwrap();
+        tx.send(MarketEvent::Settlement(mk())).unwrap(); // 重复事件
+        drop(tx);
+
+        consume_trade_events(svc.clone(), rx).await;
+
+        let engine = svc.risk_engine.as_ref().unwrap();
+        assert!(
+            (engine.daily_pnl() - 5.0).abs() < 1e-9,
+            "重复结算事件不得重复累加，实际 {}",
+            engine.daily_pnl()
+        );
+        let f = svc
+            .fill_ledger()
+            .list()
+            .into_iter()
+            .find(|r| r.order_id == "o-dup")
+            .unwrap();
+        assert!((f.pnl.unwrap() - 5.0).abs() < 1e-9);
+    }
+
+    /// Phase 1：非法结算事件（NaN / settled_at=0）经消费路径 FAIL-CLOSED，
+    /// **不产生部分账本状态变更**，也不误触 Halt。
+    #[tokio::test]
+    async fn test_phase1_illegal_settlement_event_no_partial_state() {
+        use crate::fast::fill_records::{FillRecord, FillStatus};
+        use crate::fast::market_events::SettlementEvent;
+        use crate::fast::trading_gate::TradingGateState;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig::default())));
+
+        let mut rec = FillRecord::new(
+            "o-bad2".to_string(),
+            "t-bad2".to_string(),
+            "BUY".to_string(),
+            0.5,
+            10.0,
+        );
+        rec.mark_filled(0.5, 0.0);
+        service.fill_ledger().record(rec);
+
+        let (tx, rx) = broadcast::channel(8);
+        let svc = Arc::new(service);
+        for (outcome, ts) in [(f64::NAN, 1_700_000_000u64), (0.5, 0u64)] {
+            tx.send(MarketEvent::Settlement(SettlementEvent {
+                token_id: "t-bad2".to_string(),
+                outcome,
+                settled_at: ts,
+                uma_proposal: false,
+            }))
+            .unwrap();
+        }
+        drop(tx);
+
+        consume_trade_events(svc.clone(), rx).await;
+
+        let f = svc
+            .fill_ledger()
+            .list()
+            .into_iter()
+            .find(|r| r.order_id == "o-bad2")
+            .unwrap();
+        assert_eq!(f.status, FillStatus::Filled, "非法事件不得产生部分账本变更");
+        assert!(f.pnl.is_none());
+        assert_eq!(svc.risk_engine.as_ref().unwrap().daily_pnl(), 0.0);
+        assert_eq!(
+            svc.trading_gate.state(),
+            TradingGateState::Ready,
+            "非法事件不应误触 halt"
+        );
     }
 }
