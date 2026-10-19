@@ -170,13 +170,41 @@ fn derive_price(side: Side, making: &str, taking: &str) -> Option<f64> {
 
 /// 返回 unix 秒对应的 UTC 日（"YYYY-MM-DD"），与 `risk_engine` 内部 `date_util` 口径一致。
 ///
-/// M1 / P0-RISK-001：`apply_settlement` 据此判定 `settlement_ts` 是否属于当日，
-/// 仅当日结算才累加今日 `DailyLossLimit`（跨日迟到结算跳过，防错桶）。
-fn utc_day_of(unix_secs: u64) -> String {
-    Utc.timestamp_opt(unix_secs as i64, 0)
+/// 返回 `Option`：
+/// - `Some(day)`：转换成功；
+/// - `None`：`unix_secs` 超出 `i64` 范围（`i64::try_from` 失败）或超出 chrono 支持的
+///   日期范围（`timestamp_opt(...).single() == None`）。**不得**以空串/默认值掩盖失败。
+///
+/// M1 / P0-RISK-001：`apply_settlement` 据此判定 `settlement_ts` 是否属于当日。
+fn utc_day_of(unix_secs: u64) -> Option<String> {
+    let secs = i64::try_from(unix_secs).ok()?;
+    Utc.timestamp_opt(secs, 0)
         .single()
         .map(|dt| dt.format("%Y-%m-%d").to_string())
-        .unwrap_or_default()
+}
+
+/// 结算日归属判定（纯函数，可单测）。
+///
+/// - `Ok(true)`：`settlement_ts` 与 `now` 属**同一 UTC 日** → 允许累加今日 `DailyLossLimit`；
+/// - `Ok(false)`：`settlement_ts` 属**更早的 UTC 日**（历史跨日迟到）→ 跳过今日累加；
+/// - `Err(e)`：任一时间戳无法转换为 UTC 日（溢出 / chrono 不支持），或 `settlement_ts`
+///   属于**未来的 UTC 日**（入口容差内跨 UTC 午夜，异常时间戳）→ **FAIL-CLOSED**，
+///   调用方不得将其视为跨日、不得静默跳过风控。
+fn classify_settlement_day(settlement_ts: u64, now: u64) -> Result<bool, String> {
+    let settle_day = utc_day_of(settlement_ts)
+        .ok_or_else(|| format!("settlement_ts={settlement_ts} 无法转换为 UTC 日"))?;
+    let today = utc_day_of(now).ok_or_else(|| format!("now={now} 无法转换为 UTC 日"))?;
+    if settle_day == today {
+        Ok(true)
+    } else if settle_day > today {
+        // 未来 UTC 日异常（YYYY-MM-DD 零填充，字符串序与日期序一致）：
+        // 不得误标为「历史迟到」，按转换失败同等 FAIL-CLOSED 处理。
+        Err(format!(
+            "settlement_ts={settlement_ts} 属于未来 UTC 日 {settle_day}（今日 {today}），异常时间戳"
+        ))
+    } else {
+        Ok(false)
+    }
 }
 
 /// 执行服务实现。
@@ -443,9 +471,13 @@ impl ExecutionServiceImpl {
     /// 2. `FillLedger::settle_by_token_with_pnl` 结算该市场全部未结算 fill
     ///    （进程内幂等：已结算 fill 跳过，重复调用返回 `(0, 0.0)`），
     ///    `settled_at` 使用权威 `settlement_ts`；
-    /// 3. 仅当 `settlement_ts` 所属 UTC 日 == 当前 UTC 日，才将权威 `pnl_delta`
-    ///    上报 `RiskEngine::report_pnl` 并同步 `RiskStateInternal` 投影；
-    ///    跨日迟到结算 → `warn!` + 跳过今日累加（权威归属交后续 PG `accounting_effects`）。
+    /// 3. 结算日归属三态（`classify_settlement_day`）：
+    ///    - 同 UTC 日 → 将权威 `pnl_delta` 上报 `RiskEngine::report_pnl` 并同步投影；
+    ///    - 历史跨日迟到 → `warn!` + 跳过今日累加（权威归属交后续 PG `accounting_effects`）；
+    ///    - 日期转换失败 / 未来日异常 → `error!` + **`TradingGate::halt` 闩锁
+    ///      （FAIL-CLOSED；普通后台对账 `reconcile_complete` 不会恢复 Halted）**，
+    ///      绝不视为跨日、绝不静默跳过风控；结算事实已入账，不被丢弃；
+    ///      **被跳过的 PnL 无自动追回**（依赖 M2 PG `accounting_effects` 聚合或人工处置）。
     ///
     /// 返回 `(settled_count, pnl_delta)`。
     pub async fn apply_settlement(
@@ -453,6 +485,18 @@ impl ExecutionServiceImpl {
         token_id: &str,
         outcome: f64,
         settlement_ts: u64,
+    ) -> (usize, f64) {
+        self.apply_settlement_at(token_id, outcome, settlement_ts, now_secs())
+            .await
+    }
+
+    /// `apply_settlement` 核心逻辑（`now` 可注入，供测试覆盖三种日归属分支）。
+    async fn apply_settlement_at(
+        &self,
+        token_id: &str,
+        outcome: f64,
+        settlement_ts: u64,
+        now: u64,
     ) -> (usize, f64) {
         // 1. 入口 FAIL-CLOSED 校验
         if !outcome.is_finite() || !(0.0..=1.0).contains(&outcome) {
@@ -470,7 +514,6 @@ impl ExecutionServiceImpl {
             );
             return (0, 0.0);
         }
-        let now = now_secs();
         if settlement_ts > now + 3600 {
             tracing::error!(
                 "apply_settlement: 未来异常 settlement_ts={} (now={}) token={} 拒绝处理（FAIL-CLOSED）",
@@ -481,7 +524,7 @@ impl ExecutionServiceImpl {
             return (0, 0.0);
         }
 
-        // 2. 权威结算记账（进程内幂等）
+        // 2. 权威结算记账（进程内幂等；结算事实先入账，不随后续风控失败丢弃）
         let (settled, pnl_delta) =
             self.fill_ledger
                 .settle_by_token_with_pnl(token_id, outcome, settlement_ts);
@@ -497,41 +540,53 @@ impl ExecutionServiceImpl {
             return (settled, 0.0);
         }
 
-        // 3. 同 UTC 日校验（跨日迟到结算不得污染今日日亏熔断）
-        let settle_day = utc_day_of(settlement_ts);
-        let today = utc_day_of(now);
-        if settle_day != today {
-            tracing::warn!(
-                "apply_settlement: 跨日迟到结算 token={} settlement_ts={}（UTC {}，今日 {}）pnl_delta={:.4} —— 跳过今日 DailyLossLimit 累加（权威归属交 PG accounting_effects）",
-                token_id,
-                settlement_ts,
-                settle_day,
-                today,
-                pnl_delta
-            );
-            return (settled, pnl_delta);
-        }
-
-        // 4. 上报日亏风控 + 同步投影
-        if let Some(re) = self.risk_engine.as_ref() {
-            let level = re.report_pnl(pnl_delta);
-            let mut rs = self.risk_state.lock().await;
-            rs.daily_pnl = re.daily_pnl();
-            rs.daily_circuit_breaker = level >= BreachLevel::Restricted;
-            tracing::info!(
-                "apply_settlement: token={} 结算 {} 笔 pnl_delta={:.4} 日亏级别={} daily_pnl={:.2}",
-                token_id,
-                settled,
-                pnl_delta,
-                level,
-                rs.daily_pnl
-            );
-        } else {
-            tracing::error!(
-                "apply_settlement: RiskEngine 未挂载，结算 PnL 无法进入日亏风控（FAIL-CLOSED 告警）token={} pnl_delta={:.4}",
-                token_id,
-                pnl_delta
-            );
+        // 3. 结算日归属三态判定
+        match classify_settlement_day(settlement_ts, now) {
+            // 同 UTC 日 → 上报日亏风控 + 同步投影
+            Ok(true) => {
+                if let Some(re) = self.risk_engine.as_ref() {
+                    let level = re.report_pnl(pnl_delta);
+                    let mut rs = self.risk_state.lock().await;
+                    rs.daily_pnl = re.daily_pnl();
+                    rs.daily_circuit_breaker = level >= BreachLevel::Restricted;
+                    tracing::info!(
+                        "apply_settlement: token={} 结算 {} 笔 pnl_delta={:.4} 日亏级别={} daily_pnl={:.2}",
+                        token_id,
+                        settled,
+                        pnl_delta,
+                        level,
+                        rs.daily_pnl
+                    );
+                } else {
+                    tracing::error!(
+                        "apply_settlement: RiskEngine 未挂载，结算 PnL 无法进入日亏风控（FAIL-CLOSED 告警）token={} pnl_delta={:.4}",
+                        token_id,
+                        pnl_delta
+                    );
+                }
+            }
+            // 跨日迟到 → 跳过今日累加（结算事实已按权威 settlement_ts 入账）
+            Ok(false) => {
+                tracing::warn!(
+                    "apply_settlement: 跨日迟到结算 token={} settlement_ts={} pnl_delta={:.4} —— 跳过今日 DailyLossLimit 累加（权威归属交 PG accounting_effects）",
+                    token_id,
+                    settlement_ts,
+                    pnl_delta
+                );
+            }
+            // 日期转换失败 / 未来日异常 → FAIL-CLOSED halt 闩锁（后台对账不可恢复）；
+            // 绝不视为跨日、绝不静默跳过风控；PnL 无自动追回（依赖 M2 PG accounting_effects）。
+            Err(e) => {
+                tracing::error!(
+                    "apply_settlement: 结算日归属判定失败（FAIL-CLOSED halt 停新单，PnL 未自动追回）token={} settlement_ts={}: {e}",
+                    token_id,
+                    settlement_ts
+                );
+                self.trading_gate.halt(format!(
+                    "结算日归属判定失败 token={} settlement_ts={}: {e}（PnL 未追回，需人工处置）",
+                    token_id, settlement_ts
+                ));
+            }
         }
         (settled, pnl_delta)
     }
@@ -3276,5 +3331,241 @@ mod tests {
         let svc_ref = service.risk_engine.as_ref().unwrap();
         assert_eq!(svc_ref.daily_breach_level(), BreachLevel::Halted);
         assert!((svc_ref.daily_pnl() + 5.0).abs() < 1e-9);
+    }
+
+    // ========================================================================
+    // utc_day_of / classify_settlement_day：时间戳转换与结算日三态判定
+    // ========================================================================
+
+    /// utc_day_of 正常转换（Unix 纪元 0 = 1970-01-01 UTC）。
+    #[test]
+    fn test_utc_day_of_normal() {
+        assert_eq!(utc_day_of(0), Some("1970-01-01".to_string()));
+        assert_eq!(utc_day_of(1), Some("1970-01-01".to_string()));
+        assert_eq!(utc_day_of(86400), Some("1970-01-02".to_string()));
+    }
+
+    /// utc_day_of UTC 午夜边界：1767225600 = 2026-01-01T00:00:00Z。
+    #[test]
+    fn test_utc_day_of_midnight_boundary() {
+        const MIDNIGHT_2026: u64 = 1_767_225_600;
+        assert_eq!(
+            utc_day_of(MIDNIGHT_2026 - 1),
+            Some("2025-12-31".to_string())
+        );
+        assert_eq!(utc_day_of(MIDNIGHT_2026), Some("2026-01-01".to_string()));
+        assert_eq!(
+            utc_day_of(MIDNIGHT_2026 + 86399),
+            Some("2026-01-01".to_string())
+        );
+        assert_eq!(
+            utc_day_of(MIDNIGHT_2026 + 86400),
+            Some("2026-01-02".to_string())
+        );
+    }
+
+    /// 超范围输入：不得 panic、不得用空串/默认值掩盖失败，返回 None。
+    #[test]
+    fn test_utc_day_of_out_of_range() {
+        // i64::MAX 秒 ≈ 2.9e11 年，超出 chrono 支持范围 → None
+        assert_eq!(utc_day_of(i64::MAX as u64), None);
+        // u64 > i64::MAX：i64::try_from 失败 → None（旧 `as i64` 会环绕为 i64::MIN）
+        assert_eq!(utc_day_of(i64::MAX as u64 + 1), None);
+        assert_eq!(utc_day_of(u64::MAX), None);
+    }
+
+    /// classify_settlement_day 三态：Ok(true)=同日 / Ok(false)=历史跨日 / Err=转换失败或未来日。
+    #[test]
+    fn test_classify_settlement_day_three_way() {
+        const MIDNIGHT_2026: u64 = 1_767_225_600;
+        // 同日
+        assert_eq!(
+            classify_settlement_day(MIDNIGHT_2026, MIDNIGHT_2026 + 3600),
+            Ok(true)
+        );
+        // 历史跨日（settlement_ts 属更早 UTC 日）
+        assert_eq!(
+            classify_settlement_day(MIDNIGHT_2026 - 1, MIDNIGHT_2026),
+            Ok(false)
+        );
+        // 未来日异常（入口容差内跨 UTC 午夜：now=23:50、ts=次日 00:00:10）→ Err，
+        // 绝不落入 Ok(false)（防被误标为历史迟到）
+        assert!(
+            classify_settlement_day(MIDNIGHT_2026 + 10, MIDNIGHT_2026 - 600).is_err(),
+            "未来日必须为 Err，不得被当成历史跨日"
+        );
+        // 转换失败必须为 Err，绝不落入 Ok(false)（防被当成跨日静默放行）
+        assert!(classify_settlement_day(100, i64::MAX as u64).is_err());
+        assert!(classify_settlement_day(i64::MAX as u64, 100).is_err());
+        assert!(classify_settlement_day(u64::MAX, 100).is_err());
+    }
+
+    /// 日期转换失败路径（端到端）：结算事实入账不丢弃；TradingGate halt 闩锁；
+    /// place_order 真实拒单；普通后台对账 `reconcile_complete(true, true)` 不得恢复交易。
+    #[tokio::test]
+    async fn test_m1_day_conversion_failure_degrades_gate_not_cross_day() {
+        use crate::fast::fill_records::{FillRecord, FillStatus};
+        use crate::fast::risk_engine::BreachLevel;
+        use crate::fast::trading_gate::TradingGateState;
+        use pb::execution_service_server::ExecutionService;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig {
+            daily_loss_halt: 1.0,
+            daily_loss_limit: 0.5,
+            daily_loss_warn: 0.1,
+            ..Default::default()
+        })));
+
+        let mut rec = FillRecord::new(
+            "o-conv".to_string(),
+            "t-conv".to_string(),
+            "BUY".to_string(),
+            0.5,
+            10.0,
+        );
+        rec.mark_filled(0.5, 0.0);
+        service.fill_ledger().record(rec);
+
+        // 注入 now = i64::MAX → utc_day_of(now) 转换失败；
+        // settlement_ts=100 通过入口校验（非 0、非未来）。
+        let (settled, pnl) = service
+            .apply_settlement_at("t-conv", 0.0, 100, i64::MAX as u64)
+            .await;
+        assert_eq!(settled, 1, "结算事实必须入账，不因风控失败丢弃");
+        assert!((pnl + 5.0).abs() < 1e-9);
+
+        // fill 已按权威 ts 结算
+        let f = service
+            .fill_ledger()
+            .list()
+            .into_iter()
+            .find(|r| r.order_id == "o-conv")
+            .unwrap();
+        assert_eq!(f.status, FillStatus::Settled);
+        assert_eq!(f.settled_at, Some(100));
+
+        // FAIL-CLOSED：TradingGate = Halted（闩锁），而非可被对账恢复的 Reconciling
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+
+        // 真实拒单证据：place_order 必须返回 failed_precondition（而非仅检查字段）
+        let req = pb::AggregatedOrder {
+            order_id: "o-conv-new".to_string(),
+            token_id: "t-conv".to_string(),
+            direction: pb::Direction::BuyYes as i32,
+            quantity: 10.0,
+            status: pb::OrderStatus::Open as i32,
+            target_price: 0.5,
+            paper_trading: false,
+            ..Default::default()
+        };
+        match service.place_order(Request::new(req)).await {
+            Err(status) => assert_eq!(
+                status.code(),
+                tonic::Code::FailedPrecondition,
+                "闸门非 Ready 时应以 failed_precondition 拒单，实际: {status}"
+            ),
+            Ok(_) => panic!("TradingGate=Halted 时 place_order 必须被拒绝"),
+        }
+
+        // 普通后台对账成功不得恢复交易（halt 闩锁优先，PnL 尚未追回）
+        service.trading_gate.reconcile_complete(true, true);
+        assert_eq!(
+            service.trading_gate.state(),
+            TradingGateState::Halted,
+            "普通对账成功不得在 PnL 未追回时恢复 Halted 闸门"
+        );
+        let req2 = pb::AggregatedOrder {
+            order_id: "o-conv-new2".to_string(),
+            token_id: "t-conv".to_string(),
+            direction: pb::Direction::BuyYes as i32,
+            quantity: 10.0,
+            status: pb::OrderStatus::Open as i32,
+            target_price: 0.5,
+            paper_trading: false,
+            ..Default::default()
+        };
+        assert!(
+            service.place_order(Request::new(req2)).await.is_err(),
+            "对账后仍应拒单：PnL 未追回不得恢复交易"
+        );
+
+        // 今日日亏未被累加（未误当正常结算，也未因「跨日」放行——闸门已 halt 兜底）
+        let engine = service.risk_engine.as_ref().unwrap();
+        assert_eq!(engine.daily_pnl(), 0.0);
+        assert_eq!(engine.daily_breach_level(), BreachLevel::Normal);
+    }
+
+    /// 未来日异常路径（端到端）：入口容差内跨 UTC 午夜的轻微未来时间戳
+    /// 不被误标为历史迟到；结算事实入账；halt 闩锁 + place_order 真实拒单。
+    #[tokio::test]
+    async fn test_m1_future_day_within_tolerance_not_treated_as_late() {
+        use crate::fast::fill_records::{FillRecord, FillStatus};
+        use crate::fast::risk_engine::BreachLevel;
+        use crate::fast::trading_gate::TradingGateState;
+        use pb::execution_service_server::ExecutionService;
+
+        const MIDNIGHT_2026: u64 = 1_767_225_600; // 2026-01-01 00:00:00 UTC
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig {
+            daily_loss_halt: 1.0,
+            daily_loss_limit: 0.5,
+            daily_loss_warn: 0.1,
+            ..Default::default()
+        })));
+
+        let mut rec = FillRecord::new(
+            "o-fut".to_string(),
+            "t-fut".to_string(),
+            "BUY".to_string(),
+            0.5,
+            10.0,
+        );
+        rec.mark_filled(0.5, 0.0);
+        service.fill_ledger().record(rec);
+
+        // now = 2026-01-01 23:50:00；settlement_ts = 2026-01-02 00:00:10
+        // （now+610s ≤ now+3600 容差 → 通过入口；但属未来 UTC 日 → Err，非历史迟到）
+        let now = MIDNIGHT_2026 - 600;
+        let future_ts = MIDNIGHT_2026 + 10;
+        let (settled, pnl) = service
+            .apply_settlement_at("t-fut", 0.0, future_ts, now)
+            .await;
+        assert_eq!(settled, 1, "结算事实必须入账（记账层不因异常日丢弃）");
+        assert!((pnl + 5.0).abs() < 1e-9);
+
+        let f = service
+            .fill_ledger()
+            .list()
+            .into_iter()
+            .find(|r| r.order_id == "o-fut")
+            .unwrap();
+        assert_eq!(f.status, FillStatus::Settled);
+        assert_eq!(f.settled_at, Some(future_ts), "settled_at 保持权威时间戳");
+
+        // halt 闩锁 + place_order 真实拒单
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        let req = pb::AggregatedOrder {
+            order_id: "o-fut-new".to_string(),
+            token_id: "t-fut".to_string(),
+            direction: pb::Direction::BuyYes as i32,
+            quantity: 10.0,
+            status: pb::OrderStatus::Open as i32,
+            target_price: 0.5,
+            paper_trading: false,
+            ..Default::default()
+        };
+        assert!(
+            service.place_order(Request::new(req)).await.is_err(),
+            "未来日异常 → halt 后 place_order 必须被拒"
+        );
+
+        // 今日日亏未被累加（未来日 PnL 不得进入今日熔断）
+        let engine = service.risk_engine.as_ref().unwrap();
+        assert_eq!(engine.daily_pnl(), 0.0);
+        assert_eq!(engine.daily_breach_level(), BreachLevel::Normal);
     }
 }
