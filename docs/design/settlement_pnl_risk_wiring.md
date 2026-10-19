@@ -517,6 +517,7 @@ UMA/Settlement Authority
 ### 18.2 严格界定 P0-RISK-001 的 M1/M2（防伪报）
 - **M1（本轮授权 — 进程内消费端风控管线接线）**：仅打通 `MarketEvent::Settlement → ExecutionService::apply_settlement → FillLedger → RiskEngine::report_pnl → TradingGate/RiskState` 的**纯内存受控闭环**。
 - **M2（后续阻塞范围 — 生产端到端闭环）**：依赖 HA-007（UMA 链上轮询 POC-1/2/3）及 PG 运行时持久化接入。
+- **M2 已登记阻塞项（2026-10-19）**：§18.6 Settlement Poller Pre-settlement Bypass（`P0-RISK-004` 候选）——生产结算事件源接入前**必须先整改**，否则结算 PnL 绕过 `RiskEngine::report_pnl`。
 - **诚实红线**：**M1 完成后 `P0-RISK-001` 整体状态只能标记 `PARTIAL (M1 In-Memory Wired; Production Source & Persistence BLOCKED)`，严禁 `VERIFIED` / `CLOSED`**——无上游 UMA 生产事件源时，生产环境真实日亏熔断无法自动触发。
 
 ### 18.3 settlement_ts 在内存态与持久态的硬边界（M1 强制规范）
@@ -538,3 +539,16 @@ UMA/Settlement Authority
 - **验收测试（M1 必绿）**：① 当日结算熔断闭环（place_order 被拒 + 投影同步）；② 跨日迟到结算隔离（Fill 记昨日 ts、今日不累加）；③ 进程内幂等（二次 `(0, 0.0)`）；④ 非法边界拦截（1.5 / -0.1 / NaN / ts=0 / 未来）；⑤ mutation（注释 `report_pnl` → 测试①必 FAILED）。
 - **M1.1 最小补丁（2026-10-17 二次审查授权）**：`utc_day_of` 改 `Option<String>` + `i64::try_from`；新增 `classify_settlement_day → Result<bool, String>`（Ok(true)=同日 / Ok(false)=历史跨日 / **Err=转换失败或未来日异常**——未来日绝不误标历史迟到）；`apply_settlement_at(now 可注入)` 的 Err 分支改 **`TradingGate::halt` 闩锁**（普通后台对账 `reconcile_complete` 不会恢复 Halted，防「PnL 未追回即恢复交易」）；Err 路径 **PnL 无自动追回**（仅日志 + halt，依赖 M2 PG `accounting_effects` 聚合或人工处置）；测试补 place_order 真实拒单断言（failed_precondition）。
 - **诚实声明**：M1 = 纯内存受控闭环；**生产结算事件源（UMA 轮询）与跨重启持久化仍未实现**，属 M2/HA-007/HA-006 范围。
+
+### 18.6 M2 阻塞项登记：Settlement Poller Pre-settlement Bypass（`P0-RISK-004` 候选）
+
+> 2026-10-19 登记（M1.1 提交 `87560c5` 后定向审查发现；与 `BUG_TRACKER.md`「P0-RISK-004（候选）」同源）。
+
+- **性质**：M2 阻塞项 / P0 候选。**当前无生产调用者**（`mark_settled` 仅测试引用；生产 Settlement 事件源仍 BLOCKED），属**未接入生产的潜在旁路**，不得表述为已发生的生产事故；最终等级由独立审查依生产调用链确定。
+- **根因（调用链）**：`MarketEventPoller::mark_settled`（`market_events.rs:600-625`）**先** `fill_ledger.settle_by_token(...)`（`:604-614`；`fill_records.rs:409-412` 使用 `now_secs()`）把成交置 `Settled`，**再**发 `SettlementEvent`（`:616-622`，`settled_at = now_secs()`）；事件经 `apply_settlement`（`service.rs:918-922`）因幂等短路（`settled == 0`，`:531-533`）提前返回，`report_pnl`（`:546-559`）永不执行 → **结算 PnL 绕过 `DailyLossLimit`**。
+- **权威时间戳冲突**：事件与 `settle_by_token` 均以 `now_secs()` 代替权威 `settlement_ts`，违反 §9 / §18.3「废除 `now_secs()`」的冻结规则。
+- **生产调用者核实**：全仓 `mark_settled` 仅命中定义 + 测试 + 文档；`SettlementEvent` 生产端唯一出处 `market_events.rs:616`。**当前无生产调用者**。注意 `server.rs:489` 已 `with_fill_ledger` 挂载账簿，M2 一旦调用 `mark_settled` 即触发旁路。
+- **冻结约束**：`MarketEventPoller` **只允许**生成 / 发送结算事件，**严禁**提前调用 `fill_ledger.settle_by_token(...)` 或任何直接变更结算状态的接口。
+- **修复方向**：由统一结算单点（`apply_settlement`）负责幂等落账；使用权威 `settlement_ts`（不得用本地当前时间替代）；结算会计影响与 PnL 风控更新须可恢复、可重放；接入 PG `accounting_effects` 时验证事务边界 / Exactly-Once / 重复事件行为。
+- **必需测试**：① Poller 只发事件不改账；② 事件到达后结算事实正确落账；③ PnL 进入 `RiskEngine` 并影响当日投影（`daily_pnl` / `breach_level`）；④ 重复事件不重复记账，也不绕过首次 PnL 上报；⑤ 失败 / 重启 / 事件重放不造成结算事实与 PnL 投影永久不一致。
+- **状态**：🟠 OPEN — 待修复 / **M2 BLOCKED**；**严禁 `VERIFIED` / `CLOSED`**；修复涉 `market_events.rs` 与结算语义，属 M2 范围，须先经授权。
