@@ -1683,7 +1683,7 @@ python -m pytest -q
 |---|---|---|---|---|
 | `T-00` 同 Token 单结算业务假设 | 前置（R7-REV-001） | P0 前置 | **OPEN**（等待业务证据） | 产出 `docs/design/token_settlement_invariant.md`；**未确认前禁止加唯一索引** |
 | `T-01` 同 Token 并发结算保护 | R7-REV-001 | P0 | **FIXED_PENDING_REVIEW**（DEC-0010 解锁；advisory lock + 并发测试 + migration 0004） | 见 `docs/PHASE3_ROUND08_T01_IMPLEMENTATION_REPORT_2026-11-26.md` |
-| `T-02` WAL 失败 → 持久 Halt | R7-REV-003 | P1 | **IN_PROGRESS**（代码已改；PG 测试待执行） | 改 `halt_persisted`；`MemoryOnly` 策略待裁决 |
+| `T-02` WAL 失败 → 持久 Halt | R7-REV-003 | P1 | **FIXED_PENDING_REVIEW**（DEC-0007：durable Halt + fatal 信号 + sidecar + 启动隔离核实） | 见 `docs/PHASE3_ROUND08_T02_IMPLEMENTATION_REPORT_2026-11-26.md` |
 | `T-03` WAL 归档安全 | R7-REV-004 | P1 | **FIXED_PENDING_REVIEW** | 饱和 fail-closed，禁止覆盖未投影归档；用例通过 |
 | `T-04` FillProjection 数值精度 | R7-REV-012（GPT 新增） | P1 / 待验证 | **OPEN**（已核实：`{:.6}` 与 `quantize` 舍入规则不一致） | 修复需先定规范化规则，不得先改精度 |
 | `T-05` Migration checksum | R7-REV-009 | P2 | **FIXED_PENDING_REVIEW** | 0001 实际哈希已修正；6/6 对拍通过 |
@@ -1738,3 +1738,14 @@ python -m pytest -q
 - **测试**：3 个真实 PG 并发用例（不同 sid 20 轮 / 同 sid 幂等 / 跨账户同 token 不冲突）；`cargo test` **526 passed / 1 ignored**；clippy exit 0；fmt 触碰文件 0 hunk；checksum 8/8。
 - **未解决**：生产历史重复数据预检（无生产库）、`CREATE UNIQUE INDEX` 锁窗口评估、`CONCURRENTLY` 方案未采用。
 - **状态**：`R7-REV-001` → `FIXED_PENDING_REVIEW`（待独立复审）。
+
+#### 7.12.6 Round 08 T-02 实施记录（2026-11-26，FIXED_PENDING_REVIEW）
+
+> 报告：`docs/PHASE3_ROUND08_T02_IMPLEMENTATION_REPORT_2026-11-26.md`。未标 VERIFIED；`LIVE = NO-GO`。
+
+- **依据**：DEC-0007（Human 追认）+ Round 08 §2 + GPT §5。
+- **实施**：新增 `fast::fatal_shutdown`（首个事件为准的 sticky 信号 + 原子 sidecar）；`halt_persisted::MemoryOnly` → `trigger_fatal`；`consume_trade_events` 在循环顶部停止消费；`server.rs` 生命周期层写 sidecar 后 `exit(70)`（底层库无 exit）。
+- **启动隔离**：核实既有门禁（`halted` / `gate_state_readable` / `REQUIRED_STEPS`），`wal_step` 仍恒 `Unavailable`，P0-02 未解决前 production 拒 READY。
+- **测试**：6 项验收（append/fsync × durable/MemoryOnly、重启 Halt、完整性不可证、全通过）+ sidecar/粘性 2 个单测；`cargo test` **531 passed / 1 ignored**；clippy exit 0；fmt 触碰文件 0 新 hunk。
+- **未解决**：OS 级 kill/重启注入（无生产二进制启动条件）、sidecar 多实例路径需部署配置。
+- **状态**：`R7-REV-003` → `FIXED_PENDING_REVIEW`（待独立复审）。

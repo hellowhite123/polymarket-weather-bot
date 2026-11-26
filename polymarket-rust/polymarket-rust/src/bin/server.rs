@@ -471,6 +471,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // P1-007：StateSync 后台周期对账（每 30s），断线/差异自动告警
     let service = Arc::new(service);
+
+    // DEC-0007 / T-02：致命关闭的生命周期管理层。
+    // 顺序：TradingGate 已在 halt_persisted 中关闭 → 置 fatal（消费循环退出）
+    //      → best-effort sidecar → 非零退出。底层库不得自行 exit。
+    {
+        let svc = service.clone();
+        tokio::spawn(async move {
+            let event = svc.fatal_shutdown().wait().await;
+            let path = std::env::var("TRADING_HALT_SIDECAR_PATH")
+                .ok()
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or_else(|| "halt_sidecar.json".to_string());
+            if let Err(e) = polymarket_rust::fast::fatal_shutdown::write_sidecar(
+                std::path::Path::new(&path),
+                &event,
+            ) {
+                tracing::error!("FATAL: 写 sidecar 失败（继续退出）path={path}: {e}");
+            }
+            tracing::error!(
+                "FATAL: durable Halt 无法确认，停止交易并退出（code=70）trade_id={} reason={}",
+                event.trade_id,
+                event.reason
+            );
+            std::process::exit(70);
+        });
+    }
+
     let state_sync = Arc::new(state_sync);
     {
         let svc = service.clone();

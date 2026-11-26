@@ -378,6 +378,9 @@ pub struct ExecutionServiceImpl {
 
     /// P0-02：production 下成交处理必须先有耐久 WAL；未挂载时 fail-closed。
     require_fill_wal: bool,
+
+    /// DEC-0007 / T-02：durable Halt 写库失败时的进程级致命信号。
+    fatal_shutdown: Arc<crate::fast::fatal_shutdown::FatalShutdown>,
 }
 
 /// 内部风控状态 (对应 proto RiskState)。
@@ -459,6 +462,7 @@ impl ExecutionServiceImpl {
             fill_wal: None,
             settlement_repo: None,
             require_fill_wal: false,
+            fatal_shutdown: Arc::new(crate::fast::fatal_shutdown::FatalShutdown::new()),
         }
     }
     /// 获取当前本地仍处于活动状态的远端订单 ID。
@@ -561,6 +565,7 @@ impl ExecutionServiceImpl {
             fill_wal: None,
             settlement_repo: None,
             require_fill_wal: false,
+            fatal_shutdown: Arc::new(crate::fast::fatal_shutdown::FatalShutdown::new()),
         }
     }
 
@@ -577,6 +582,24 @@ impl ExecutionServiceImpl {
     /// P0-02：production 下要求成交必须先写耐久 WAL；未挂载时拒绝处理并 Halt。
     pub fn set_require_fill_wal(&mut self, required: bool) {
         self.require_fill_wal = required;
+    }
+
+    /// DEC-0007 / T-02：durable Halt 写库失败 → 置进程级致命信号。
+    ///
+    /// 本方法**不退出进程**；由 `src/bin/server.rs` 的生命周期管理层执行
+    /// 停止消费、写 sidecar、非零退出。
+    pub fn trigger_fatal(&self, trade_id: &str, reason: &str) {
+        self.fatal_shutdown.trigger(trade_id, reason);
+    }
+
+    /// 是否已进入致命关闭流程（消费循环据此停止接收新事件）。
+    pub fn fatal_pending(&self) -> bool {
+        self.fatal_shutdown.is_pending()
+    }
+
+    /// 供服务生命周期管理层等待/读取致命事件。
+    pub fn fatal_shutdown(&self) -> Arc<crate::fast::fatal_shutdown::FatalShutdown> {
+        self.fatal_shutdown.clone()
     }
 
     /// 结算账户 ID：生产使用钱包地址（小写）；未配置时回退 `default`（仅内存/测试）。
@@ -1208,9 +1231,10 @@ impl ExecutionServiceImpl {
                     if matches!(durability, HaltDurability::MemoryOnly(_)) {
                         tracing::error!(
                             "on_market_trade: durable Halt 未落库（{:?}）；\
-                             重启后可能丢失本笔成交失败事实",
+                             进入进程级致命关闭流程（DEC-0007）",
                             durability
                         );
+                        self.trigger_fatal(&trade.trade_id, &detail);
                     }
                     return;
                 }
@@ -1574,6 +1598,11 @@ pub async fn consume_trade_events(
     mut rx: broadcast::Receiver<MarketEvent>,
 ) {
     loop {
+        // DEC-0007 / T-02：致命关闭已触发 → 不再接收新的成交/结算事件。
+        if service.fatal_pending() {
+            tracing::error!("FATAL 已触发：停止成交事件消费（DEC-0007）");
+            return;
+        }
         match rx.recv().await {
             Ok(MarketEvent::Trade(trade)) => {
                 service.on_market_trade(&trade).await;
@@ -4732,6 +4761,142 @@ mod tests {
             )
             .await
             .unwrap();
+    }
+
+    /// DEC-0007 测试 #1：WAL **append** 失败（磁盘满）且 durable Halt 成功 →
+    /// 持久化 Halt 落库，禁新单，内存不入账。
+    #[tokio::test]
+    async fn test_wal_append_failure_persists_durable_halt() {
+        use crate::fast::fill_wal::{FillWal, SyncPolicy};
+        use crate::fast::trading_gate::TradingGateState;
+
+        let Some(repo) = repo_for_tests() else {
+            panic!("T-02 需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        };
+        crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
+
+        let account = "acct-r7-wal-append-fail";
+        let client = repo.pool().get().await.unwrap();
+        let account_sql: &(dyn tokio_postgres::types::ToSql + Sync) = &account;
+        client
+            .execute(
+                "DELETE FROM settlement_gate_state WHERE account_id = $1",
+                &[account_sql],
+            )
+            .await
+            .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let wal = Arc::new(FillWal::open(dir.path().join("r7_append_fail.wal")).unwrap());
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.wallet_address = account.into();
+        service.set_settlement_repo(repo.clone());
+        service.trading_gate.set_state(TradingGateState::Ready);
+        service.set_fill_wal(wal.clone());
+
+        wal.set_sync_policy(SyncPolicy::FailDiskFullOnce);
+        service
+            .on_market_trade(&trade_event(
+                "tok-r7-append-fail",
+                "tr-r7-append-fail",
+                "ex-r7-append-fail",
+                10.0,
+            ))
+            .await;
+
+        assert!(service.fill_ledger().list().is_empty());
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        assert!(
+            !service.fatal_pending(),
+            "durable Halt 成功时不应进入致命关闭"
+        );
+
+        let state = repo
+            .load_gate_state(account)
+            .await
+            .unwrap()
+            .expect("append 失败必须写入 settlement_gate_state");
+        assert!(state.halted);
+
+        client
+            .execute(
+                "DELETE FROM settlement_gate_state WHERE account_id = $1",
+                &[account_sql],
+            )
+            .await
+            .unwrap();
+    }
+
+    /// DEC-0007 测试 #2：WAL append 失败且 Halt 只能 MemoryOnly（无 repo）→
+    /// 必须触发进程级致命信号（由生命周期层退出），不得继续可交易。
+    #[tokio::test]
+    async fn test_wal_append_failure_without_repo_triggers_fatal() {
+        use crate::fast::fill_wal::{FillWal, SyncPolicy};
+        use crate::fast::trading_gate::TradingGateState;
+
+        let dir = tempfile::tempdir().unwrap();
+        let wal = Arc::new(FillWal::open(dir.path().join("r7_fatal_append.wal")).unwrap());
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        service.set_fill_wal(wal.clone());
+
+        wal.set_sync_policy(SyncPolicy::FailDiskFullOnce);
+        service
+            .on_market_trade(&trade_event(
+                "tok-fatal-append",
+                "tr-fatal-append",
+                "ex-fatal-append",
+                10.0,
+            ))
+            .await;
+
+        assert!(service.fill_ledger().list().is_empty());
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        assert!(service.fatal_pending(), "MemoryOnly 必须触发 fatal");
+        let event = service.fatal_shutdown().snapshot().expect("fatal 事件");
+        assert_eq!(event.trade_id, "tr-fatal-append");
+        assert!(
+            event.reason.contains("FillWal 耐久写入失败"),
+            "reason 应可追溯: {}",
+            event.reason
+        );
+    }
+
+    /// DEC-0007 测试 #3：WAL **fsync** 失败且 Halt 只能 MemoryOnly →
+    /// 同样必须触发进程级致命信号，且 WAL 回滚不留半截记录。
+    #[tokio::test]
+    async fn test_wal_fsync_failure_without_repo_triggers_fatal() {
+        use crate::fast::fill_wal::{FillWal, SyncPolicy};
+        use crate::fast::trading_gate::TradingGateState;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r7_fatal_fsync.wal");
+        let wal = Arc::new(FillWal::open(&path).unwrap());
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        service.set_fill_wal(wal.clone());
+
+        wal.set_sync_policy(SyncPolicy::FailFsyncOnce);
+        service
+            .on_market_trade(&trade_event(
+                "tok-fatal-fsync",
+                "tr-fatal-fsync",
+                "ex-fatal-fsync",
+                10.0,
+            ))
+            .await;
+
+        assert!(service.fill_ledger().list().is_empty());
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        assert!(service.fatal_pending());
+        let event = service.fatal_shutdown().snapshot().expect("fatal 事件");
+        assert_eq!(event.trade_id, "tr-fatal-fsync");
+
+        let replay = crate::fast::fill_wal::replay_and_validate(&path).unwrap();
+        assert!(replay.facts.is_empty(), "fsync 失败必须回滚，不留半截事实");
     }
 
     // ========================================================================

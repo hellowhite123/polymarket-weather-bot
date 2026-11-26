@@ -23,6 +23,7 @@
 
 pub mod daemon;
 pub mod executor;
+pub mod fatal_shutdown;
 pub mod fill_identity;
 pub mod fill_projection;
 pub mod fill_records;

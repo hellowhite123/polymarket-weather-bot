@@ -1402,7 +1402,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 |---|---|---|---|
 | `R7-REV-001` 同 token 不同 sid 并发竞争（无 DB 串行化、无并发测试） | P0 | **FIXED_PENDING_REVIEW**（advisory lock + 唯一索引 + 3 个真实 PG 并发用例） | `T-01`（DEC-0010 已解锁） |
 | `R7-REV-002` `feeRateBps` 已解析但被丢弃，`fee=0` 硬编码 | P1（实盘阻断） | **BLOCKED**（补强证据） | `P1-02` / `T-12` |
-| `R7-REV-003` WAL append/fsync 失败仅内存 Halt | P1 | **IN_PROGRESS**（durable Halt 已实现 + 真 PG 用例通过；“`MemoryOnly` 时禁止 READY/停机”未裁决） | `T-02` |
+| `R7-REV-003` WAL append/fsync 失败仅内存 Halt | P1 | **FIXED_PENDING_REVIEW**（durable Halt + `MemoryOnly` → 生命周期层 fatal 退出 + sidecar；6 项验收） | `T-02` |
 | `R7-REV-004` 轮转覆盖未投影归档；安全清理零调用 | P1 | **FIXED_PENDING_REVIEW**（饱和 fail-closed + 用例；自动清理仍待投影水位） | `T-03` |
 | `R7-REV-005` `effect_identity` 用 `\|` 拼接、无字符集校验 | P2 | **FIXED_PENDING_REVIEW** | `T-06`（字符集校验 + 单测通过） |
 | `R7-REV-006` DACL 损坏 + 整改未入库 | P0（治理） | **VERIFIED**（审计方 2026-11-26） | 4 文件终验一致；Round 06/07 已 commit |
@@ -1428,19 +1428,20 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 
 **本轮（2026-11-26）实施者进展**
 
-- 已产出：`docs/design/token_settlement_invariant.md`（T-00 证据与裁决请求，含 6 个必答问题与样本清单）。
-- `T-02`（**IN_PROGRESS**）：WAL 非 Conflict 失败分支改 `halt_persisted`；`test_wal_failure_persists_durable_halt` 在真实 PG 通过。未满足项：`MemoryOnly` 时未禁止 READY/停机（待裁决）；未做 OS 级 kill。
-- `T-03`（**FIXED_PENDING_REVIEW**）：归档饱和改为 fail-closed（不再覆盖最旧归档）；`test_wal_rotation_refuses_to_overwrite_unprojected_archive` 通过。
-- `T-05`（**FIXED_PENDING_REVIEW**）：`0001_init.up.sql` 登记值修正为 `e1402c25…`；新增纯文件哈希对拍测试，6/6 通过。
-- `T-06`（**FIXED_PENDING_REVIEW**）：身份字段拒绝 `|`/控制字符；单测通过。
-- `T-04`：完成精度核实（专项文档），确认 half-even vs half-away 不一致；**未改代码**。
-- 未开始：`T-01`（阻塞于 T-00）、`T-07`、`T-08`、`T-09`、`T-10`~`T-13`。
-- 详细报告：`docs/PHASE3_ROUND07_REMEDIATION_REPORT_2026-11-26.md`。
+- 已产出：`docs/design/token_settlement_invariant.md`（T-00 证据与裁决请求）；DEC-0010 已由 Human 确认同 token 单结算不变量。
+- `T-01`（**FIXED_PENDING_REVIEW**）：advisory lock（长度前缀锁键）+ `(account_id, token_id)` 唯一索引（migration 0004）+ 违例 → `Conflict`；3 个真实 PG 并发用例（双 sid 20 轮 / 同 sid 幂等 / 跨账户同 token）。
+- `T-02`（**FIXED_PENDING_REVIEW**）：`MemoryOnly` → 进程级 fatal 信号；`server.rs` 生命周期层写 `halt_sidecar.json` 后 `exit(70)`；消费循环停止；6 项验收测试。
+- `T-03`（**FIXED_PENDING_REVIEW**）：归档饱和 fail-closed；用例通过。
+- `T-05`（**FIXED_PENDING_REVIEW**）：checksum 修正；8/8 对拍通过（含 0004）。
+- `T-06`（**FIXED_PENDING_REVIEW**）：身份字段字符集校验；单测通过。
+- `T-04`：精度核实完成（half-even vs half-away）；DEC-0008 已解锁，**代码整改未开始**。
+- 未开始：`T-04` 实施、`T-08` 只读调查、`T-07`/`T-09`/`T-10`~`T-13`（未解锁或外部依赖）。
+- 详细报告：`docs/PHASE3_ROUND08_T01_IMPLEMENTATION_REPORT_2026-11-26.md`、`docs/PHASE3_ROUND08_T02_IMPLEMENTATION_REPORT_2026-11-26.md`。
 
 **本轮静态检查与测试**
 
-- `cargo test`（真实 PG 17.11）：**523 passed / 1 ignored**，exit 0。
+- `cargo test`（真实 PG 17.11）：**531 passed / 1 ignored**，exit 0。
 - `cargo clippy --all-targets`：exit 0（lib 21 / lib-test 19 duplicates，基线无新增）。
-- `cargo fmt --check`：72 hunk（基线无新增）；`git diff --check` 0。
-- `python db/tests/test_migration_checksums.py`：exit 0。
+- `cargo fmt --check`：72 hunk（本次触碰文件 0 新增）；`git diff --check` 0。
+- `python db/tests/test_migration_checksums.py`：exit 0（8/8）。
 - `python -m pytest -q`：**未运行**（Python 3.14 环境缺 pytest/psycopg2/testing.postgresql）。
