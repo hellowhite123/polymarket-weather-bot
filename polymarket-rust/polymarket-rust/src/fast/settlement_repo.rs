@@ -785,6 +785,15 @@ impl SettlementRepo {
     }
 }
 
+fn validate_identity_charset(field: &str, value: &str) -> Result<(), SettlementRepoError> {
+    if value.chars().any(|c| c == '|' || c.is_control()) {
+        return Err(SettlementRepoError::Invalid(format!(
+            "{field} 含非法字符（`|` 或控制字符），无法参与无歧义身份编码"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_request(req: &SettlementCommitRequest<'_>) -> Result<(), SettlementRepoError> {
     if req.account_id.trim().is_empty() {
         return Err(SettlementRepoError::Invalid("account_id 为空".into()));
@@ -795,6 +804,11 @@ fn validate_request(req: &SettlementCommitRequest<'_>) -> Result<(), SettlementR
     if req.token_id.trim().is_empty() {
         return Err(SettlementRepoError::Invalid("token_id 为空".into()));
     }
+    // R7-REV-005 / T-06：`effect_identity` 用 `|` 拼接，禁止字段自带分隔符/控制字符，
+    // 否则不同身份可能拼出同一 raw 串（`("a|b","c")` vs `("a","b|c")`）。
+    validate_identity_charset("account_id", req.account_id)?;
+    validate_identity_charset("settlement_id", req.settlement_id)?;
+    validate_identity_charset("token_id", req.token_id)?;
     if !req.outcome.is_finite() || !(0.0..=1.0).contains(&req.outcome) {
         return Err(SettlementRepoError::Invalid(format!(
             "outcome 非法: {}",
@@ -2111,6 +2125,36 @@ mod tests {
             Err(SettlementRepoError::Invalid(_))
         ));
         assert!(to_ts(1_700_000_000).is_ok());
+    }
+
+    /// R7-REV-005 / T-06：`effect_identity` 使用 `|` 拼接，含分隔符/控制字符的
+    /// 身份字段必须被拒绝，否则不同身份可能拼出同一个 raw 串。
+    #[test]
+    fn test_validate_request_rejects_ambiguous_identity_fields() {
+        let ts = 1_700_000_000u64;
+        for (acct, sid, tok) in [
+            ("a|b", "c", "tok"),
+            ("a", "b|c", "tok"),
+            ("a", "b\nc", "tok"),
+            ("a", "b", "tok|1"),
+            ("a", "b", "tok\u{7}"),
+        ] {
+            let req = request(acct, sid, tok, ts, 0.0, &[]);
+            match validate_request(&req) {
+                Err(SettlementRepoError::Invalid(msg)) => {
+                    assert!(
+                        msg.contains("非法字符"),
+                        "拒绝原因应明确是字符集问题: {acct:?}/{sid:?}/{tok:?} -> {msg}"
+                    );
+                }
+                other => {
+                    panic!("必须拒绝歧义身份字段 {acct:?}/{sid:?}/{tok:?}: {other:?}")
+                }
+            }
+        }
+
+        // 正常身份（地址 / 数字 token / 普通 sid）必须通过
+        assert!(validate_request(&request("0xabc", "stl-1", "123456", ts, 0.0, &[])).is_ok());
     }
 
     /// P2-03 / P2-04：结算投影的订单字段与状态语义。
