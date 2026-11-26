@@ -52,7 +52,7 @@
 - **Reason**: 内存 Halt 进程退出即消失；仅依赖启动检查也不可靠（本次 Halt 可能未落盘）。进程退出阻止当前进程继续犯错，但不能证明重启后数据完整——两层缺一不可。资金审计链完整性优先于进程可用性。
 - **Rejected**: 仅内存 Halt + 继续运行；仅启动门禁兜底；底层库直接 exit。
 - **状态裁决（GPT）**：R7-REV-003 维持 **IN_PROGRESS**；补完以上行为 + 6 项验收测试后才可进 FIXED_PENDING_REVIEW。
-- **Approved**: WorkBuddy 初裁 + GPT 交叉复审强化（2026-11-26），待 Human 追认
+- **Approved**: WorkBuddy 初裁 + GPT 交叉复审强化（2026-11-26）+ **Human 追认（2026-11-26，伯森先生；有异议以 Human 裁决为准）**
 
 ### DEC-0008 — 成交金额投影规范化统一为 quantize（T-04 / R7-REV-012）
 
@@ -62,14 +62,14 @@
 - **Reason**: 0.1234565 / 0.0000005 下两种舍入结果不同，分歧会进入事实比较与幂等判定 → 恢复路径 Conflict+Halt。同一成交事实必须在 Digest/WAL/Projection/Settlement 间保持统一数值语义。
 - **Rejected**: 方案 B（交给 PG 舍入）——比较发生在 Rust 侧规范化文本上，PG 内部精度不改变 Rust 侧分歧；简单复制 quantize 进 num() 不算完成（须先核实边界）。
 - **状态裁决（GPT）**：以 **R7-REV-012** 登记（OPEN），完成源码整改 + 真实 PG 往返 + 边界测试后才可进 FIXED_PENDING_REVIEW。
-- **Approved**: WorkBuddy 初裁 + GPT 交叉复审强化（2026-11-26），待 Human 追认
+- **Approved**: WorkBuddy 初裁 + GPT 交叉复审强化（2026-11-26）+ **Human 追认（2026-11-26，伯森先生）**
 
 ### DEC-0009 — T-00 同 Token 单结算业务不变量（T-01 前置）
 
 - **Decision**: 维持 **BLOCKED**——现有材料不足以证明 `(account_id, token_id) → 一个 ACCOUNTED settlement_id` 是正确的业务不变量。**暂不批准 T-01 实施数据库唯一约束**。证据到位前：不加全局唯一约束、不放宽现有守卫、不合并不同 Settlement ID、不伪造 Settlement ID、不把 advisory lock 的加入视为不变量已成立。允许开展不改变业务语义的技术调查与测试框架准备。
 - **需要的证据清单**：Market/Condition/Token 映射（一个 Token 是否始终对应一个结算对象）；正常 Settlement 样本；争议/改判样本；分批结算样本；重放样本（ID 稳定性）；多账户样本。
 - **Q5 方向性意见（GPT）**：orders 唯一键应为 `(platform, account_id, client_order_id)`——属订单身份隔离问题，与同 Token 单结算假设分离，可独立开展历史重复调查 / 外键与 UPSERT 路径检查 / Migration 0005 设计 / 多账户测试设计；实际迁移须完整检查所有订单查询、投影和引用路径。
-- **Approved**: GPT 复审裁决（2026-11-26），待 Human 追认
+- **Approved**: GPT 复审裁决（2026-11-26）+ **Human 追认（2026-11-26，伯森先生）**
 
 ---
 

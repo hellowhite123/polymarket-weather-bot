@@ -501,4 +501,5 @@ GPT 对 OpenCode 实施报告 + WorkBuddy 复审记录作出裁决，与审计�
 2. **pytest 未运行**：已登记为交付限制，不得以 Rust 测试结果替代；本机 Python 3.14 缺 pytest/psycopg2 属环境缺口，需在交付报告中保留声明。
 
 ### 待 Human 追认
-DEC-0007 / DEC-0008 / DEC-0009 三项裁决均标注"待 Human 追认"；若 Human 有异议，以 Human 裁决为最终。
+~~DEC-0007 / DEC-0008 / DEC-0009 三项裁决均标注"待 Human 追认"；若 Human 有异议，以 Human 裁决为最终。~~
+**已追认（2026-11-26 晚，伯森先生）：DEC-0007 / DEC-0008 / DEC-0009 正式生效，有异议以 Human 裁决为准。** OpenCode 可无条件按 DEC-0007/0008 实施 T-02 收尾与 T-04。
