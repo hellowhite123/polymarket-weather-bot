@@ -1771,3 +1771,12 @@ python -m pytest -q
 - **测试缺口**：Python 有多账户 trade/settlement/positions/signal，**无 orders**；Rust 无同 `client_order_id` 跨账户用例。
 - **0005 草案**：`UNIQUE (platform, account_id, client_order_id)`；附前置检查、锁窗口评估、回滚失败预案、可选 `fills(order_id, account_id)` 复合外键建议。
 - **状态**：`R7-REV-010` 保持 **OPEN**；T-08 调查完成，migration 0005 待 Human 批准。
+
+#### 7.12.5 Round 08 复审结论（2026-11-26 夜，审计方：WorkBuddy）
+
+- OpenCode 交付 T-01/T-02/T-04/T-08（496a8c8/321e3d7/cbf3ca9/1f4bd98 + d8e57d3）。
+- 审计方独立复审全部通过：diff 直读 + 独立复跑（`test_concurrent_*` 5 passed / `fatal` 5 passed / fill_projection 9 passed / 全量 **535 passed / 1 ignored**）+ fmt 80=基线新增 0 + checksum 8/8。
+- **判定：R7-REV-001（P0）/ R7-REV-003（P1）/ R7-REV-012（P2）→ VERIFIED**；R7-REV-010 调查核实通过、维持 OPEN（migration 0005 待 Human 批准）；新登记 **R7-REV-013**（投影并发 flake，OPEN）。
+- 过程事件：`fatal_shutdown.rs` DACL 损坏（sandbox-cli 二次发作），用户 takeown/icacls 修复；已建议 OpenCode 加作业后新建文件可读性自检。
+- 部署前置（不阻塞 VERIFIED）：migration 0004 生产预检/锁窗口/回滚演练；exit(70) 运维预案；DEC-0008 舍入归并备案。
+- 复审记录：`docs/PHASE3_ROUND07_FINDINGS.md` Round 08 复审节。LIVE = NO-GO 维持。

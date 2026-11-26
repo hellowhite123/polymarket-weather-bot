@@ -52,9 +52,9 @@
 
 | ID | 严重度 | 状态 | 一句话结论 |
 |---|---|---|---|
-| R7-REV-001 | **P0** | OPEN | 同 token 双 settlement_id 守护为事务内 check-then-act，无 DB 级约束/锁；指令要求的并发测试缺失（现有并发测试只测同一 settlement_id） |
+| R7-REV-001 | **P0** | **VERIFIED（2026-11-26 夜，T-01）** | advisory lock（锁键长度前缀）+ migration 0004 唯一约束 + 双 sid N=20 并发测试；审计方独立复跑 5 passed；生产部署前置：历史预检/锁窗口/回滚演练 |
 | R7-REV-002 | P1（实盘阻断） | BLOCKED | `feeRateBps` 在解析层可得却被 TradeEvent 转换丢弃（market_events.rs:483-497），`fee: 0.0` 硬编码；P1-02 维持 BLOCKED 且证据更实 |
-| R7-REV-003 | P1 | IN_PROGRESS（GPT 裁决 2026-11-26 晚） | durable Halt 已落地且独立复跑通过；DEC-0007 两层保护（fatal shutdown + 启动层人工隔离）未实施完成，不得关闭 |
+| R7-REV-003 | P1 | **VERIFIED（2026-11-26 夜，T-02）** | DEC-0007 两层保护完整落地：fatal 信号底层无 exit、生命周期层 sidecar+exit(70)；独立复跑 5 passed |
 | R7-REV-004 | P1 | **VERIFIED（2026-11-26 晚）** | 轮转饱和 fail-closed 拒写（fill_wal.rs:603-614），独立复跑测试通过；残余清理接线归 MT-P3-04 |
 | R7-REV-005 | P2 | **VERIFIED（2026-11-26 晚）** | 字符集校验 + 5 反例测试（T-06），独立复跑通过；编码风格差异按原建议接受 |
 | R7-REV-006 | **P0（审计基础设施）** | VERIFIED（2026-11-26） | DACL 已修复 + 直读终验对拍一致 + Round 06/07 已分 6 个 commit 入库（baafa6e…9efbef1，git status 清零，cargo check exit 0）——三证据齐全，审计方判定 |
@@ -63,7 +63,8 @@
 | R7-REV-009 | P2 | **VERIFIED（2026-11-26 晚）** | 登记值已修正为 e1402c25…（审计方独立复算一致）+ 纯标准库对拍脚本 6/6 |
 | R7-REV-010 | P2 | OPEN | `orders` 唯一键 `(platform, client_order_id)` 不含 `account_id`（0001:182）+ 投影 ON CONFLICT 同键（跨账户同 client_order_id 会挂错订单）；多账户测试覆盖 orders 缺失 |
 | R7-REV-011 | P2 | OPEN | 成交摄取整链路挂在非默认开关 `MARKET_EVENTS_ENABLED=1` 之后（server.rs:669-742）；生产漏配 → 无成交入账（30s StateSync 只对订单/持仓） |
-| R7-REV-012 | P2 | OPEN | 投影路径 `format!("{:.6}")`（half-even）与 Digest 路径 quantize（half-away）舍入分歧（0.1234565/0.0000005 实锤差异，GPT 复审登记）；DEC-0008 方案 A 已批，待实施+PG 往返测试 |
+| R7-REV-012 | P2 | **VERIFIED（2026-11-26 夜，T-04）** | num() 复用 quantize + 前置核实 6 项 + 8 类测试含 PG 往返；独立复跑 9 passed |
+| R7-REV-013 | P2 | OPEN | 投影并发测试间歇性 `orders upsert db error`（4 全量 1 败），根因未定位；投影接线前必须定位 |
 
 另记录观察项（不单列 Finding）：`limit_price` 回退成交价参与身份字段（service.rs:1162-1166）可能导致恢复期 WAL Conflict（fail-closed 方向，可用性损失）；`quantize` f64 乘法在 ≥9×10⁹ 超出 2^53 精度（守卫上限 1e12 偏宽，理论性）；`settlement_digest` 失败回退 `"invalid"` 哨兵值与真实摘要可能误比较（不可达路径）。
 

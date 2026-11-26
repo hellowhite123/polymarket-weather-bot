@@ -9,7 +9,7 @@
 ## R7-REV-001：同 token 不同 settlement_id 的并发竞争缺少数据库级串行化与真实并发测试
 
 - 严重等级：**P0**
-- 当前状态：**OPEN（T-01 已解锁：DEC-0010 Human 确认同 token 单结算不变量；待 OpenCode 按 advisory lock + 双 sid 并发测试 + 唯一约束（migration 0004）实施并复审后方可 VERIFIED）**
+- 当前状态：**VERIFIED（2026-11-26 夜，Round 08 复审：T-01 advisory lock + 0004 唯一约束 + 双 sid N=20 并发测试，审计方独立复跑 5 passed；生产前置条件见 R7-REV-001 部署清单）**
 - 涉及文件：`src/fast/settlement_repo.rs`、`db/migrations/0001_init.up.sql`、`db/tests/test_trading_schema.py`
 - 涉及函数：`SettlementRepo::commit_settlement`（token 守卫段）、`ensure_fill_settled`（pnl_records 关联校验段）
 - 关联原始问题：P0-01 / 审计指令 R7-REV-001
@@ -98,7 +98,7 @@ settlement_repo.rs 已于 2026-11-26 完成直读终验（与旁路结论一致�
 ## R7-REV-003：WAL append/fsync 失败路径只做内存 Halt，不持久化
 
 - 严重等级：**P1**
-- 当前状态：**IN_PROGRESS（GPT 复审裁决 2026-11-26 晚：T-02 主体已由审计方复审通过，但 DEC-0007 两层保护未实施完成，不得进 FIXED_PENDING_REVIEW）**
+- 当前状态：**VERIFIED（2026-11-26 夜，Round 08 复审：T-02 DEC-0007 两层保护完整落地——fatal 信号底层无 exit、生命周期层 sidecar+exit(70)、fatal 粘性；审计方独立复跑 fatal 用例 5 passed + 全量 535 passed）**
 - 涉及文件：`src/grpc/service.rs`、`src/fast/fill_wal.rs`
 - 涉及函数：`on_market_trade`（WAL 失败分支）、`halt_persisted`
 - 是否影响实盘：**是（资金事实恢复路径）**
@@ -464,7 +464,7 @@ OpenCode 按 `OPENCODE_REMEDIATION §0` 执行 T-02/T-03/T-05/T-06 并提交（9
 ## R7-REV-012：投影路径与 Digest 路径数值规范化舍入规则不一致（GPT 复审登记，2026-11-26 晚）
 
 - 严重等级：**P2**（进入事实比较与幂等判定后升级为资金完整性问题）
-- 当前状态：**OPEN（DEC-0008 方案 A 已获批，OpenCode 须完成实施前置核实 + 8 类边界测试 + 真实 PG 往返后才可进 FIXED_PENDING_REVIEW）**
+- 当前状态：**VERIFIED（2026-11-26 夜，Round 08 复审：T-04 num() 复用 quantize + 前置核实 6 项 + 8 类测试含真实 PG 往返；审计方独立复跑 fill_projection 9 passed + 全量 535 passed）**
 - 涉及文件：`src/fast/fill_projection.rs`（`num()`）、`src/fast/fill_identity.rs`（`quantize`）
 - 是否影响实盘：间接（当前投影未接线；接线后恢复路径必然触发 Conflict+Halt）
 
@@ -503,3 +503,45 @@ GPT 对 OpenCode 实施报告 + WorkBuddy 复审记录作出裁决，与审计�
 ### 待 Human 追认
 ~~DEC-0007 / DEC-0008 / DEC-0009 三项裁决均标注"待 Human 追认"；若 Human 有异议，以 Human 裁决为最终。~~
 **已追认（2026-11-26 晚，伯森先生）：DEC-0007 / DEC-0008 / DEC-0009 正式生效，有异议以 Human 裁决为准。** OpenCode 可无条件按 DEC-0007/0008 实施 T-02 收尾与 T-04。
+
+---
+
+## R7-REV-013：投影并发测试间歇性失败——orders upsert db error（OpenCode 观察登记，审计方确认）
+
+- 严重等级：**P2**（投影路径 fail-loud：WAL 与 Ledger 不受影响；接线生产前必须定位）
+- 当前状态：**OPEN**
+- 涉及文件：`src/fast/fill_projection.rs`（投影 orders upsert 段）、测试 `test_projection_concurrent_and_restart_replay_no_duplicates`
+- 是否影响实盘：间接（投影未接线；表现为测试 flake，根因未定位）
+
+### 1. 源码证据
+OpenCode T-04 实施期间观察（2026-11-26）：全量运行 4 次中 1 次失败，报 `orders upsert 失败: db error`；该用例代码本轮未改动；单跑 5 次 + 全量 3 次均通过。审计方 Round 08 复审全量 1 次通过，未复现。
+
+### 2. 问题分析
+间歇性 DB 错误 + 并发投影场景 → 疑似并发 upsert 竞争（死锁/连接回收/事务冲突），根因未定位。不得按 flake 忽略——投影接线生产后同类竞争会表现为投影失败（fail-loud 但影响可用性）。
+
+### 3. 整改建议
+独立任务定位：失败时记录完整 PG error（SQLSTATE/ detail）；复现器（循环并发投影 N 次）；检查死锁日志。可能落在 R7-REV-008（投影校验补字段）同一改造窗口。
+
+---
+
+# Round 08 复审记录（2026-11-26 夜，审计方：旺财）
+
+OpenCode 按 `PHASE3_ROUND08_TASKS_2026-11-26.md` 交付 T-01/T-02/T-04/T-08（496a8c8/321e3d7/cbf3ca9/1f4bd98 + d8e57d3 审计包）。审计方独立复审：
+
+| 任务 | Finding | 审计方独立验证 | 判定 |
+|---|---|---|---|
+| T-01 并发串行化 | R7-REV-001 (P0) | ① diff 直读（advisory lock 位置/锁键长度前缀/23505→Conflict/三层防御保留/写入路径盘点"仅一处 INSERT"经 git grep 确认）；② migration 0004 内容直读 + checksum 对拍 8/8（独立运行）；③ 独立复跑 `test_concurrent_*` **5 passed**（含双 sid N=20、同 sid 幂等、跨账户不冲突） | **VERIFIED** |
+| T-02 Fatal Shutdown | R7-REV-003 (P1) | ① diff 直读（`fatal_shutdown.rs` 底层无 exit；server.rs 生命周期层 sidecar tmp+fsync+rename → exit(70)；fatal 粘性首因优先；消费循环检测点）；② 独立复跑 `fatal` 用例 **5 passed** | **VERIFIED** |
+| T-04 quantize 统一 | R7-REV-012 (P2) | ① diff 直读（num() 按字段 scale 复用 quantize、InvalidFact 不静默、未放宽比较）；② 独立复跑 fill_projection **9 passed**（含 PG 往返）；③ 前置核实 6 项结论与审计方掌握的 scale↔DB 列宽一致 | **VERIFIED** |
+| T-08 只读调查 | R7-REV-010 (P2) | git grep 独立确认全仓仅 2 处 `ON CONFLICT (platform, client_order_id)`（fill_projection.rs:198 / settlement_repo.rs:1118），与报告一致；0001:182 唯一键及 schema 注释"client_order_id 全局唯一"确认（注释声称的不变量恰是调查质疑点，已记录）；测试库跨账户错挂 1 行实证 | 调查核实通过；**Finding 维持 OPEN**（migration 0005 待 Human 批准） |
+
+**全量复核**：`cargo test`（真实 PG 17.11@55433）独立复现 **535 passed / 1 ignored / 0 failed**（lib 511 + bin 5 + p0 18 + doctest 1）；`cargo fmt --check` = **80 hunk = 基线 80，新增 0**（实施者"本轮触碰文件 0 新增"声明经审计方全量计数验证为真）；checksum 对拍 8/8。
+
+**过程事件**：复审期间 `fatal_shutdown.rs`（OpenCode 新建）DACL 损坏（sandbox-cli 二次发作，os error 5），用户 takeown/icacls 修复后完成复跑。已建议 OpenCode 增加作业后新建文件可读性自检。
+
+**部署前置条件（不阻塞 VERIFIED，上线前必须完成）**：
+1. migration 0004 生产执行前：历史重复预检 SQL（OpenCode 审计包 §3.5 已给）、锁窗口评估、回滚演练；
+2. T-02 exit(70) 运维预案（supervisor 拉起循环防护、告警接入）由部署方确认；
+3. DEC-0008 舍入归并的业务接受度（两个第 7 位小数不同的原始值可规范化为同一 6 位值，仅影响投影/Digest 身份，不影响金额存储精度）——记录备案。
+
+复审人：旺财（WorkBuddy），全部判定基于独立复跑/复算/diff 直读，未引用实施者自报结果。

@@ -7,19 +7,19 @@
 
 ## 一、建议新增登记（§二-M 追加）
 
-### R7-REV-001｜P0｜OPEN（T-01 已解锁，DEC-0010）
+### R7-REV-001｜P0｜VERIFIED（2026-11-26 夜，Round 08 复审）
 
 - **同 token 不同 settlement_id 并发结算缺数据库级串行化；双 sid 并发测试不存在**
 - 证据：settlement_repo.rs token 守卫为 check-then-act（旁路证据：diff 归档 5769-5787）；0001 schema 无 (account_id, token_id) 唯一约束（直读 :327/:352）；现有测试只覆盖同 sid 并发 / 串行双 sid（diff 归档 7082-7110、7756-7777；test_trading_schema.py:923-969）
-- ~~缓解：~~ 不变量已由 **DEC-0010（Human 确认 2026-11-26）** 锁定 → 实施路径：advisory lock（一致锁键 hash(account_id:token_id)）+ 双 sid 真实 PG 并发测试 + migration 0004 唯一约束（测试通过后）+ 违例映射 Conflict 语义
-- 解除条件：T-01 完成（锁协议 + 并发测试 + 0004）并独立复审
-- 实盘影响：是（准入前置）
+- ~~缓解：~~ 不变量已由 **DEC-0010（Human 确认 2026-11-26）** 锁定 → 已实施：advisory lock（锁键长度前缀 `len:account:token`）+ 双 sid 真实 PG 并发测试（N=20）+ migration 0004 唯一约束 + 违例映射 Conflict 语义；写入路径盘点确认全仓仅一处 INSERT（git grep）
+- ~~解除条件：T-01 完成并独立复审~~ **已复审：审计方独立复跑 `test_concurrent_*` 5 passed（496a8c8）**
+- 实盘影响：是（准入前置）；**部署前置**：0004 生产执行前须历史重复预检 + 锁窗口评估 + 回滚演练
 
-### R7-REV-003｜P1｜IN_PROGRESS（GPT 裁决 2026-11-26 晚）
+### R7-REV-003｜P1｜VERIFIED（2026-11-26 夜，Round 08 复审）
 
-- **durable Halt 已落地（service.rs:1196-1215）且审计方独立复跑通过；但 GPT 要求 DEC-0007 两层保护未实施完成：进程层 fatal shutdown（fatal error 传播至生命周期层，禁底层 `std::process::exit`）+ 启动层人工恢复隔离（交易所对账未解决前不得自动解除）**
-- 证据：审计方复审 2026-11-26 晚（diff 直读 + 独立复跑）；GPT 交叉复审
-- 解除条件：DEC-0007 实施 + 6 项验收测试（持久化成功/持久化失败→致命关闭/fsync 失败→致命关闭/重启 Halt 存在→拒 READY/无法证明完整性→拒 READY/全通过→正常门禁）
+- **~~durable Halt 已落地~~ DEC-0007 两层保护完整落地（321e3d7）：fatal 信号模块（底层无 `exit`）+ 生命周期层 sidecar（tmp+fsync+rename）+ exit(70) + fatal 粘性首因优先 + 消费循环检测**
+- 证据：审计方 Round 08 复审（diff 直读 + 独立复跑 `fatal` 用例 5 passed + GPT 交叉复审裁决）
+- ~~解除条件：DEC-0007 实施 + 6 项验收测试~~ **已完成；重启隔离由 Recovery Gate fail-closed 既有机制承担（`wal_step` 恒 Unavailable 显式声明）**
 
 ### R7-REV-004｜P1｜VERIFIED（2026-11-26 晚复审）
 
@@ -55,11 +55,17 @@
 - 证据：审计方复审（独立复算 + 脚本运行，2026-11-26 晚）
 - 解除条件：已完成（f84b30d）
 
-### R7-REV-012｜P2｜OPEN（GPT 复审登记，2026-11-26 晚）
+### R7-REV-012｜P2｜VERIFIED（2026-11-26 夜，Round 08 复审）
 
-- **投影路径 `format!("{:.6}")`（half-even）与 Digest 路径 quantize（half-away）舍入分歧：0.1234565 → 0.123456 vs 0.123457；0.0000005 → 0.000000 vs 0.000001。分歧进入事实比较/幂等判定 → Conflict+Halt**
-- 证据：OpenCode T-04 精度核实文档（2026-11-26）+ GPT 复审；审计方此前观察项"num() 六位小数格式化"现正式登记
-- 解除条件：DEC-0008 实施——num() 复用 quantize + 前置核实清单（缩放因子/负数/边界/1e12 guard/PG 列 precision/scale/f64 损失）+ 8 类测试（含 PG 写入读取往返）+ 精度不超 PG 存储能力红线
+- **~~投影路径 half-even 与 Digest half-away 分歧~~ 已统一：num() 复用 quantize（DEC-0008/T-04）；审计方独立复跑 fill_projection 9 passed + 全量 535 passed**
+- 证据：审计方复审（diff 直读 + 独立复跑 + 前置核实 6 项与 DB 列宽一致）
+- 解除条件：已完成（cbf3ca9）
+
+### R7-REV-013｜P2｜OPEN（2026-11-26 夜，审计方确认登记）
+
+- **投影并发测试间歇性 `orders upsert 失败: db error`（4 次全量 1 次失败，单跑 5 次均过）；根因未定位，疑似并发 upsert 竞争**
+- 证据：OpenCode T-04 观察 + 审计方全量复跑 1 次未复现（535 passed）
+- 解除条件：独立定位任务——完整 PG error 记录（SQLSTATE）、复现器、死锁日志；可能落在 R7-REV-008 同一改造窗口
 
 ### R7-REV-010｜P2｜OPEN
 
@@ -96,8 +102,9 @@
 ## 四、汇总统计（本轮审计后）
 
 - P0：OPEN 1（R7-REV-001）；VERIFIED 1（R7-REV-006，2026-11-26 审计方判定：DACL 修复+终验一致+入库三证据齐全）
-- P1：OPEN 2（R7-REV-007 + R7-REV-003 GPT 裁决 IN_PROGRESS）；VERIFIED 1（R7-REV-004）；BLOCKED 维持：P0-02（部分）/P0-03/P1-02/P1-13
-- P2：OPEN 4（R7-REV-008/010/011 + R7-REV-012 GPT 新增）；VERIFIED 2（R7-REV-005、R7-REV-009，2026-11-26 晚复审）
+- P0：VERIFIED 2（R7-REV-006、R7-REV-001，后者 2026-11-26 夜 T-01 复审）；OPEN 0
+- P1：VERIFIED 2（R7-REV-004、R7-REV-003 后者 2026-11-26 夜 T-02 复审）；OPEN 1（R7-REV-007）；BLOCKED 维持：P0-02（部分）/P0-03/P1-02/P1-13
+- P2：OPEN 4（R7-REV-008/010/011/013）；VERIFIED 3（R7-REV-005、R7-REV-009、R7-REV-012，后三者均经独立复跑）
 - FIXED_PENDING_REVIEW 维持 22 项（独立审计支持 P0-01/P1-01/P1-05 的修复有效性证据，均不可升 VERIFIED）
 - 第二轮复审（2026-11-26 晚）：OpenCode 执行 T-02/T-03/T-05/T-06（92a4986/17ef82e/f84b30d/61ae84f/f9cf7ef）；审计方独立复跑 3 项新测试全部通过 + 独立复算 checksum MATCH；DEC-0007（MemoryOnly 进程退出）/DEC-0008（quantize 统一）已裁决，T-01 仍 BLOCKED 待用户业务证据
 - **LIVE = NO-GO 维持；最终判定 CHANGES_REQUESTED**
