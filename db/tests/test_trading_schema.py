@@ -31,13 +31,16 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS_DIR = PROJECT_ROOT / "db" / "migrations"
 UP_SQL = MIGRATIONS_DIR / "0001_init.up.sql"
 DOWN_SQL = MIGRATIONS_DIR / "0001_init.down.sql"
-# Phase 3 增量迁移（按职责拆分）：0002 settlement retry/gate，0003 fill projection。
+# Phase 3 增量迁移（按职责拆分）：0002 settlement retry/gate，0003 fill projection，
+# 0004 account/token 结算唯一约束（R7-REV-001 / DEC-0010）。
 UP_MIGRATIONS = [
     UP_SQL,
     MIGRATIONS_DIR / "0002_m2_settlement_d1.up.sql",
     MIGRATIONS_DIR / "0003_m3_fill_projection.up.sql",
+    MIGRATIONS_DIR / "0004_account_token_unique.up.sql",
 ]
 DOWN_MIGRATIONS = [
+    MIGRATIONS_DIR / "0004_account_token_unique.down.sql",
     MIGRATIONS_DIR / "0003_m3_fill_projection.down.sql",
     MIGRATIONS_DIR / "0002_m2_settlement_d1.down.sql",
     DOWN_SQL,

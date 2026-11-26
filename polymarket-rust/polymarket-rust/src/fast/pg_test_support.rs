@@ -16,7 +16,7 @@ fn migrations_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../db/migrations")
 }
 
-/// 初始化一次：重置 public schema 并应用 0001/0002/0003。
+/// 初始化一次：重置 public schema 并应用 0001~0004。
 pub async fn ensure_schema(pool: &Pool) {
     static INIT: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
     INIT.get_or_init(|| async {
@@ -29,6 +29,7 @@ pub async fn ensure_schema(pool: &Pool) {
             "0001_init.up.sql",
             "0002_m2_settlement_d1.up.sql",
             "0003_m3_fill_projection.up.sql",
+            "0004_account_token_unique.up.sql",
         ] {
             let sql = std::fs::read_to_string(migrations_dir().join(file))
                 .unwrap_or_else(|e| panic!("read migration {file}: {e}"));

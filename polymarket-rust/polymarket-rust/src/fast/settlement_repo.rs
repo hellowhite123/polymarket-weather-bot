@@ -185,8 +185,25 @@ impl SettlementRepo {
         // 结算身份（effect 主键派生）；用于 AlreadyApplied 的关联校验与首次写入。
         let effect_id = effect_identity(req)?;
 
+        // R7-REV-001 / T-01：同一 `(account_id, token_id)` 的结算必须串行化。
+        // 锁键采用长度前缀编码（`len:account:token`），即使字段含 `:`/`|`
+        // 也不会产生歧义；全仓仅本函数写 `accounting_effects`，锁协议单点。
+        let lock_key = format!(
+            "{}:{}:{}",
+            req.account_id.len(),
+            req.account_id,
+            req.token_id
+        );
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+            &[&lock_key],
+        )
+        .await
+        .map_err(|e| SettlementRepoError::Db(format!("结算 advisory lock 获取失败: {e}")))?;
+
         // P0-01：同一 token 只允许一个 ACCOUNTED settlement_id；否则拒绝，
         // 避免用不同 settlement_id 重复结算同一市场。
+        // 三层防御：本守卫（语义） + advisory lock（并发） + 唯一索引（最终）。
         let other = tx
             .query_opt(
                 "SELECT settlement_id FROM accounting_effects
@@ -296,24 +313,36 @@ impl SettlementRepo {
             });
         }
 
-        // 3) 写入 effect。
-        tx.execute(
-            "INSERT INTO accounting_effects (
-                 account_id, settlement_id, token_id, outcome,
-                 pnl_delta, settlement_ts
-             )
-             VALUES ($1, $2, $3, $4::text::numeric, $5::text::numeric, $6)",
-            &[
-                &req.account_id,
-                &req.settlement_id,
-                &req.token_id,
-                &outcome,
-                &pnl,
-                &ts,
-            ],
-        )
-        .await
-        .map_err(|e| SettlementRepoError::Db(format!("accounting_effects 写入失败: {e}")))?;
+        // 3) 写入 effect。R7-REV-001：唯一索引 `uq_accounting_effects_account_token`
+        // 是最终防线；违例必须映射为 Conflict（不得向上抛裸 PG 错误）。
+        if let Err(e) = tx
+            .execute(
+                "INSERT INTO accounting_effects (
+                     account_id, settlement_id, token_id, outcome,
+                     pnl_delta, settlement_ts
+                 )
+                 VALUES ($1, $2, $3, $4::text::numeric, $5::text::numeric, $6)",
+                &[
+                    &req.account_id,
+                    &req.settlement_id,
+                    &req.token_id,
+                    &outcome,
+                    &pnl,
+                    &ts,
+                ],
+            )
+            .await
+        {
+            if e.code() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION) {
+                return Err(SettlementRepoError::Conflict {
+                    settlement_id: req.settlement_id.to_string(),
+                    reason: "token 已由其他 settlement_id 结算（唯一约束兜底）".into(),
+                });
+            }
+            return Err(SettlementRepoError::Db(format!(
+                "accounting_effects 写入失败: {e}"
+            )));
+        }
 
         // 4) settlement → ACCOUNTED（同一事务）。
         let updated = tx
@@ -1542,6 +1571,197 @@ mod tests {
         )
         .await;
         assert_eq!(effects, 1);
+    }
+
+    /// R7-REV-001 / T-01：不同 settlement_id 并发争抢同一 `(account, token)`。
+    ///
+    /// 三层防御下必须：恰一个 `Applied`、另一个 `Conflict`；该 (account, token)
+    /// 恰 1 行 effect；失败 sid 无孤儿 `pnl_records`；重复 20 轮无穿透。
+    #[tokio::test]
+    async fn test_concurrent_different_settlement_ids_same_token_exactly_one_wins() {
+        let Some(repo) = test_repo().await else {
+            panic!("T-01 并发测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        };
+        let dsn = dsn().expect("TRADING_DATABASE_URL");
+        let other = SettlementRepo::from_conn_str(&dsn, 4).unwrap();
+
+        for round in 0..20u64 {
+            let account = format!("acct-d1-race-{round}");
+            let token = format!("tok-d1-race-{round}");
+            let facts_a = vec![fact(
+                &account,
+                &format!("tr-a-{round}"),
+                &format!("cli-a-{round}"),
+                &token,
+                0.5,
+                4.0,
+            )];
+            let facts_b = vec![fact(
+                &account,
+                &format!("tr-b-{round}"),
+                &format!("cli-b-{round}"),
+                &token,
+                0.5,
+                6.0,
+            )];
+            let sid_a = format!("stl-a-{round}");
+            let sid_b = format!("stl-b-{round}");
+            let ts = 1_700_002_000 + round;
+
+            let req_a = request(&account, &sid_a, &token, ts, 0.0, &facts_a);
+            let req_b = request(&account, &sid_b, &token, ts, 0.0, &facts_b);
+            let (ra, rb) = tokio::join!(
+                repo.commit_settlement(&req_a),
+                other.commit_settlement(&req_b)
+            );
+
+            let a_applied = matches!(&ra, Ok(CommitOutcome::Applied { .. }));
+            let b_applied = matches!(&rb, Ok(CommitOutcome::Applied { .. }));
+            let a_conflict = matches!(&ra, Err(SettlementRepoError::Conflict { .. }));
+            let b_conflict = matches!(&rb, Err(SettlementRepoError::Conflict { .. }));
+
+            assert_eq!(
+                u8::from(a_applied) + u8::from(b_applied),
+                1,
+                "round {round}: 必须恰一个 Applied；a={ra:?} b={rb:?}"
+            );
+            assert_eq!(
+                u8::from(a_conflict) + u8::from(b_conflict),
+                1,
+                "round {round}: 另一个必须是 Conflict；a={ra:?} b={rb:?}"
+            );
+
+            let effects: i64 = scalar_i64(
+                &repo,
+                "SELECT count(*) FROM accounting_effects WHERE account_id=$1 AND token_id=$2",
+                &[&account, &token],
+            )
+            .await;
+            assert_eq!(
+                effects, 1,
+                "round {round}: (account, token) 必须恰一行 effect"
+            );
+
+            let failed_sid = if a_applied { &sid_b } else { &sid_a };
+            let orphans: i64 = scalar_i64(
+                &repo,
+                "SELECT count(*) FROM pnl_records WHERE account_id=$1 AND settlement_id=$2",
+                &[&account, failed_sid],
+            )
+            .await;
+            assert_eq!(orphans, 0, "round {round}: 失败 sid 不得留下 pnl_records");
+        }
+    }
+
+    /// R7-REV-001 / T-01 测试 A：同一 settlement_id 并发重复提交必须保持幂等，
+    /// advisory lock 不得把 AlreadyApplied 变成 Conflict。
+    #[tokio::test]
+    async fn test_concurrent_same_settlement_id_stays_idempotent() {
+        let Some(repo) = test_repo().await else {
+            panic!("T-01 并发测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        };
+        let dsn = dsn().expect("TRADING_DATABASE_URL");
+        let other = SettlementRepo::from_conn_str(&dsn, 4).unwrap();
+
+        let account = "acct-d1-same-sid";
+        let token = "tok-d1-same-sid";
+        let mut facts = vec![
+            fact(account, "tr-same-1", "cli-same", token, 0.5, 4.0),
+            fact(account, "tr-same-2", "cli-same", token, 0.5, 6.0),
+        ];
+        // 同一 client_order_id 的多笔 partial fill 必须共享 exchange_order_id。
+        facts[1].exchange_order_id = facts[0].exchange_order_id.clone();
+        let sid = "stl-same-sid";
+        let ts = 1_700_003_000;
+        let req1 = request(account, sid, token, ts, 10.0, &facts);
+        let req2 = request(account, sid, token, ts, 10.0, &facts);
+
+        let (a, b) = tokio::join!(
+            repo.commit_settlement(&req1),
+            other.commit_settlement(&req2)
+        );
+        let applied = u8::from(matches!(&a, Ok(CommitOutcome::Applied { .. })))
+            + u8::from(matches!(&b, Ok(CommitOutcome::Applied { .. })));
+        let already = u8::from(matches!(&a, Ok(CommitOutcome::AlreadyApplied { .. })))
+            + u8::from(matches!(&b, Ok(CommitOutcome::AlreadyApplied { .. })));
+        assert_eq!(applied, 1, "a={a:?} b={b:?}");
+        assert_eq!(already, 1, "a={a:?} b={b:?}");
+
+        let effects: i64 = scalar_i64(
+            &repo,
+            "SELECT count(*) FROM accounting_effects WHERE account_id=$1 AND token_id=$2",
+            &[&account, &token],
+        )
+        .await;
+        assert_eq!(effects, 1);
+        let audits: i64 = scalar_i64(
+            &repo,
+            "SELECT count(*) FROM pnl_records WHERE account_id=$1 AND settlement_id=$2",
+            &[&account, &sid],
+        )
+        .await;
+        assert_eq!(audits, facts.len() as i64, "同 sid 不得重复写审计行");
+    }
+
+    /// R7-REV-001 / T-01 测试 B：不同账户、同一 token、不同 sid 必须互不冲突。
+    #[tokio::test]
+    async fn test_concurrent_different_accounts_same_token_do_not_conflict() {
+        let Some(repo) = test_repo().await else {
+            panic!("T-01 并发测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        };
+        let dsn = dsn().expect("TRADING_DATABASE_URL");
+        let other = SettlementRepo::from_conn_str(&dsn, 4).unwrap();
+
+        let account_a = "acct-d1-multi-a";
+        let account_b = "acct-d1-multi-b";
+        let token = "tok-d1-multi";
+        let facts_a = vec![fact(
+            account_a,
+            "tr-multi-a",
+            "cli-multi-a",
+            token,
+            0.5,
+            4.0,
+        )];
+        let facts_b = vec![fact(
+            account_b,
+            "tr-multi-b",
+            "cli-multi-b",
+            token,
+            0.5,
+            6.0,
+        )];
+        let ts = 1_700_004_000;
+        let req_a = request(account_a, "stl-multi-a", token, ts, 4.0, &facts_a);
+        let req_b = request(account_b, "stl-multi-b", token, ts, 0.0, &facts_b);
+
+        let (ra, rb) = tokio::join!(
+            repo.commit_settlement(&req_a),
+            other.commit_settlement(&req_b)
+        );
+        assert!(
+            matches!(ra, Ok(CommitOutcome::Applied { .. })),
+            "账户 A 必须成功: {ra:?}"
+        );
+        assert!(
+            matches!(rb, Ok(CommitOutcome::Applied { .. })),
+            "账户 B 不得被误判 Conflict: {rb:?}"
+        );
+
+        let a_effects: i64 = scalar_i64(
+            &repo,
+            "SELECT count(*) FROM accounting_effects WHERE account_id=$1 AND token_id=$2",
+            &[&account_a, &token],
+        )
+        .await;
+        let b_effects: i64 = scalar_i64(
+            &repo,
+            "SELECT count(*) FROM accounting_effects WHERE account_id=$1 AND token_id=$2",
+            &[&account_b, &token],
+        )
+        .await;
+        assert_eq!(a_effects, 1);
+        assert_eq!(b_effects, 1);
     }
 
     #[tokio::test]

@@ -1400,7 +1400,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 
 | Finding | 等级 | 状态 | 对应任务 / 既有项 |
 |---|---|---|---|
-| `R7-REV-001` 同 token 不同 sid 并发竞争（无 DB 串行化、无并发测试） | P0 | **OPEN** | `T-01`（阻塞于 `T-00`） |
+| `R7-REV-001` 同 token 不同 sid 并发竞争（无 DB 串行化、无并发测试） | P0 | **FIXED_PENDING_REVIEW**（advisory lock + 唯一索引 + 3 个真实 PG 并发用例） | `T-01`（DEC-0010 已解锁） |
 | `R7-REV-002` `feeRateBps` 已解析但被丢弃，`fee=0` 硬编码 | P1（实盘阻断） | **BLOCKED**（补强证据） | `P1-02` / `T-12` |
 | `R7-REV-003` WAL append/fsync 失败仅内存 Halt | P1 | **IN_PROGRESS**（durable Halt 已实现 + 真 PG 用例通过；“`MemoryOnly` 时禁止 READY/停机”未裁决） | `T-02` |
 | `R7-REV-004` 轮转覆盖未投影归档；安全清理零调用 | P1 | **FIXED_PENDING_REVIEW**（饱和 fail-closed + 用例；自动清理仍待投影水位） | `T-03` |

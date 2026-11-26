@@ -1682,7 +1682,7 @@ python -m pytest -q
 | 任务 | Finding | 优先级 | 状态 | 依赖 / 备注 |
 |---|---|---|---|---|
 | `T-00` 同 Token 单结算业务假设 | 前置（R7-REV-001） | P0 前置 | **OPEN**（等待业务证据） | 产出 `docs/design/token_settlement_invariant.md`；**未确认前禁止加唯一索引** |
-| `T-01` 同 Token 并发结算保护 | R7-REV-001 | P0 | **OPEN**（BLOCKED by T-00） | advisory lock 可先行；唯一约束取决于 T-00 |
+| `T-01` 同 Token 并发结算保护 | R7-REV-001 | P0 | **FIXED_PENDING_REVIEW**（DEC-0010 解锁；advisory lock + 并发测试 + migration 0004） | 见 `docs/PHASE3_ROUND08_T01_IMPLEMENTATION_REPORT_2026-11-26.md` |
 | `T-02` WAL 失败 → 持久 Halt | R7-REV-003 | P1 | **IN_PROGRESS**（代码已改；PG 测试待执行） | 改 `halt_persisted`；`MemoryOnly` 策略待裁决 |
 | `T-03` WAL 归档安全 | R7-REV-004 | P1 | **FIXED_PENDING_REVIEW** | 饱和 fail-closed，禁止覆盖未投影归档；用例通过 |
 | `T-04` FillProjection 数值精度 | R7-REV-012（GPT 新增） | P1 / 待验证 | **OPEN**（已核实：`{:.6}` 与 `quantize` 舍入规则不一致） | 修复需先定规范化规则，不得先改精度 |
@@ -1727,3 +1727,14 @@ python -m pytest -q
 - **测试口径（分列，不得混淆）**：`cargo test` 523 passed / 1 ignored（实施者报告，PG 17.11）；clippy exit 0（21/19 基线 warnings）；fmt 基线 80 = 当前 80，新增 0；checksum 对拍脚本通过；pytest 未运行；`git diff --check` 通过。
 - **下一轮顺序**：T-02 收尾（Fatal Shutdown + 启动隔离测试）→ T-04 实施（方案 A + PG 往返）→ T-08 只读调查（R7-REV-010，migration 0005 需 Human 批准）→ T-00 等上游证据，不改业务逻辑。
 - 详细复审记录：`docs/PHASE3_ROUND07_REVIEW_STATUS_UPDATE_2026-11-26.md`（GPT 复审书面结论）；审计方台账：`docs/PHASE3_ROUND07_FINDINGS.md` 第三轮复审节。
+
+#### 7.12.5 Round 08 T-01 实施记录（2026-11-26，FIXED_PENDING_REVIEW）
+
+> 报告：`docs/PHASE3_ROUND08_T01_IMPLEMENTATION_REPORT_2026-11-26.md`。未推送；未标 VERIFIED；`LIVE = NO-GO`。
+
+- **依据**：DEC-0010（Human 确认同 token 单结算不变量，T-01 解锁）+ Round 08 §1 + GPT §2~§4 补充。
+- **实施**：`commit_settlement` 事务内 `pg_advisory_xact_lock(hashtextextended(len:account:token,0))`；`accounting_effects` 新增唯一索引 `(account_id, token_id)`（migration 0004）；唯一违例映射为 `Conflict`；原 token 守卫保留（三层防御）。
+- **写入路径盘点**：生产代码仅 `commit_settlement` 一处 `INSERT INTO accounting_effects`。
+- **测试**：3 个真实 PG 并发用例（不同 sid 20 轮 / 同 sid 幂等 / 跨账户同 token 不冲突）；`cargo test` **526 passed / 1 ignored**；clippy exit 0；fmt 触碰文件 0 hunk；checksum 8/8。
+- **未解决**：生产历史重复数据预检（无生产库）、`CREATE UNIQUE INDEX` 锁窗口评估、`CONCURRENTLY` 方案未采用。
+- **状态**：`R7-REV-001` → `FIXED_PENDING_REVIEW`（待独立复审）。
