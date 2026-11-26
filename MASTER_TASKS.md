@@ -1668,3 +1668,52 @@ python -m pytest -q
 
 - `pnl_records` 作为 settlement↔fill 身份关联（方案 A）；若驳回 → `P0-01` 回退 BLOCKED + 申请 `fills.settlement_id` migration。
 - 同 token 仅允许一个 `ACCOUNTED settlement_id` 的业务前提。
+
+
+### 7.12 Round 07 外部交叉复审整改（2026-11-26，`CHANGES_REQUESTED`）
+
+> **来源**：WorkBuddy 独立审计（`docs/PHASE3_ROUND07_FINDINGS.md`）+ GPT 外部交叉复审（`docs/PHASE3_ROUND07_MASTER_TASKS_UPDATE.md`）。
+> **基线**：`feature/trading-database` / HEAD `6c4370d`；Round 06/07 源码与审计文档已入库，工作区仅余 1 个未跟踪审计包。
+> **判定**：`CHANGES_REQUESTED`；`LIVE = NO-GO`。
+> **原则**：实施者只能登记 `FIXED_PENDING_REVIEW`；`VERIFIED` / `CLOSED` 仅由非实施方依据三重证据判定。
+
+#### 7.12.1 任务登记
+
+| 任务 | Finding | 优先级 | 状态 | 依赖 / 备注 |
+|---|---|---|---|---|
+| `T-00` 同 Token 单结算业务假设 | 前置（R7-REV-001） | P0 前置 | **OPEN**（等待业务证据） | 产出 `docs/design/token_settlement_invariant.md`；**未确认前禁止加唯一索引** |
+| `T-01` 同 Token 并发结算保护 | R7-REV-001 | P0 | **OPEN**（BLOCKED by T-00） | advisory lock 可先行；唯一约束取决于 T-00 |
+| `T-02` WAL 失败 → 持久 Halt | R7-REV-003 | P1 | **IN_PROGRESS**（代码已改；PG 测试待执行） | 改 `halt_persisted`；`MemoryOnly` 策略待裁决 |
+| `T-03` WAL 归档安全 | R7-REV-004 | P1 | **FIXED_PENDING_REVIEW** | 饱和 fail-closed，禁止覆盖未投影归档；用例通过 |
+| `T-04` FillProjection 数值精度 | R7-REV-012（GPT 新增） | P1 / 待验证 | **OPEN**（已核实：`{:.6}` 与 `quantize` 舍入规则不一致） | 修复需先定规范化规则，不得先改精度 |
+| `T-05` Migration checksum | R7-REV-009 | P2 | **FIXED_PENDING_REVIEW** | 0001 实际哈希已修正；6/6 对拍通过 |
+| `T-06` `effect_identity` 编码 | R7-REV-005 | P2 | **FIXED_PENDING_REVIEW** | 已拒绝 `\|`/控制字符；单测通过 |
+| `T-07` FillProjection 冲突校验 | R7-REV-008 | P2 | **OPEN** | 补 4 字段（limit_price/fee_rate_bps/direction/filled_at） |
+| `T-08` orders 账户隔离 | R7-REV-010 | P2 | **OPEN** | 唯一键 `(platform, account_id, client_order_id)`；migration 0005 需批准 |
+| `T-09` 生产成交摄取门禁 | R7-REV-011 | P1 | **OPEN** | production 缺 `MARKET_EVENTS_ENABLED` 不得静默 |
+| `T-10` 交易所成交完整性对账 | R7-REV-007 | P1 / 实盘阻断 | **OPEN / IN_PROGRESS**（外部 BLOCKED） | 需只读成交流水 API 与历史窗口保证 |
+| `T-11` Settlement ID 权威来源 | P0-03 | P0 / 实盘阻断 | **BLOCKED** | 需上游字段 + 样本 + 重放语义 |
+| `T-12` 手续费权威口径 | P1-02 | P1 / 实盘阻断 | **BLOCKED** | 已确认上游 `feeRateBps` 被解析后丢弃（R7-REV-002）；口径仍需裁决 |
+| `T-13` PostgreSQL 生产 TLS | P1-13 | P1 / 实盘阻断 | **BLOCKED** | 需拓扑 + 证书 + 依赖批准 |
+
+#### 7.12.2 执行顺序与门禁
+
+1. `T-00` 未确认前：**不得**新增 `(account_id, token_id)` 唯一索引；不得放宽现有守卫。
+2. `T-01` 分两段：先做并发测试 + advisory lock（不改 Schema），唯一约束待 T-00 结论。
+3. `T-02` / `T-03` / `T-06` / `T-07` / `T-09` 不依赖 T-00，可并行实施。
+4. `T-04` 先“核实现状”，再决定是否改规范化规则；不得无证据增加小数位。
+5. `T-08` 只先补暴露性测试；migration `0005` 需 Human 批准。
+6. `T-10` ~ `T-13` 保持外部阻断登记，不得以模拟数据解除。
+
+#### 7.12.3 本轮进展（2026-11-26）
+
+- 已完成：基线核对（HEAD `6c4370d`）；审计 12 项 Finding 与源码交叉核对；`T-00` 证据文档 `docs/design/token_settlement_invariant.md`。
+- `T-02`（**IN_PROGRESS**）：WAL 非 Conflict 失败分支改 `halt_persisted`；真 PG 用例通过；`MemoryOnly` 策略待裁决。
+- `T-03`（**FIXED_PENDING_REVIEW**）：归档饱和 fail-closed + 用例通过。
+- `T-05`（**FIXED_PENDING_REVIEW**）：checksum 修正 + 6/6 对拍。
+- `T-06`（**FIXED_PENDING_REVIEW**）：字符集校验 + 单测通过。
+- `T-04`：精度核实完成（专项文档），未改代码。
+- 未开始：`T-01`（阻塞于 T-00）、`T-07`、`T-08`、`T-09`、`T-10`~`T-13`。
+- 测试：`cargo test`（真实 PG）**523 passed / 1 ignored**；clippy exit 0（基线）；fmt 72 hunk（基线）；`pytest` 未运行（缺依赖）。
+- 详细报告：`docs/PHASE3_ROUND07_REMEDIATION_REPORT_2026-11-26.md`。
+- 未标记任何 Finding 为 `VERIFIED`（`R7-REV-006` 的 `VERIFIED` 系审计方判定，非实施者）。

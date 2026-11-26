@@ -1391,3 +1391,56 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 - 同 token 单 `ACCOUNTED settlement_id` 为新增业务约束，需业务确认（重新挂牌/争议改判场景）。
 - WAL 冲突口径收紧：历史“同 `trade_id` 异时间/异价格”数据会在 replay 时 fail-closed。
 - `P0-02` 的“WAL 自洽”**不等于**“与交易所一致”；`service.rs` 的 broadcast `Lagged` 丢事件仅依赖订单/持仓对账，不能还原逐笔成交。
+
+### 15. Round 07 独立审计 Finding 登记（2026-11-26，`CHANGES_REQUESTED`）
+
+> 明细：`docs/PHASE3_ROUND07_FINDINGS.md`；审计报告：`docs/PHASE3_ROUND07_INDEPENDENT_AUDIT_REPORT.md`；
+> 整改指令：`docs/PHASE3_ROUND07_OPENCODE_REMEDIATION.md`；任务登记：`MASTER_TASKS.md` §7.12。
+> 基线：HEAD `6c4370d`。`LIVE = NO-GO` 不变；实施者不得自行标记 `VERIFIED`。
+
+| Finding | 等级 | 状态 | 对应任务 / 既有项 |
+|---|---|---|---|
+| `R7-REV-001` 同 token 不同 sid 并发竞争（无 DB 串行化、无并发测试） | P0 | **OPEN** | `T-01`（阻塞于 `T-00`） |
+| `R7-REV-002` `feeRateBps` 已解析但被丢弃，`fee=0` 硬编码 | P1（实盘阻断） | **BLOCKED**（补强证据） | `P1-02` / `T-12` |
+| `R7-REV-003` WAL append/fsync 失败仅内存 Halt | P1 | **IN_PROGRESS**（durable Halt 已实现 + 真 PG 用例通过；“`MemoryOnly` 时禁止 READY/停机”未裁决） | `T-02` |
+| `R7-REV-004` 轮转覆盖未投影归档；安全清理零调用 | P1 | **FIXED_PENDING_REVIEW**（饱和 fail-closed + 用例；自动清理仍待投影水位） | `T-03` |
+| `R7-REV-005` `effect_identity` 用 `\|` 拼接、无字符集校验 | P2 | **FIXED_PENDING_REVIEW** | `T-06`（字符集校验 + 单测通过） |
+| `R7-REV-006` DACL 损坏 + 整改未入库 | P0（治理） | **VERIFIED**（审计方 2026-11-26） | 4 文件终验一致；Round 06/07 已 commit |
+| `R7-REV-007` 交易所完整性对账未接线 | P1（实盘阻断） | **OPEN / IN_PROGRESS** | `P0-02` / `T-10` |
+| `R7-REV-008` FillProjection 冲突校验缺 4 字段 | P2 | **OPEN** | `T-07` |
+| `R7-REV-009` `CHECKSUMS.txt` 与 0001 实际哈希不符 | P2 | **FIXED_PENDING_REVIEW** | `T-05`（6/6 对拍通过；库内占位 checksum 待版本化修复） |
+| `R7-REV-010` `orders` 唯一键不含 `account_id` | P2 | **OPEN** | `T-08`（migration 0005 待批准） |
+| `R7-REV-011` 成交摄取挂在 `MARKET_EVENTS_ENABLED` 之后 | P1 | **OPEN** | `T-09` |
+| `R7-REV-012` FillProjection `format!("{v:.6}")` 精度风险 | P1 / 待验证 | **OPEN**（已核实：与 Digest 舍入规则不一致，触发依赖上游 7+ 位精度） | `T-04`（见 `docs/PHASE3_ROUND07_T04_PRECISION_VERIFICATION_2026-11-26.md`） |
+
+**既有大项复核（审计方结论，不改状态）**
+
+| 项 | 审计结论 |
+|---|---|
+| `P0-01` | 证据支持修复有效；终验对拍一致；仍待独立复审（实施者不升级） |
+| `P0-02` | WAL↔Ledger 一致性已证实；交易所对账缺口由 `R7-REV-007` 证据化，维持 `IN_PROGRESS` |
+| `P0-03` | `BLOCKED` 维持，声称属实 |
+| `P1-01` | 证据支持修复有效 |
+| `P1-02` | `BLOCKED` 维持；新增“有字段未接线”证据 |
+| `P1-05` | fail-closed 证据成立 |
+| `P1-13` | `BLOCKED` 维持 |
+| 测试 520 passed | **待验证**（审计方未复跑；PG 测试静默 SKIP 需门禁化） |
+
+**本轮（2026-11-26）实施者进展**
+
+- 已产出：`docs/design/token_settlement_invariant.md`（T-00 证据与裁决请求，含 6 个必答问题与样本清单）。
+- `T-02`（**IN_PROGRESS**）：WAL 非 Conflict 失败分支改 `halt_persisted`；`test_wal_failure_persists_durable_halt` 在真实 PG 通过。未满足项：`MemoryOnly` 时未禁止 READY/停机（待裁决）；未做 OS 级 kill。
+- `T-03`（**FIXED_PENDING_REVIEW**）：归档饱和改为 fail-closed（不再覆盖最旧归档）；`test_wal_rotation_refuses_to_overwrite_unprojected_archive` 通过。
+- `T-05`（**FIXED_PENDING_REVIEW**）：`0001_init.up.sql` 登记值修正为 `e1402c25…`；新增纯文件哈希对拍测试，6/6 通过。
+- `T-06`（**FIXED_PENDING_REVIEW**）：身份字段拒绝 `|`/控制字符；单测通过。
+- `T-04`：完成精度核实（专项文档），确认 half-even vs half-away 不一致；**未改代码**。
+- 未开始：`T-01`（阻塞于 T-00）、`T-07`、`T-08`、`T-09`、`T-10`~`T-13`。
+- 详细报告：`docs/PHASE3_ROUND07_REMEDIATION_REPORT_2026-11-26.md`。
+
+**本轮静态检查与测试**
+
+- `cargo test`（真实 PG 17.11）：**523 passed / 1 ignored**，exit 0。
+- `cargo clippy --all-targets`：exit 0（lib 21 / lib-test 19 duplicates，基线无新增）。
+- `cargo fmt --check`：72 hunk（基线无新增）；`git diff --check` 0。
+- `python db/tests/test_migration_checksums.py`：exit 0。
+- `python -m pytest -q`：**未运行**（Python 3.14 环境缺 pytest/psycopg2/testing.postgresql）。
