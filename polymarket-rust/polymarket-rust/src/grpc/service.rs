@@ -1196,15 +1196,22 @@ impl ExecutionServiceImpl {
                     return;
                 }
                 Err(e) => {
+                    // R7-REV-003 / T-02：WAL 无法确认持久化时必须 durable Halt，
+                    // 不能只关内存闸门（重启后该笔成交将无任何痕迹）。
+                    let detail = format!("FillWal 耐久写入失败 trade_id={}: {e}", trade.trade_id);
                     tracing::error!(
-                        "on_market_trade: FillWal append/fsync 失败（FAIL-CLOSED 停新单，内存未入账）trade_id={} order_id={}: {e}",
-                        trade.trade_id,
+                        "on_market_trade: {detail}（FAIL-CLOSED 停新单，内存未入账）\
+                         order_id={}",
                         trade.order_id
                     );
-                    self.trading_gate.halt(format!(
-                        "FillWal 耐久写入失败 trade_id={}: {e}",
-                        trade.trade_id
-                    ));
+                    let durability = self.halt_persisted(&detail).await;
+                    if matches!(durability, HaltDurability::MemoryOnly(_)) {
+                        tracing::error!(
+                            "on_market_trade: durable Halt 未落库（{:?}）；\
+                             重启后可能丢失本笔成交失败事实",
+                            durability
+                        );
+                    }
                     return;
                 }
             }
@@ -4643,10 +4650,93 @@ mod tests {
         assert!((preview.total_pnl - 15.0).abs() < 1e-9);
     }
 
+    /// R7-REV-003 / T-02：WAL append/fsync 失败必须落 durable Halt，
+    /// 不能只关内存闸门（否则进程重启后该笔失败事实无任何痕迹）。
+    ///
+    /// 需要真实 PostgreSQL（`TRADING_DATABASE_URL`）；无 DSN 时该用例不执行。
+    #[tokio::test]
+    async fn test_wal_failure_persists_durable_halt() {
+        use crate::fast::fill_wal::{FillWal, SyncPolicy};
+        use crate::fast::trading_gate::TradingGateState;
+
+        let Some(repo) = repo_for_tests() else {
+            // 按 R7 审计规则：PG 测试静默 SKIP 视为失败，不允许"无声通过"。
+            panic!(
+                "T-02 需要真实 PostgreSQL：TRADING_DATABASE_URL 未设置或不可达\
+                 （本机 PG 二进制缺失时无法执行）"
+            );
+        };
+        crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
+
+        let account = "acct-r7-wal-fail";
+        let client = repo.pool().get().await.unwrap();
+        let account_sql: &(dyn tokio_postgres::types::ToSql + Sync) = &account;
+        client
+            .execute(
+                "DELETE FROM settlement_gate_state WHERE account_id = $1",
+                &[account_sql],
+            )
+            .await
+            .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let wal = Arc::new(FillWal::open(dir.path().join("r7_fail.wal")).unwrap());
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.wallet_address = account.into();
+        service.set_settlement_repo(repo.clone());
+        service.trading_gate.set_state(TradingGateState::Ready);
+        service.set_fill_wal(wal.clone());
+
+        let trade = TradeEvent {
+            token_id: "tok-r7-wal-fail".to_string(),
+            trade_id: "tr-r7-wal-fail".to_string(),
+            order_id: "ex-r7-wal-fail".to_string(),
+            side: "BUY".to_string(),
+            price: 0.40,
+            size: 10.0,
+            timestamp: 1_700_000_300,
+            taker_order_id: "ex-r7-wal-fail".to_string(),
+            maker_order_id: String::new(),
+            trader_side: "TAKER".to_string(),
+            owner: String::new(),
+            status: "MATCHED".to_string(),
+        };
+
+        wal.set_sync_policy(SyncPolicy::FailFsyncOnce);
+        service.on_market_trade(&trade).await;
+
+        assert!(
+            service.fill_ledger().list().is_empty(),
+            "WAL 失败时不得把成交写入内存"
+        );
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+
+        let state = repo
+            .load_gate_state(account)
+            .await
+            .unwrap()
+            .expect("WAL 失败必须写入 settlement_gate_state");
+        assert!(state.halted, "重启后必须能恢复 Halt");
+        let reason = state.reason;
+        assert!(
+            reason.contains("FillWal 耐久写入失败"),
+            "Halt 原因应可追溯: {reason}"
+        );
+
+        // 清理，避免影响其他用例
+        client
+            .execute(
+                "DELETE FROM settlement_gate_state WHERE account_id = $1",
+                &[account_sql],
+            )
+            .await
+            .unwrap();
+    }
+
     // ========================================================================
     // MT-P3-03：apply_settlement 错误传播 / D1 闭环 / 持久 Halt
     // ========================================================================
-
     use crate::fast::settlement_repo::{SettlementRepo, SettlementStatus};
 
     fn repo_for_tests() -> Option<Arc<SettlementRepo>> {
