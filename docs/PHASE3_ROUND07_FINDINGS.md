@@ -98,7 +98,7 @@ settlement_repo.rs 已于 2026-11-26 完成直读终验（与旁路结论一致�
 ## R7-REV-003：WAL append/fsync 失败路径只做内存 Halt，不持久化
 
 - 严重等级：**P1**
-- 当前状态：**FIXED_PENDING_REVIEW（T-02 主体复审通过；MemoryOnly 处置已裁决 DEC-0007，待实施后收尾）**
+- 当前状态：**IN_PROGRESS（GPT 复审裁决 2026-11-26 晚：T-02 主体已由审计方复审通过，但 DEC-0007 两层保护未实施完成，不得进 FIXED_PENDING_REVIEW）**
 - 涉及文件：`src/grpc/service.rs`、`src/fast/fill_wal.rs`
 - 涉及函数：`on_market_trade`（WAL 失败分支）、`halt_persisted`
 - 是否影响实盘：**是（资金事实恢复路径）**
@@ -444,7 +444,7 @@ OpenCode 按 `OPENCODE_REMEDIATION §0` 执行 T-02/T-03/T-05/T-06 并提交（9
 
 | Finding | 实施 | 审计方独立验证 | 判定 |
 |---|---|---|---|
-| R7-REV-003 | T-02：WAL 失败分支改调 `halt_persisted`（service.rs:1196-1215），新增 `test_wal_failure_persists_durable_halt`（真实 PG，失败即 panic 不 SKIP） | ① diff 直读：失败分支 durable Halt 落库 + MemoryOnly 仅告警；② 独立复跑该测试 vs 本机 PG 17.11@55433 → **1 passed**；③ 待办：MemoryOnly 处置已由 DEC-0007 裁决（进程优雅退出 + sidecar 痕迹），实施后本 Finding 可关闭 | FIXED_PENDING_REVIEW |
+| R7-REV-003 | T-02：WAL 失败分支改调 `halt_persisted`（service.rs:1196-1215），新增 `test_wal_failure_persists_durable_halt`（真实 PG，失败即 panic 不 SKIP） | ① diff 直读：失败分支 durable Halt 落库 + MemoryOnly 仅告警；② 独立复跑该测试 vs 本机 PG 17.11@55433 → **1 passed**；③ GPT 裁决：DEC-0007 两层保护（进程层 fatal shutdown + 启动层人工恢复隔离）未实施完成，**维持 IN_PROGRESS** | **IN_PROGRESS（GPT 裁决）** |
 | R7-REV-004 | T-03：轮转前检查 `.max_archives` 存在即拒绝（`WalAppendError::Io("归档饱和…")`），测试覆盖饱和拒写/事实完整/清理后恢复 | ① diff 直读：检查位于 fsync 后、rename 前，位置正确；② 独立复跑 `test_wal_rotation_refuses_to_overwrite_unprojected_archive` → **ok**；③ 残余"自动清理接线"属 MT-P3-04 投影水位方案，不在本 Finding 范围 | **VERIFIED** |
 | R7-REV-005 | T-06：`validate_identity_charset` 拒绝 `\|`/控制字符（settlement_repo.rs:788-796），5 组反例 + 正常值放行测试 | ① diff 直读：校验挂在 `validate_request` 对 3 个字符串身份字段生效（数值字段不可能含分隔符，防护完备）；② 独立复跑 `test_validate_request_rejects_ambiguous_identity_fields` → **1 passed** | **VERIFIED** |
 | R7-REV-009 | T-05：CHECKSUMS.txt 0001 登记值改为 e1402c25…；新增纯标准库对拍脚本（登记值/文件集合双向核对） | ① 审计方独立复算 0001 SHA-256 = `e1402c25…` 与 manifest **MATCH**；② `python db/tests/test_migration_checksums.py` → **OK 6/6** | **VERIFIED** |
@@ -460,3 +460,45 @@ OpenCode 按 `OPENCODE_REMEDIATION §0` 执行 T-02/T-03/T-05/T-06 并提交（9
 - 多账户共用 client_order_id 是否预期发生？决定 R7-REV-010 是否升 P1 并做 migration 0005。
 
 复审人：旺财（WorkBuddy），判定均基于独立复跑/复算，未引用实施者自报结果。
+
+## R7-REV-012：投影路径与 Digest 路径数值规范化舍入规则不一致（GPT 复审登记，2026-11-26 晚）
+
+- 严重等级：**P2**（进入事实比较与幂等判定后升级为资金完整性问题）
+- 当前状态：**OPEN（DEC-0008 方案 A 已获批，OpenCode 须完成实施前置核实 + 8 类边界测试 + 真实 PG 往返后才可进 FIXED_PENDING_REVIEW）**
+- 涉及文件：`src/fast/fill_projection.rs`（`num()`）、`src/fast/fill_identity.rs`（`quantize`）
+- 是否影响实盘：间接（当前投影未接线；接线后恢复路径必然触发 Conflict+Halt）
+
+### 1. 源码证据【直读】
+OpenCode T-04 调查（`PHASE3_ROUND07_T04_PRECISION_VERIFICATION_2026-11-26.md`）实锤差异：
+
+| 输入 | `format!("{:.6}")`（half-even） | `quantize`（half-away-from-zero） |
+|---|---|---|
+| 0.1234565 | 0.123456 | 0.123457 |
+| 0.0000005 | 0.000000 | 0.000001 |
+
+同一 FillFact 经投影路径与 Digest 路径规范化出不同文本 → 集合摘要比较必然失败 → Conflict + Halt（fail-closed 的可用性损失）。
+
+### 2. 整改要求（DEC-0008 全文，含 GPT 附加约束）
+统一 `FillFact → Digest → WAL → PG Projection` 的量化规则为 quantize；实施前必须核实缩放因子/有效精度/负数行为/边界/1e12 guard 适用范围/PG 列 precision/scale/f64 转换损失；**规范化精度不得超过 PG 实际存储能力，不足须先提迁移方案**；8 类测试含 PG 写入读取往返与"不同原始事实不得因舍入相同被错误合并"。
+
+---
+
+## GPT 交叉复审记录（2026-11-26 晚，第三轮）
+
+GPT 对 OpenCode 实施报告 + WorkBuddy 复审记录作出裁决，与审计方初裁对照：
+
+| 项 | WorkBuddy 初裁 | GPT 裁决 | 最终状态 |
+|---|---|---|---|
+| T-02 / R7-REV-003 | FIXED_PENDING_REVIEW（主体复审通过） | **维持 IN_PROGRESS**：两层保护（进程层 fatal shutdown，禁底层 exit + 启动层人工恢复隔离）未实施 | IN_PROGRESS（以 GPT 为准） |
+| T-04 / 精度 | DEC-0008 方案 A | 批准 A + 实施前置核实清单 + 8 类测试 + PG 精度红线；登记 R7-REV-012 | R7-REV-012 OPEN |
+| T-00 / T-01 | BLOCKED 待用户证据 | 维持 BLOCKED + 6 项证据清单 + 允许不改业务语义的技术准备 | BLOCKED |
+| T-03 / T-05 / T-06 | 已 VERIFIED（独立复跑） | 接受为"可交独立复审"，认可审计方已完成的独立复跑 | 维持 VERIFIED |
+| 测试报告口径 | — | 523 passed 仅作实施者报告；**fmt 72 hunk 须核实基线**；pytest 未运行必须在交付报告中保留 | 已核实，见下 |
+
+### 审计方对 GPT 两点要求的独立核实
+
+1. **fmt hunk 基线**：审计方用临时 worktree 在 `6c4370d` 基线独立运行 `cargo fmt --check` → 基线 **80 hunk**，当前 HEAD 亦 **80 hunk**，**本轮新增 0**。历史报告"72 hunk"计数不准（差异自 Round 06/07 报告期即存在），已要求 OpenCode 在交付报告中更正口径为 80。
+2. **pytest 未运行**：已登记为交付限制，不得以 Rust 测试结果替代；本机 Python 3.14 缺 pytest/psycopg2 属环境缺口，需在交付报告中保留声明。
+
+### 待 Human 追认
+DEC-0007 / DEC-0008 / DEC-0009 三项裁决均标注"待 Human 追认"；若 Human 有异议，以 Human 裁决为最终。
