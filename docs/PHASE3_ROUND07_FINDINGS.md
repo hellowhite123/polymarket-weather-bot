@@ -9,7 +9,7 @@
 ## R7-REV-001：同 token 不同 settlement_id 的并发竞争缺少数据库级串行化与真实并发测试
 
 - 严重等级：**P0**
-- 当前状态：**OPEN**
+- 当前状态：**OPEN（T-01 已解锁：DEC-0010 Human 确认同 token 单结算不变量；待 OpenCode 按 advisory lock + 双 sid 并发测试 + 唯一约束（migration 0004）实施并复审后方可 VERIFIED）**
 - 涉及文件：`src/fast/settlement_repo.rs`、`db/migrations/0001_init.up.sql`、`db/tests/test_trading_schema.py`
 - 涉及函数：`SettlementRepo::commit_settlement`（token 守卫段）、`ensure_fill_settled`（pnl_records 关联校验段）
 - 关联原始问题：P0-01 / 审计指令 R7-REV-001
@@ -452,11 +452,11 @@ OpenCode 按 `OPENCODE_REMEDIATION §0` 执行 T-02/T-03/T-05/T-06 并提交（9
 **裁决（DECISIONS.md DEC-0007/0008）**：
 1. **DEC-0007**：`halt_persisted` 返回 MemoryOnly 时进程必须优雅退出（非零退出码）+ best-effort 本地 sidecar 痕迹——资金审计链完整性优先于进程可用性。T-02 按此收尾。
 2. **DEC-0008**：投影路径 `num()` 统一复用 `quantize`（half-away-from-zero），废弃 `format!("{:.6}")` half-even——消除恢复路径 Conflict+Halt 的舍入分歧。T-04 按此实施。
-3. **T-01（R7-REV-001）仍 BLOCKED**：需用户业务证据（同 token 单结算场景确认 / settlement_id 样本 / orders 多账户预期），见下。
+3. ~~**T-01（R7-REV-001）仍 BLOCKED**：需用户业务证据~~ **已解锁（2026-11-26 晚，DEC-0010）：Human 确认同 token 单结算业务不变量，T-01 按 advisory lock + 一致锁协议 + 双 sid 并发测试 + 唯一约束（migration 0004）全量实施。**
 
-**待用户提供（Q3，转发自 OpenCode T-00 调查 + 审计方 Q2/Q5）**：
-- 同一 token 是否存在合法多结算场景（重新挂牌/争议改判/分批结算）？若无书面证据，维持"同 token 单结算"假设，T-01 按 advisory lock + 并发测试实施（不加唯一约束）。
-- settlement_id 上游样本（字段格式、字符集、唯一性/重放语义）——P0-03 依赖。
+**待用户提供（Q3，转发自 OpenCode T-00 调查 + 审计方 Q2/Q5）——第 1 项已由 Human 于 2026-11-26 晚确认（DEC-0010），第 2/3 项仍缺**：
+- ~~同一 token 是否存在合法多结算场景~~ **✅ 已确认（DEC-0010）：不存在；同 token 单结算为业务不变量，T-01 全量解锁**。
+- settlement_id 上游样本（字段格式、字符集、唯一性/重放语义）——P0-03 依赖（仍缺；不影响 T-01 工程实施）。
 - 多账户共用 client_order_id 是否预期发生？决定 R7-REV-010 是否升 P1 并做 migration 0005。
 
 复审人：旺财（WorkBuddy），判定均基于独立复跑/复算，未引用实施者自报结果。

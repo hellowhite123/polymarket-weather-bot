@@ -7,12 +7,12 @@
 
 ## 一、建议新增登记（§二-M 追加）
 
-### R7-REV-001｜P0｜OPEN
+### R7-REV-001｜P0｜OPEN（T-01 已解锁，DEC-0010）
 
-- **同 token 不同 settlement_id 并发结算缺数据库级串行化；指令要求的并发测试不存在**
+- **同 token 不同 settlement_id 并发结算缺数据库级串行化；双 sid 并发测试不存在**
 - 证据：settlement_repo.rs token 守卫为 check-then-act（旁路证据：diff 归档 5769-5787）；0001 schema 无 (account_id, token_id) 唯一约束（直读 :327/:352）；现有测试只覆盖同 sid 并发 / 串行双 sid（diff 归档 7082-7110、7756-7777；test_trading_schema.py:923-969）
-- 缓解：`uq_pnl_fill`（0001:388）+ linked-count 校验对重叠 fill 集有数据库级拦截（未经测试证实）
-- 解除条件：M-R7-001 完成（串行化方案 + 两变体并发测试）并独立 VERIFIED
+- ~~缓解：~~ 不变量已由 **DEC-0010（Human 确认 2026-11-26）** 锁定 → 实施路径：advisory lock（一致锁键 hash(account_id:token_id)）+ 双 sid 真实 PG 并发测试 + migration 0004 唯一约束（测试通过后）+ 违例映射 Conflict 语义
+- 解除条件：T-01 完成（锁协议 + 并发测试 + 0004）并独立复审
 - 实盘影响：是（准入前置）
 
 ### R7-REV-003｜P1｜IN_PROGRESS（GPT 裁决 2026-11-26 晚）

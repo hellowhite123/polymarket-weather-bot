@@ -71,6 +71,18 @@
 - **Q5 方向性意见（GPT）**：orders 唯一键应为 `(platform, account_id, client_order_id)`——属订单身份隔离问题，与同 Token 单结算假设分离，可独立开展历史重复调查 / 外键与 UPSERT 路径检查 / Migration 0005 设计 / 多账户测试设计；实际迁移须完整检查所有订单查询、投影和引用路径。
 - **Approved**: GPT 复审裁决（2026-11-26）+ **Human 追认（2026-11-26，伯森先生）**
 
+### DEC-0010 — 同 Token 单结算业务不变量：Human 确认，T-01 全量解锁
+
+- **Decision**: Human（伯森先生，2026-11-26）书面确认：**同一 `(account_id, token_id)` 只允许一个 ACCOUNTED settlement_id** 为业务不变量——不存在重新挂牌 / 争议改判 / 分批结算等合法多结算场景（无上游书面反证，以本确认为准）。T-01 解除 BLOCKED，按 GPT Q3 认可的技术方案全量实施：
+  1. transaction-level advisory lock，全结算写入路径采用**一致锁键与锁协议**（锁键 = hash(account_id, token_id)，`pg_advisory_xact_lock`）；
+  2. 数据库唯一约束作为**最终防线**：`uq_accounting_effects_account_token ON accounting_effects(account_id, token_id)`（部分索引，视语义定 WHERE 子句），migration 0004 + CHECKSUMS 登记；
+  3. **真实 PostgreSQL 双 settlement_id 并发测试**先行（恰一 Applied、另一 Conflict），通过后再应用唯一约束；
+  4. 现有 token 守卫 check-then-act 保留（防御纵深，advisory lock 兜并发、唯一约束兜一切）。
+- **Reason**: T-00 证据来源不可得（无交易所上游文档/样本渠道）；Human 作为业务责任方确认不变量；技术方案满足 DEC-0009 的全部前提（不变量确认 + 一致锁协议 + 约束粒度一致 + 真实并发测试）。
+- **Rejected**: 维持 BLOCKED 无限期等待上游证据；只加 advisory lock 不加唯一约束（放弃最终防线）。
+- **生效条件**: 双 sid 并发测试在真实 PG 通过 + 审计方复审通过后，R7-REV-001 方可 VERIFIED；LIVE 判定不因本决策单独改变。
+- **Approved**: Human 裁决（2026-11-26，最终裁决）+ GPT 技术方案背书
+
 ---
 
 ## 二、技术约定（已生效，待正式批准归档）
