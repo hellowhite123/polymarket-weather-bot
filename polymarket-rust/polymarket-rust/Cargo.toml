@@ -57,6 +57,8 @@ tonic = "0.12"
 prost = "0.13"
 tokio-stream = "0.1"
 async-stream = "0.3"
+deadpool-postgres = "0.14"
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4"] }
 
 [dev-dependencies]
 tokio = { version = "1.0", features = ["full", "test-util"] }

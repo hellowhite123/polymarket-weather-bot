@@ -15,13 +15,17 @@ use tonic::{Request, Response, Status};
 
 use crate::clob::client::ClobConfig;
 use crate::fast::executor::FastExecutor;
-use crate::fast::fill_records::{compute_slippage, now_secs, FillLedger, FillRecord};
+use crate::fast::fill_records::{
+    compute_slippage, now_secs, FillLedger, FillRecord, RecordOutcome, SettlementPreview,
+};
+use crate::fast::fill_wal::{FillFact, FillWal, WalAppendError};
 use crate::fast::market_events::{MarketEvent, TradeEvent};
 use crate::fast::order_state::OrderStore;
 use crate::fast::risk_engine::{BreachLevel, RiskEngine};
-use crate::fast::state_sync::{
-    InDoubtOrder, InDoubtResolution, RecoveryAction, RecoveryPlan,
+use crate::fast::settlement_repo::{
+    CommitOutcome, SettlementCommitRequest, SettlementRepo, SettlementRepoError, SettlementStatus,
 };
+use crate::fast::state_sync::{InDoubtOrder, InDoubtResolution, RecoveryAction, RecoveryPlan};
 use crate::fast::trading_gate::TradingGate;
 use crate::order::OrderFlow;
 use crate::types::enums::{OrderType, Side};
@@ -43,6 +47,122 @@ fn direction_to_side(direction: i32) -> Result<Side, Status> {
         x if x == pb::Direction::BuyYes as i32 => Ok(Side::Buy),
         x if x == pb::Direction::BuyNo as i32 => Ok(Side::Buy),
         _ => Err(Status::invalid_argument(format!("未知方向: {}", direction))),
+    }
+}
+
+/// MT-P3-02-01：proto Direction → PostgreSQL `orders.direction` 权威值。
+///
+/// 未知方向一律 `Err`（fail-closed），**不得**回退到任何默认值。
+/// 返回 `String` 错误而非 `Status`，避免把体积较大的 `tonic::Status` 带入本函数 Err 通道。
+fn direction_to_db_direction(direction: i32) -> Result<&'static str, String> {
+    match direction {
+        x if x == pb::Direction::BuyYes as i32 => Ok("BUY_YES"),
+        x if x == pb::Direction::BuyNo as i32 => Ok("BUY_NO"),
+        _ => Err(format!("未知方向: {direction}")),
+    }
+}
+
+/// 结算结果（MT-P3-03）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettlementOutcome {
+    pub settled_count: usize,
+    pub pnl_delta: f64,
+    /// DB 已存在且内容一致（未重复写入、未重复上报 PnL）。
+    pub already_applied: bool,
+}
+
+impl SettlementOutcome {
+    pub fn noop() -> Self {
+        Self {
+            settled_count: 0,
+            pnl_delta: 0.0,
+            already_applied: false,
+        }
+    }
+}
+
+/// 结算错误（必须沿调用链传播，禁止退化为 `(0, 0.0)`）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum SettlementError {
+    /// 非法输入（outcome/时间戳）；不改变风控状态。
+    InvalidInput(String),
+    /// 缺少生产 `settlement_id`（POC-3 前不得推导）。
+    IdentityUnavailable(String),
+    /// 成交缺少订单身份/方向，无法建立 PG 外键。
+    UnresolvedFillIdentity(String),
+    /// 同一结算身份内容冲突。
+    Conflict(String),
+    /// 持久化失败；`retryable` 表示可安全重试。
+    Persistence { retryable: bool, detail: String },
+    /// COMMIT 结果不确定且无法从权威状态判定。
+    Uncertain(String),
+    /// DB 已提交但内存提交失败。
+    LedgerCommit(String),
+}
+
+impl std::fmt::Display for SettlementError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SettlementError::InvalidInput(s) => write!(f, "结算输入非法: {s}"),
+            SettlementError::IdentityUnavailable(s) => write!(f, "结算身份不可用: {s}"),
+            SettlementError::UnresolvedFillIdentity(s) => write!(f, "成交身份不完整: {s}"),
+            SettlementError::Conflict(s) => write!(f, "结算内容冲突: {s}"),
+            SettlementError::Persistence { retryable, detail } => {
+                write!(f, "结算持久化失败 (retryable={retryable}): {detail}")
+            }
+            SettlementError::Uncertain(s) => write!(f, "结算结果不确定: {s}"),
+            SettlementError::LedgerCommit(s) => write!(f, "内存结算提交失败: {s}"),
+        }
+    }
+}
+
+impl SettlementError {
+    /// 是否属于需要 fail-closed（Halt）的关键故障。
+    pub fn is_fatal(&self) -> bool {
+        !matches!(self, SettlementError::InvalidInput(_))
+    }
+}
+
+/// Halt 持久化结果（P1-04）：区分“内存已关闭”与“durable 已落库”。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HaltDurability {
+    /// 内存闩锁已关闭，且 `settlement_gate_state` 已持久化。
+    MemoryAndDurable,
+    /// 内存闩锁已关闭，但 durable 写入失败/未配置；重启可能丢失。
+    MemoryOnly(String),
+}
+
+/// 把 CanonicalFill 的定点十进制文本还原为 f64（仅用于重建 FillFact；失败即 fail-closed）。
+fn parse_canonical_f64(text: &str, field: &str) -> Result<f64, SettlementError> {
+    text.parse::<f64>()
+        .map_err(|e| SettlementError::InvalidInput(format!("{field} 规范化值解析失败 ({text}): {e}")))
+}
+
+/// 单条恢复动作结果（P2-07）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecoveryItemOutcome {
+    Applied,
+    Skipped(String),
+    Failed(String),
+}
+
+/// 恢复计划逐项结果（P2-07：不得只返回动作数量）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecoveryApplyReport {
+    pub items: Vec<RecoveryItemOutcome>,
+    pub applied: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
+impl RecoveryApplyReport {
+    fn push(&mut self, outcome: RecoveryItemOutcome) {
+        match &outcome {
+            RecoveryItemOutcome::Applied => self.applied += 1,
+            RecoveryItemOutcome::Skipped(_) => self.skipped += 1,
+            RecoveryItemOutcome::Failed(_) => self.failed += 1,
+        }
+        self.items.push(outcome);
     }
 }
 
@@ -249,6 +369,15 @@ pub struct ExecutionServiceImpl {
 
     /// 风控引擎（可选）—— 挂载后 place_order 强制走 pre_check（R2-P0-08）。
     risk_engine: Option<Arc<RiskEngine>>,
+
+    /// 成交耐久日志（MT-P3-01，可选）—— 挂载后 `on_market_trade` 先 `append + fsync` 成功再更新内存。
+    fill_wal: Option<Arc<FillWal>>,
+
+    /// 结算 D1 仓储（MT-P3-03，可选）—— 挂载后 `apply_settlement` 必须同步等待 PG COMMIT。
+    settlement_repo: Option<Arc<SettlementRepo>>,
+
+    /// P0-02：production 下成交处理必须先有耐久 WAL；未挂载时 fail-closed。
+    require_fill_wal: bool,
 }
 
 /// 内部风控状态 (对应 proto RiskState)。
@@ -327,6 +456,9 @@ impl ExecutionServiceImpl {
             order_store: Arc::new(OrderStore::new()),
             trading_gate,
             risk_engine: None,
+            fill_wal: None,
+            settlement_repo: None,
+            require_fill_wal: false,
         }
     }
     /// 获取当前本地仍处于活动状态的远端订单 ID。
@@ -426,6 +558,58 @@ impl ExecutionServiceImpl {
             order_store: Arc::new(OrderStore::new()),
             trading_gate: Arc::new(TradingGate::new()),
             risk_engine: None,
+            fill_wal: None,
+            settlement_repo: None,
+            require_fill_wal: false,
+        }
+    }
+
+    /// 挂载成交耐久日志（MT-P3-01）。此后 `on_market_trade` 强制先写 WAL + fsync 再改内存账簿。
+    pub fn set_fill_wal(&mut self, wal: Arc<FillWal>) {
+        self.fill_wal = Some(wal);
+    }
+
+    /// 挂载结算 D1 仓储（MT-P3-03）。挂载后 `apply_settlement` 走 PG D1，必须携带 `settlement_id`。
+    pub fn set_settlement_repo(&mut self, repo: Arc<SettlementRepo>) {
+        self.settlement_repo = Some(repo);
+    }
+
+    /// P0-02：production 下要求成交必须先写耐久 WAL；未挂载时拒绝处理并 Halt。
+    pub fn set_require_fill_wal(&mut self, required: bool) {
+        self.require_fill_wal = required;
+    }
+
+    /// 结算账户 ID：生产使用钱包地址（小写）；未配置时回退 `default`（仅内存/测试）。
+    fn settlement_account_id(&self) -> String {
+        if self.wallet_address.trim().is_empty() {
+            "default".to_string()
+        } else {
+            self.wallet_address.to_lowercase()
+        }
+    }
+
+    /// 持久化 Halt（内存闩锁 + PG `settlement_gate_state`，后者 best-effort）。
+    /// 持久化 Halt（内存闩锁 + PG `settlement_gate_state`）。
+    ///
+    /// 返回 [`HaltDurability`]，调用方可区分“仅内存 Halt”与“durable 已落库”；
+    /// 持久化失败不得伪装成功（P1-04）。
+    async fn halt_persisted(&self, reason: &str) -> HaltDurability {
+        // 先关内存闸门：即使 durable 写入失败，当前进程也必须停单。
+        self.trading_gate.halt(reason.to_string());
+        let Some(repo) = self.settlement_repo.as_ref() else {
+            return HaltDurability::MemoryOnly(
+                "未配置 SettlementRepo（无 durable Halt）".to_string(),
+            );
+        };
+        match repo
+            .persist_halt(&self.settlement_account_id(), reason, "settlement")
+            .await
+        {
+            Ok(()) => HaltDurability::MemoryAndDurable,
+            Err(e) => {
+                tracing::error!("持久化 Halt 失败（内存已 Halt，重启可能丢失）: {e}");
+                HaltDurability::MemoryOnly(e.to_string())
+            }
         }
     }
 
@@ -452,60 +636,62 @@ impl ExecutionServiceImpl {
         self.fill_ledger.to_json()
     }
 
-    /// M1 / P0-RISK-001：结算事件统一入口（进程内受控闭环）。
+    /// 结算事件统一入口（MT-P3-03）。
     ///
-    /// **唯一性约束（Phase 1 / P0-RISK-004）**：本方法是全仓**唯一**的结算消费与
-    /// 风险入账入口。此前存在的 `settle_token` / `settle_fill` 旁路入口已删除，
-    /// 结算事实只允许经 `MarketEvent::Settlement` → `consume_trade_events` → 本方法流转。
+    /// **唯一性**：全仓唯一结算消费与风险入账入口。
     ///
-    /// `MarketEvent::Settlement` 经 `consume_trade_events` 转发至此：
-    /// 1. 入口 FAIL-CLOSED：拒绝 NaN / 超出 `[0,1]` 的 `outcome`、`settlement_ts == 0`、
-    ///    以及未来异常时间戳（> now + 3600s 容差），不触碰任何风控状态；
-    /// 2. `FillLedger::settle_by_token_with_pnl` 结算该市场全部未结算 fill
-    ///    （进程内幂等：已结算 fill 跳过，重复调用返回 `(0, 0.0)`），
-    ///    `settled_at` 使用权威 `settlement_ts`；
-    /// 3. 结算日归属三态（`classify_settlement_day`）：
-    ///    - 同 UTC 日 → 将权威 `pnl_delta` 上报 `RiskEngine::report_pnl` 并同步投影；
-    ///    - 历史跨日迟到 → `warn!` + 跳过今日累加（权威归属交后续 PG `accounting_effects`）；
-    ///    - 日期转换失败 / 未来日异常 → `error!` + **`TradingGate::halt` 闩锁
-    ///      （FAIL-CLOSED；普通后台对账 `reconcile_complete` 不会恢复 Halted）**，
-    ///      绝不视为跨日、绝不静默跳过风控；结算事实已入账，不被丢弃；
-    ///      **被跳过的 PnL 无自动追回**（依赖 M2 PG `accounting_effects` 聚合或人工处置）。
-    ///
-    /// 返回 `(settled_count, pnl_delta)`。
+    /// 两种模式：
+    /// 1. **未挂载 `SettlementRepo`**：保持 M1 进程内闭环（仅内存，非生产）。
+    /// 2. **已挂载 `SettlementRepo`**：`Preview → PG D1 COMMIT → 内存 commit → report_pnl`；
+    ///    缺少 `settlement_id`、身份不完整、内容冲突或持久化失败均返回 `Err` 并 fail-closed。
     pub async fn apply_settlement(
         &self,
         token_id: &str,
         outcome: f64,
         settlement_ts: u64,
-    ) -> (usize, f64) {
-        self.apply_settlement_at(token_id, outcome, settlement_ts, now_secs())
+    ) -> Result<SettlementOutcome, SettlementError> {
+        self.apply_settlement_with_id(token_id, outcome, settlement_ts, None)
             .await
     }
 
-    /// `apply_settlement` 核心逻辑（`now` 可注入，供测试覆盖三种日归属分支）。
+    /// 携带结算身份（`settlement_id`）的入口；由唯一消费者传入。
+    pub async fn apply_settlement_with_id(
+        &self,
+        token_id: &str,
+        outcome: f64,
+        settlement_ts: u64,
+        settlement_id: Option<&str>,
+    ) -> Result<SettlementOutcome, SettlementError> {
+        self.apply_settlement_at(token_id, outcome, settlement_ts, now_secs(), settlement_id)
+            .await
+    }
+
+    /// 核心逻辑（`now` / `settlement_id` 可注入）。
     async fn apply_settlement_at(
         &self,
         token_id: &str,
         outcome: f64,
         settlement_ts: u64,
         now: u64,
-    ) -> (usize, f64) {
-        // 1. 入口 FAIL-CLOSED 校验
+        settlement_id: Option<&str>,
+    ) -> Result<SettlementOutcome, SettlementError> {
+        // 1. 入口 FAIL-CLOSED 校验（不改变风控状态）
         if !outcome.is_finite() || !(0.0..=1.0).contains(&outcome) {
             tracing::error!(
                 "apply_settlement: 非法 outcome={} token={} 拒绝处理（FAIL-CLOSED）",
                 outcome,
                 token_id
             );
-            return (0, 0.0);
+            return Err(SettlementError::InvalidInput(format!(
+                "非法 outcome={outcome}"
+            )));
         }
         if settlement_ts == 0 {
             tracing::error!(
                 "apply_settlement: settlement_ts=0 token={} 拒绝处理（FAIL-CLOSED）",
                 token_id
             );
-            return (0, 0.0);
+            return Err(SettlementError::InvalidInput("settlement_ts=0".into()));
         }
         if settlement_ts > now + 3600 {
             tracing::error!(
@@ -514,15 +700,34 @@ impl ExecutionServiceImpl {
                 now,
                 token_id
             );
-            return (0, 0.0);
+            return Err(SettlementError::InvalidInput(format!(
+                "未来异常 settlement_ts={settlement_ts}"
+            )));
         }
 
-        // 2. 权威结算记账（进程内幂等；结算事实先入账，不随后续风控失败丢弃）
+        // 2. 已挂载 D1 Repo → PostgreSQL 事务路径（Preview → COMMIT → 内存 commit）
+        if let Some(repo) = self.settlement_repo.as_ref() {
+            return self
+                .apply_settlement_pg(repo, token_id, outcome, settlement_ts, now, settlement_id)
+                .await;
+        }
+
+        // 3. 未挂载 Repo → 保持 M1 进程内闭环（非生产路径，仅内存）
         let (settled, pnl_delta) =
-            self.fill_ledger
-                .settle_by_token_with_pnl(token_id, outcome, settlement_ts);
+            match self
+                .fill_ledger
+                .settle_by_token_with_pnl(token_id, outcome, settlement_ts)
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    let detail = format!("结算 PnL 计算失败（未知 side 等）: {e}");
+                    tracing::error!("apply_settlement: {detail}（FAIL-CLOSED）");
+                    self.halt_persisted(&detail).await;
+                    return Err(SettlementError::LedgerCommit(detail));
+                }
+            };
         if settled == 0 {
-            return (0, 0.0);
+            return Ok(SettlementOutcome::noop());
         }
         if !pnl_delta.is_finite() {
             tracing::error!(
@@ -530,9 +735,99 @@ impl ExecutionServiceImpl {
                 pnl_delta,
                 token_id
             );
-            return (settled, 0.0);
+            return Err(SettlementError::InvalidInput(format!(
+                "非有限 pnl_delta={pnl_delta}"
+            )));
         }
 
+        self.report_settlement_pnl(token_id, settlement_ts, settled, pnl_delta, now)
+            .await;
+        Ok(SettlementOutcome {
+            settled_count: settled,
+            pnl_delta,
+            already_applied: false,
+        })
+    }
+
+    /// COMMIT 已确认持久化后提交内存；失败必须 Halt 且返回 `LedgerCommit`（SVC-01/02）。
+    async fn commit_memory_or_halt(
+        &self,
+        preview: &SettlementPreview,
+        settled_at: u64,
+    ) -> Result<(usize, f64), SettlementError> {
+        match self.fill_ledger.commit_settlement(preview, settled_at) {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                let detail =
+                    format!("DB 已 COMMIT 但内存结算提交失败（集合/字段/PnL 不一致，需恢复）: {e}");
+                tracing::error!("apply_settlement: {detail}");
+                self.halt_persisted(&detail).await;
+                Err(SettlementError::LedgerCommit(detail))
+            }
+        }
+    }
+
+    /// 无待结算成交时的状态收敛：只有 `Missing` / `Accounted` 才算成功。
+    /// `PENDING` / `RETRYABLE` / `FAILED` 一律不得伪装成成功 noop（SVC-03）。
+    async fn settle_without_pending_fills(
+        &self,
+        repo: &SettlementRepo,
+        account_id: &str,
+        settlement_id: &str,
+    ) -> Result<SettlementOutcome, SettlementError> {
+        match repo.query_state(account_id, settlement_id).await {
+            Ok(SettlementStatus::Accounted { pnl_delta }) => {
+                // 内存没有任何成交事实：无法证明 DB 已 ACCOUNTED 的成交集合与本次
+                // 请求一致。不得仅凭 ACCOUNTED 返回 AlreadyApplied（P0-01）。
+                let detail = format!(
+                    "内存无成交事实，无法证明与已 ACCOUNTED 结算一致（db_pnl={pnl_delta}；\
+                     Schema v3.1 缺少 fills.settlement_id，需审批 migration）"
+                );
+                tracing::error!("apply_settlement: {detail}（FAIL-CLOSED）");
+                self.halt_persisted(&detail).await;
+                Err(SettlementError::Conflict(detail))
+            }
+            Ok(SettlementStatus::Missing) => Ok(SettlementOutcome::noop()),
+            Ok(SettlementStatus::Pending) | Ok(SettlementStatus::Retryable) => {
+                let detail = "持久化结算处于 PENDING/RETRYABLE，但内存无待结算成交（不得视为成功）"
+                    .to_string();
+                let _ = repo
+                    .mark_retryable(account_id, settlement_id, &detail, None)
+                    .await;
+                self.halt_persisted(&detail).await;
+                Err(SettlementError::Persistence {
+                    retryable: true,
+                    detail,
+                })
+            }
+            Ok(SettlementStatus::Failed) => {
+                let detail = "持久化结算已 FAILED，但内存无待结算成交（需人工处置）".to_string();
+                self.halt_persisted(&detail).await;
+                Err(SettlementError::Persistence {
+                    retryable: false,
+                    detail,
+                })
+            }
+            Err(e) => {
+                let detail = format!("查询结算状态失败: {e}");
+                self.halt_persisted(&detail).await;
+                Err(SettlementError::Persistence {
+                    retryable: true,
+                    detail,
+                })
+            }
+        }
+    }
+
+    /// 结算日归属 + 日亏上报（仅在结算事实已持久/已入账后调用）。
+    async fn report_settlement_pnl(
+        &self,
+        token_id: &str,
+        settlement_ts: u64,
+        settled: usize,
+        pnl_delta: f64,
+        now: u64,
+    ) {
         // 3. 结算日归属三态判定
         match classify_settlement_day(settlement_ts, now) {
             // 同 UTC 日 → 上报日亏风控 + 同步投影
@@ -581,7 +876,235 @@ impl ExecutionServiceImpl {
                 ));
             }
         }
-        (settled, pnl_delta)
+    }
+
+    /// PG D1 路径：Preview（快照）→ COMMIT → 内存 commit → `report_pnl`。
+    ///
+    /// - Preview 生成稳定快照，Commit 用同一快照校验内存未被并发修改（FR-002/FR-008）；
+    /// - COMMIT 明确失败（事务回滚）与结果不确定（`Ambiguous`）严格区分（SR-001）；
+    /// - 所有 `Accounted` 恢复路径的内存 commit 失败都必须 Halt 并返回错误（SVC-01/02）。
+    async fn apply_settlement_pg(
+        &self,
+        repo: &SettlementRepo,
+        token_id: &str,
+        outcome: f64,
+        settlement_ts: u64,
+        now: u64,
+        settlement_id: Option<&str>,
+    ) -> Result<SettlementOutcome, SettlementError> {
+        let account_id = self.settlement_account_id();
+        let sid = settlement_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let Some(sid) = sid else {
+            let detail = "缺少生产 settlement_id（POC-3 前禁止推导/硬编码）".to_string();
+            tracing::error!("apply_settlement: {detail} token={token_id}（FAIL-CLOSED）");
+            self.halt_persisted(&format!("{detail} token={token_id}"))
+                .await;
+            return Err(SettlementError::IdentityUnavailable(detail));
+        };
+
+        // Preview：只读快照（身份 + 关键字段 + 稳定顺序 + 摘要）
+        let preview = match self.fill_ledger.preview_settlement(token_id, outcome) {
+            Ok(p) => p,
+            Err(e) => {
+                let detail = format!("结算 Preview 失败（成交 side 非法等）: {e}");
+                tracing::error!("apply_settlement: {detail}（FAIL-CLOSED）");
+                self.halt_persisted(&detail).await;
+                return Err(SettlementError::LedgerCommit(detail));
+            }
+        };
+        // 空 Preview 不能直接当作成功：内存可能已结算（需要按 settled_at 复核），
+        // 也可能缺失成交事实（必须 fail-closed）。
+        let mut expected = preview;
+        let already_settled = expected.fills.is_empty();
+        if already_settled {
+            expected = match self
+                .fill_ledger
+                .preview_settled(token_id, outcome, settlement_ts)
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    let detail = format!("已结算成交快照失败: {e}");
+                    tracing::error!("apply_settlement: {detail}（FAIL-CLOSED）");
+                    self.halt_persisted(&detail).await;
+                    return Err(SettlementError::LedgerCommit(detail));
+                }
+            };
+            if expected.fills.is_empty() {
+                return self
+                    .settle_without_pending_fills(repo, &account_id, &sid)
+                    .await;
+            }
+        }
+
+        // 构造逐笔事实；缺失订单身份/方向 → fail-closed（不得默认值）
+        let mut facts: Vec<FillFact> = Vec::with_capacity(expected.fills.len());
+        for rec in &expected.fills {
+            let canonical = &rec.canonical;
+            let existing = self
+                .order_store
+                .get_by_exchange_order_id(&canonical.order_id);
+            let client_order_id = existing.as_ref().map(|s| s.client_order_id.clone());
+            let direction = existing.as_ref().and_then(|s| s.direction.clone());
+            let unresolved = client_order_id.as_deref().unwrap_or("").trim().is_empty()
+                || !matches!(direction.as_deref(), Some("BUY_YES") | Some("BUY_NO"));
+            if unresolved {
+                let detail = format!(
+                    "成交缺少订单身份/方向，无法 D1 投影 trade_id={} order_id={}",
+                    canonical.trade_id, canonical.order_id
+                );
+                tracing::error!("apply_settlement: {detail}（FAIL-CLOSED）");
+                self.halt_persisted(&detail).await;
+                return Err(SettlementError::UnresolvedFillIdentity(detail));
+            }
+            facts.push(FillFact {
+                account_id: account_id.clone(),
+                trade_id: canonical.trade_id.clone(),
+                exchange_order_id: canonical.order_id.clone(),
+                client_order_id,
+                direction,
+                token_id: canonical.token_id.clone(),
+                side: canonical.side.clone(),
+                limit_price: parse_canonical_f64(&canonical.limit_price, "limit_price")?,
+                filled_price: parse_canonical_f64(&canonical.filled_price, "filled_price")?,
+                size: parse_canonical_f64(&canonical.size, "size")?,
+                fee: parse_canonical_f64(&canonical.fee, "fee")?,
+                fee_rate_bps: canonical
+                    .fee_rate_bps
+                    .as_deref()
+                    .map(|v| parse_canonical_f64(v, "fee_rate_bps").map(|x| x.round() as u64))
+                    .transpose()?,
+                filled_at: u64::try_from(canonical.filled_at)
+                    .map_err(|_| SettlementError::InvalidInput("filled_at 非法".into()))?,
+            });
+        }
+
+        let request = SettlementCommitRequest {
+            account_id: &account_id,
+            settlement_id: &sid,
+            token_id,
+            outcome,
+            settlement_ts,
+            pnl_delta: expected.total_pnl,
+            fills: &facts,
+        };
+
+        // 内存已结算：只做持久化身份复核，不重复内存提交 / report_pnl。
+        if already_settled {
+            return match repo.verify_already_applied(&request).await {
+                Ok(_) => Ok(SettlementOutcome {
+                    settled_count: expected.fills.len(),
+                    pnl_delta: expected.total_pnl,
+                    already_applied: true,
+                }),
+                Err(e) => {
+                    let detail = format!("AlreadyApplied 复核失败（成交集合不可证明一致）: {e}");
+                    tracing::error!("apply_settlement: {detail}（FAIL-CLOSED）");
+                    self.halt_persisted(&detail).await;
+                    Err(SettlementError::Conflict(detail))
+                }
+            };
+        }
+
+        match repo.commit_settlement(&request).await {
+            Ok(CommitOutcome::Applied { .. }) => {
+                let (settled, pnl_delta) =
+                    self.commit_memory_or_halt(&expected, settlement_ts).await?;
+                self.report_settlement_pnl(token_id, settlement_ts, settled, pnl_delta, now)
+                    .await;
+                Ok(SettlementOutcome {
+                    settled_count: settled,
+                    pnl_delta,
+                    already_applied: false,
+                })
+            }
+            Ok(CommitOutcome::AlreadyApplied { pnl_delta: db_pnl }) => {
+                // DB 已 ACCOUNTED（例如 COMMIT 后崩溃）：补齐内存，但不重复 report_pnl。
+                let (settled, _) = self.commit_memory_or_halt(&expected, settlement_ts).await?;
+                Ok(SettlementOutcome {
+                    settled_count: settled,
+                    pnl_delta: db_pnl,
+                    already_applied: true,
+                })
+            }
+            Err(SettlementRepoError::Ambiguous(msg)) => {
+                match repo.query_state(&account_id, &sid).await {
+                    Ok(SettlementStatus::Accounted { pnl_delta: db_pnl }) => {
+                        let (settled, _) =
+                            self.commit_memory_or_halt(&expected, settlement_ts).await?;
+                        Ok(SettlementOutcome {
+                            settled_count: settled,
+                            pnl_delta: db_pnl.parse().unwrap_or(expected.total_pnl),
+                            already_applied: true,
+                        })
+                    }
+                    Ok(SettlementStatus::Pending) | Ok(SettlementStatus::Retryable) => {
+                        let detail = format!(
+                            "COMMIT 结果不确定且持久状态为 PENDING/RETRYABLE（不得视为成功）: {msg}"
+                        );
+                        let _ = repo.mark_retryable(&account_id, &sid, &detail, None).await;
+                        self.halt_persisted(&detail).await;
+                        Err(SettlementError::Persistence {
+                            retryable: true,
+                            detail,
+                        })
+                    }
+                    Ok(SettlementStatus::Failed) => {
+                        let detail = format!(
+                            "COMMIT 结果不确定且持久结算已 FAILED（需人工处置，禁止自动重试）: {msg}"
+                        );
+                        self.halt_persisted(&detail).await;
+                        Err(SettlementError::Persistence {
+                            retryable: false,
+                            detail,
+                        })
+                    }
+                    Ok(SettlementStatus::Missing) => {
+                        let detail = format!(
+                            "COMMIT 结果不确定且未找到持久结算记录（事务未提交，可安全重试）: {msg}"
+                        );
+                        let _ = repo.mark_retryable(&account_id, &sid, &detail, None).await;
+                        self.halt_persisted(&detail).await;
+                        Err(SettlementError::Persistence {
+                            retryable: true,
+                            detail,
+                        })
+                    }
+                    Err(e) => {
+                        let detail = format!("COMMIT 不确定且无法查询权威状态: {msg}; query: {e}");
+                        self.halt_persisted(&detail).await;
+                        Err(SettlementError::Uncertain(detail))
+                    }
+                }
+            }
+            Err(SettlementRepoError::Conflict { reason, .. }) => {
+                let detail = format!("结算内容冲突 settlement_id={sid}: {reason}");
+                tracing::error!("apply_settlement: {detail}（FAIL-CLOSED）");
+                self.halt_persisted(&detail).await;
+                Err(SettlementError::Conflict(detail))
+            }
+            Err(SettlementRepoError::FillIdentity { trade_id, reason }) => {
+                let detail = format!("成交身份不完整 trade_id={trade_id}: {reason}");
+                self.halt_persisted(&detail).await;
+                Err(SettlementError::UnresolvedFillIdentity(detail))
+            }
+            Err(e @ SettlementRepoError::Invalid(_)) => {
+                Err(SettlementError::InvalidInput(e.to_string()))
+            }
+            Err(e) => {
+                let retryable = matches!(
+                    e,
+                    SettlementRepoError::Unavailable(_) | SettlementRepoError::Db(_)
+                );
+                let detail = e.to_string();
+                let _ = repo.mark_retryable(&account_id, &sid, &detail, None).await;
+                tracing::error!("apply_settlement: {detail}（FAIL-CLOSED）");
+                self.halt_persisted(&detail).await;
+                Err(SettlementError::Persistence { retryable, detail })
+            }
+        }
     }
 
     /// P1-006：异步成交同步。
@@ -601,10 +1124,109 @@ impl ExecutionServiceImpl {
             }
         };
 
-        // P0-015：fill 幂等——同一 trade_id 只处理一次（防双路/重复轮询重复记账）
-        if !self.fill_ledger.claim_trade(&trade.trade_id) {
-            tracing::debug!("on_market_trade: trade_id={} 已处理，跳过", trade.trade_id);
+        // P0-02：production 下未挂载 WAL 时不得处理任何成交（否则崩溃即丢事实）。
+        if self.require_fill_wal && self.fill_wal.is_none() {
+            let detail = "production 要求 FillWal 已挂载，但当前未挂载（拒绝成交处理）".to_string();
+            tracing::error!("on_market_trade: {detail}");
+            self.halt_persisted(&detail).await;
             return;
+        }
+
+        // FR-001：空 trade_id 无法建立成交身份 → fail-closed（禁止回退 order_id 或去重）。
+        if trade.trade_id.trim().is_empty() {
+            let detail = format!("成交事件缺少 trade_id（order_id={}）", trade.order_id);
+            tracing::error!("on_market_trade: {detail}（FAIL-CLOSED）");
+            self.halt_persisted(&detail).await;
+            return;
+        }
+
+        // A2 / P1-01：WAL 与 FillLedger 共用同一规范化成交事实。
+        // `filled_at`：优先交易所时间；缺失时沿用已登记值（跨秒重复轮询不误判）。
+        let filled_at = if trade.timestamp > 0 {
+            trade.timestamp
+        } else {
+            self.fill_ledger
+                .existing_filled_at(&trade.trade_id)
+                .unwrap_or_else(now_secs)
+        };
+        let account_id = if self.wallet_address.trim().is_empty() {
+            "default".to_string()
+        } else {
+            self.wallet_address.to_lowercase()
+        };
+        let existing_order = self.order_store.get_by_exchange_order_id(&trade.order_id);
+        let client_order_id = existing_order.as_ref().map(|s| s.client_order_id.clone());
+        // MT-P3-02-01：方向只能来自下单时持久化的权威值；缺失保持 None（禁止默认值）。
+        let direction = existing_order.as_ref().and_then(|s| s.direction.clone());
+        // 限价优先取订单簿；未知时回退成交价（仅作滑点基准，不伪造订单限价）。
+        let limit_price = existing_order
+            .as_ref()
+            .map(|s| s.limit_price)
+            .filter(|&p| p > 0.0)
+            .unwrap_or(trade.price);
+        let fact = FillFact {
+            account_id,
+            trade_id: trade.trade_id.clone(),
+            exchange_order_id: trade.order_id.clone(),
+            client_order_id,
+            direction,
+            token_id: trade.token_id.clone(),
+            side: trade.side.clone(),
+            limit_price,
+            filled_price: trade.price,
+            size: trade.size,
+            fee: 0.0,
+            fee_rate_bps: None,
+            filled_at,
+        };
+        let rec = FillRecord::from_fact(&fact);
+        // P1-01：WAL 是成交事实的耐久权威。必须先完成 append/幂等判定，再更新内存。
+        // WAL 内部对同 `(account_id, trade_id)` 做完整身份比较：
+        //   同事实 → Duplicate（不追加）；异事实 → Conflict（fail-closed）。
+        if let Some(wal) = self.fill_wal.as_ref() {
+            match wal.append_fill(&fact) {
+                Ok(_) => {}
+                Err(e @ WalAppendError::Conflict(_)) => {
+                    let detail = format!(
+                        "WAL 成交身份冲突 trade_id={} order_id={}: {e}",
+                        trade.trade_id, trade.order_id
+                    );
+                    tracing::error!("on_market_trade: {detail}（FAIL-CLOSED）");
+                    self.halt_persisted(&detail).await;
+                    return;
+                }
+                Err(e) => {
+                    tracing::error!(
+                        "on_market_trade: FillWal append/fsync 失败（FAIL-CLOSED 停新单，内存未入账）trade_id={} order_id={}: {e}",
+                        trade.trade_id,
+                        trade.order_id
+                    );
+                    self.trading_gate.halt(format!(
+                        "FillWal 耐久写入失败 trade_id={}: {e}",
+                        trade.trade_id
+                    ));
+                    return;
+                }
+            }
+        }
+
+        // P0-015 / FR-001/003/004：原子入账（去重 + 明细 + 订单聚合同一把锁）。
+        // 与前面只读判重之间仍可能并发，record() 负责最终裁决。
+        match self.fill_ledger.record(rec) {
+            Ok(RecordOutcome::Inserted) => {}
+            Ok(RecordOutcome::Duplicate) => {
+                tracing::debug!("on_market_trade: trade_id={} 已处理，跳过", trade.trade_id);
+                return;
+            }
+            Err(e) => {
+                let detail = format!(
+                    "成交入账失败 trade_id={} order_id={}: {e}",
+                    trade.trade_id, trade.order_id
+                );
+                tracing::error!("on_market_trade: {detail}（FAIL-CLOSED）");
+                self.halt_persisted(&detail).await;
+                return;
+            }
         }
 
         let notional = trade.price * trade.size;
@@ -655,19 +1277,7 @@ impl ExecutionServiceImpl {
             }
         }
 
-        // 3. FillLedger 成交账簿
-        if !trade.order_id.is_empty() {
-            let mut rec = FillRecord::new(
-                trade.order_id.clone(),
-                trade.token_id.clone(),
-                trade.side.clone(),
-                trade.price,
-                trade.size,
-            );
-            rec.trade_id = trade.trade_id.clone(); // P0-015：fill 级 identity
-            rec.mark_filled(trade.price, 0.0);
-            self.fill_ledger.record(rec);
-        }
+        // 3. FillLedger 已在入口处原子入账（见上）；此处不再重复写入。
 
         // 4. OrderStore 订单状态（P0-016：trade.order_id 是交易所订单 ID，
         //    需按 exchange_order_id 反查，而非 client_order_id；
@@ -684,10 +1294,11 @@ impl ExecutionServiceImpl {
     /// - `MarkOrderNonFilled` → 标记 cancelled（终态，清除 pending）
     /// - `RebuildPosition` → 以远端为权威重建 risk_state 与 RiskEngine 仓位
     ///
-    /// 返回应用的恢复动作数量。
-    pub async fn apply_recovery(&self, plan: &RecoveryPlan) -> usize {
+    /// 返回逐项结果（P2-07），不再只返回动作数量。
+    pub async fn apply_recovery(&self, plan: &RecoveryPlan) -> RecoveryApplyReport {
+        let mut report = RecoveryApplyReport::default();
         for action in &plan.actions {
-            match action {
+            let outcome = match action {
                 RecoveryAction::MarkOrderFilled {
                     order_id,
                     token_id,
@@ -697,34 +1308,86 @@ impl ExecutionServiceImpl {
                     trade_id,
                 } => {
                     if trade_id.trim().is_empty() {
-                        tracing::warn!(
-                            "apply_recovery: 拒绝缺少 trade_id 的成交恢复 order_id={}",
-                            order_id
-                        );
-                        continue;
+                        RecoveryItemOutcome::Skipped("missing trade_id".into())
+                    } else {
+                        // P0-02：准确区分 Duplicate / Conflict / Applied。
+                        let account_id = if self.wallet_address.trim().is_empty() {
+                            "default".to_string()
+                        } else {
+                            self.wallet_address.to_lowercase()
+                        };
+                        let existing = self.order_store.get_by_exchange_order_id(order_id);
+                        let filled_at = self
+                            .fill_ledger
+                            .existing_filled_at(trade_id)
+                            .unwrap_or_else(now_secs);
+                        let fact = FillFact {
+                            account_id,
+                            trade_id: trade_id.clone(),
+                            exchange_order_id: order_id.clone(),
+                            client_order_id: existing.as_ref().map(|s| s.client_order_id.clone()),
+                            direction: existing.as_ref().and_then(|s| s.direction.clone()),
+                            token_id: token_id.clone(),
+                            side: side.clone(),
+                            limit_price: existing
+                                .as_ref()
+                                .map(|s| s.limit_price)
+                                .filter(|p| *p > 0.0)
+                                .unwrap_or(*price),
+                            filled_price: *price,
+                            size: *size,
+                            fee: 0.0,
+                            fee_rate_bps: None,
+                            filled_at,
+                        };
+                        let rec = FillRecord::from_fact(&fact);
+                        match self.fill_ledger.known_trade_matches(&rec) {
+                            Some(true) => RecoveryItemOutcome::Skipped("duplicate trade_id".into()),
+                            Some(false) => {
+                                let detail =
+                                    format!("恢复成交身份冲突 trade_id={trade_id}（同 id 异事实）");
+                                tracing::error!("apply_recovery: {detail}（FAIL-CLOSED）");
+                                self.halt_persisted(&detail).await;
+                                RecoveryItemOutcome::Failed(detail)
+                            }
+                            None => {
+                                let trade = TradeEvent {
+                                    token_id: token_id.clone(),
+                                    trade_id: trade_id.clone(),
+                                    order_id: order_id.clone(),
+                                    side: side.clone(),
+                                    price: *price,
+                                    size: *size,
+                                    timestamp: 0,
+                                    taker_order_id: order_id.clone(),
+                                    maker_order_id: String::new(),
+                                    trader_side: "TAKER".to_string(),
+                                    owner: String::new(),
+                                    status: "MATCHED".to_string(),
+                                };
+                                self.on_market_trade(&trade).await;
+                                if self.fill_ledger.has_trade(trade_id) {
+                                    RecoveryItemOutcome::Applied
+                                } else {
+                                    RecoveryItemOutcome::Failed(
+                                        "trade 未被 FillLedger 接收（Halt/错误）".into(),
+                                    )
+                                }
+                            }
+                        }
                     }
-
-                    let trade = TradeEvent {
-                        token_id: token_id.clone(),
-                        trade_id: trade_id.clone(),
-                        order_id: order_id.clone(),
-                        side: side.clone(),
-                        price: *price,
-                        size: *size,
-                        timestamp: 0,
-                        taker_order_id: order_id.clone(),
-                        maker_order_id: String::new(),
-                        trader_side: "TAKER".to_string(),
-                        owner: String::new(),
-                        status: "MATCHED".to_string(),
-                    };
-                    self.on_market_trade(&trade).await;
                 }
                 RecoveryAction::MarkOrderNonFilled { order_id } => {
-                    // P0-016 / G4：order_id 是交易所订单 ID；单写锁内原子取消
-                    //（终态保护，不覆盖并发成交）。
-                    self.order_store
-                        .mark_cancelled_by_exchange_order_id(order_id);
+                    // P0-016 / G4：order_id 是交易所订单 ID；单写锁内原子取消（终态保护）。
+                    if self
+                        .order_store
+                        .mark_cancelled_by_exchange_order_id(order_id)
+                        .is_some()
+                    {
+                        RecoveryItemOutcome::Applied
+                    } else {
+                        RecoveryItemOutcome::Skipped("order not found or terminal".into())
+                    }
                 }
                 RecoveryAction::RebuildPosition {
                     token_id,
@@ -742,10 +1405,12 @@ impl ExecutionServiceImpl {
                     if let Some(re) = self.risk_engine.as_ref() {
                         re.sync_position(token_id, *qty, *notional);
                     }
+                    RecoveryItemOutcome::Applied
                 }
-            }
+            };
+            report.push(outcome);
         }
-        plan.actions.len()
+        report
     }
 
     /// G1-003 / P0-RISK-003：获取当前 gas 价（gwei）供风控预检。
@@ -895,7 +1560,7 @@ impl ExecutionServiceImpl {
 ///
 /// 只处理 `MarketEvent::Trade`，其余变体（OrderBookUpdate / OrderStateChange /
 /// Settlement）当前阶段静默忽略，不误跑 `on_market_trade`。
-/// trade_id 幂等由下层 `on_market_trade`（`FillLedger::claim_trade`）单点负责，
+/// trade_id 幂等由下层 `on_market_trade`（`FillLedger::record`）单点负责，
 /// 本层不重复做。
 pub async fn consume_trade_events(
     service: Arc<ExecutionServiceImpl>,
@@ -909,9 +1574,28 @@ pub async fn consume_trade_events(
             // M1 / P0-RISK-001：结算事件接入进程内受控闭环
             //（apply_settlement 内部 FAIL-CLOSED + 同 UTC 日校验 + 进程内幂等）
             Ok(MarketEvent::Settlement(evt)) => {
-                service
-                    .apply_settlement(&evt.token_id, evt.outcome, evt.settled_at)
-                    .await;
+                match service
+                    .apply_settlement_with_id(
+                        &evt.token_id,
+                        evt.outcome,
+                        evt.settled_at,
+                        evt.settlement_id.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(out) => tracing::info!(
+                        "settlement 已处理 token={} settled={} pnl={:.4} already_applied={}",
+                        evt.token_id,
+                        out.settled_count,
+                        out.pnl_delta,
+                        out.already_applied
+                    ),
+                    Err(e) => tracing::error!(
+                        "settlement 处理失败 token={} settlement_id={:?}: {e}",
+                        evt.token_id,
+                        evt.settlement_id
+                    ),
+                }
             }
             // 其他非 Trade 事件：当前阶段不处理
             Ok(_other) => {}
@@ -948,6 +1632,9 @@ impl pb::execution_service_server::ExecutionService for ExecutionServiceImpl {
 
         // 方向转换（提前到幂等检查之前，供原子占位使用）
         let side = direction_to_side(order.direction)?;
+        // MT-P3-02-01：权威方向（BUY_YES / BUY_NO）与 Side 分离保存；未知方向 fail-closed
+        let db_direction =
+            direction_to_db_direction(order.direction).map_err(Status::invalid_argument)?;
 
         // ★ P0-004 幂等：原子 claim_or_retry 占位，并发下只允许一个请求下单；
         // 可重试终态（Rejected/Expired/Cancelled）会被重置并重新下单。
@@ -972,6 +1659,30 @@ impl pb::execution_service_server::ExecutionService for ExecutionServiceImpl {
                     return Ok(Response::new(existing_order_result(&existing)));
                 }
             }
+
+        // MT-P3-02-01：在下单时持久化权威方向；写入失败一律 fail-closed 拒绝下单，
+        // 绝不使用默认方向继续执行。
+        if !order.order_id.is_empty() {
+            if let Err(e) = self.order_store.set_direction(&order.order_id, db_direction) {
+                tracing::error!(
+                    "订单方向持久化失败，FAIL-CLOSED 拒绝下单 order_id={} direction={}: {e}",
+                    order.order_id,
+                    db_direction
+                );
+                self.order_store.mark_rejected(&order.order_id);
+                return Ok(Response::new(pb::OrderResult {
+                    order_id: order.order_id.clone(),
+                    success: false,
+                    exchange_order_id: String::new(),
+                    error_message: format!("订单方向持久化失败，禁止下单: {e}"),
+                    timestamp: Utc::now().to_rfc3339(),
+                    filled_price: 0.0,
+                    filled_size: 0.0,
+                    status: pb::ExecutionStatus::Rejected as i32,
+                    ..Default::default()
+                }));
+            }
+        }
 
         // G4 / P1-RISK-006：记录下单价，供取消时按 remaining×price 释放预留。
         if !order.order_id.is_empty() {
@@ -1019,8 +1730,19 @@ impl pb::execution_service_server::ExecutionService for ExecutionServiceImpl {
                 order.target_price,
                 order.quantity,
             );
+            // FR-001：纸面成交使用确定性身份（每单一次），避免空 trade_id 回退。
+            rec.trade_id = format!("paper_{}", order.order_id);
             rec.mark_filled(order.target_price, 0.0);
-            self.fill_ledger.record(rec);
+            match self.fill_ledger.record(rec) {
+                Ok(RecordOutcome::Inserted) | Ok(RecordOutcome::Duplicate) => {}
+                Err(e) => {
+                    let detail =
+                        format!("[PAPER] 纸面成交入账失败 order_id={}: {e}", order.order_id);
+                    tracing::error!("{detail}");
+                    self.halt_persisted(&detail).await;
+                    return Err(Status::failed_precondition(detail));
+                }
+            }
 
             return Ok(Response::new(pb::OrderResult {
                 order_id: order.order_id.clone(),
@@ -2053,6 +2775,7 @@ mod tests {
             outcome: 1.0,
             settled_at: 0,
             uma_proposal: false,
+            settlement_id: None,
         }));
 
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -2210,8 +2933,8 @@ mod tests {
             unresolved_orders: Vec::new(),
         };
 
-        let applied = service.apply_recovery(&plan).await;
-        assert_eq!(applied, 2);
+        let report = service.apply_recovery(&plan).await;
+        assert_eq!(report.applied, 2);
 
         // 非成交订单 → cancelled，退出 pending
         assert_eq!(
@@ -2337,8 +3060,8 @@ mod tests {
             unresolved_orders: Vec::new(),
         };
 
-        let applied = service.apply_recovery(&plan).await;
-        assert_eq!(applied, 1);
+        let report = service.apply_recovery(&plan).await;
+        assert_eq!(report.applied, 1);
 
         // FillLedger 记 1 条
         assert_eq!(service.fill_ledger().list().len(), 1);
@@ -2385,7 +3108,9 @@ mod tests {
                 unresolved_orders: Vec::new(),
             };
 
-            service.apply_recovery(&plan).await;
+            let report = service.apply_recovery(&plan).await;
+            assert_eq!(report.skipped, 1, "空 trade_id 必须跳过并记录");
+            assert_eq!(report.failed, 0);
 
             assert!(
                 service.fill_ledger().list().is_empty(),
@@ -2406,6 +3131,65 @@ mod tests {
                 bad_id
             );
         }
+    }
+
+    /// P0-02：恢复动作必须准确区分 conflict（Failed + Halt）与 duplicate（Skipped）。
+    #[tokio::test]
+    async fn test_recovery_report_distinguishes_conflict() {
+        use crate::fast::state_sync::{RecoveryAction, RecoveryPlan};
+        use crate::fast::trading_gate::TradingGateState;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig::default())));
+        service.order_store.create(
+            "client-rc".to_string(),
+            "tok-rc".to_string(),
+            "BUY".to_string(),
+            10.0,
+        );
+        if let Some(mut st) = service.order_store.get("client-rc") {
+            st.mark_submitted("exchange-rc".to_string());
+            st.mark_live();
+            service.order_store.upsert(st);
+        }
+
+        let mut rec = FillRecord::new(
+            "exchange-rc".to_string(),
+            "tok-rc".to_string(),
+            "BUY".to_string(),
+            0.5,
+            10.0,
+        );
+        rec.trade_id = "tr-rc".to_string();
+        rec.client_order_id = Some("client-rc".to_string());
+        rec.direction = Some("BUY_YES".to_string());
+        rec.mark_filled(0.5, 0.0);
+        service.fill_ledger().record(rec).unwrap();
+
+        let plan = RecoveryPlan {
+            actions: vec![RecoveryAction::MarkOrderFilled {
+                order_id: "exchange-rc".to_string(),
+                token_id: "tok-rc".to_string(),
+                side: "BUY".to_string(),
+                price: 0.9,
+                size: 10.0,
+                trade_id: "tr-rc".to_string(),
+            }],
+            unresolved_orders: Vec::new(),
+        };
+
+        let report = service.apply_recovery(&plan).await;
+        assert_eq!(report.failed, 1, "同 trade_id 异事实必须 Failed");
+        assert_eq!(report.applied, 0);
+        assert_eq!(report.skipped, 0);
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+
+        let fills = service.fill_ledger().list();
+        assert_eq!(fills.len(), 1);
+        assert!(
+            (fills[0].filled_price - 0.5).abs() < 1e-12,
+            "不得覆盖原成交"
+        );
     }
 
     /// G1-003：eth_gasPrice 十六进制 Wei → gwei 解析（向下取整）。
@@ -3094,9 +3878,14 @@ mod tests {
             10.0,
         );
         rec.mark_filled(0.5, 0.0);
-        service.fill_ledger().record(rec);
+        record_test_fill(&service, rec);
 
-        let (settled, pnl) = service.apply_settlement("t-m1", 0.0, now_secs()).await;
+        let out = service
+            .apply_settlement("t-m1", 0.0, now_secs())
+            .await
+            .unwrap();
+        let settled = out.settled_count;
+        let pnl = out.pnl_delta;
         assert_eq!(settled, 1);
         assert!(
             (pnl + 5.0).abs() < 1e-9,
@@ -3164,10 +3953,15 @@ mod tests {
             10.0,
         );
         rec.mark_filled(0.5, 0.0);
-        service.fill_ledger().record(rec);
+        record_test_fill(&service, rec);
 
         let yesterday = now_secs() - 86400;
-        let (settled, pnl) = service.apply_settlement("t-late", 0.0, yesterday).await;
+        let out = service
+            .apply_settlement("t-late", 0.0, yesterday)
+            .await
+            .unwrap();
+        let settled = out.settled_count;
+        let pnl = out.pnl_delta;
         assert_eq!(settled, 1, "fill 应正常结算（记账层）");
         assert!((pnl + 5.0).abs() < 1e-9);
 
@@ -3212,15 +4006,21 @@ mod tests {
             10.0,
         );
         rec.mark_filled(0.5, 0.0);
-        service.fill_ledger().record(rec);
+        record_test_fill(&service, rec);
 
         let today = now_secs();
-        let first = service.apply_settlement("t-idem", 1.0, today).await;
-        assert_eq!(first.0, 1);
-        assert!((first.1 - 5.0).abs() < 1e-9);
+        let first = service
+            .apply_settlement("t-idem", 1.0, today)
+            .await
+            .unwrap();
+        assert_eq!(first.settled_count, 1);
+        assert!((first.pnl_delta - 5.0).abs() < 1e-9);
 
-        let second = service.apply_settlement("t-idem", 1.0, today).await;
-        assert_eq!(second, (0, 0.0), "重复结算必须幂等返回 (0, 0.0)");
+        let second = service
+            .apply_settlement("t-idem", 1.0, today)
+            .await
+            .unwrap();
+        assert_eq!(second, SettlementOutcome::noop(), "重复结算必须幂等 no-op");
 
         let engine = service.risk_engine.as_ref().unwrap();
         assert!(
@@ -3248,24 +4048,33 @@ mod tests {
             10.0,
         );
         rec.mark_filled(0.5, 0.0);
-        service.fill_ledger().record(rec);
+        record_test_fill(&service, rec);
 
         let today = now_secs();
         for (outcome, ts) in [
-            (1.5, today),        // outcome 超上界
-            (-0.1, today),       // outcome 超下界
-            (f64::NAN, today),   // NaN
-            (0.5, 0),            // settlement_ts == 0
-            (0.5, today + 7200), // 未来异常时间戳
+            (f64::NAN, today),          // NaN
+            (f64::INFINITY, today),     // +Inf
+            (f64::NEG_INFINITY, today), // -Inf
+            (-0.1, today),              // outcome < 0
+            (1.5, today),               // outcome > 1
+            (0.5, 0),                   // settlement_ts == 0
+            (0.5, today + 7200),        // 超过 now + 3600s 容差
         ] {
             let r = service.apply_settlement("t-bad", outcome, ts).await;
-            assert_eq!(
-                r,
-                (0, 0.0),
-                "非法输入必须 FAIL-CLOSED 返回 (0, 0.0): outcome={} ts={}",
+            assert!(
+                matches!(r, Err(SettlementError::InvalidInput(_))),
+                "非法输入必须 FAIL-CLOSED 返回 InvalidInput: outcome={} ts={}",
                 outcome,
                 ts
             );
+
+            // 每种非法输入后都确认未产生部分账本/PnL变更或日亏熔断。
+            let fill = service.fill_ledger().get("o-bad").unwrap();
+            assert_eq!(fill.status, FillStatus::Filled);
+            assert!(fill.pnl.is_none());
+            let engine = service.risk_engine.as_ref().unwrap();
+            assert_eq!(engine.daily_pnl(), 0.0);
+            assert_eq!(engine.daily_breach_level(), BreachLevel::Normal);
         }
 
         // 风控状态未被污染
@@ -3306,7 +4115,7 @@ mod tests {
             10.0,
         );
         rec.mark_filled(0.5, 0.0);
-        service.fill_ledger().record(rec);
+        record_test_fill(&service, rec);
 
         let (tx, rx) = broadcast::channel(8);
         let svc = Arc::new(service.clone());
@@ -3315,6 +4124,7 @@ mod tests {
             outcome: 0.0,
             settled_at: crate::fast::fill_records::now_secs(),
             uma_proposal: false,
+            settlement_id: None,
         }))
         .unwrap();
         drop(tx);
@@ -3419,13 +4229,16 @@ mod tests {
             10.0,
         );
         rec.mark_filled(0.5, 0.0);
-        service.fill_ledger().record(rec);
+        record_test_fill(&service, rec);
 
         // 注入 now = i64::MAX → utc_day_of(now) 转换失败；
         // settlement_ts=100 通过入口校验（非 0、非未来）。
-        let (settled, pnl) = service
-            .apply_settlement_at("t-conv", 0.0, 100, i64::MAX as u64)
-            .await;
+        let out = service
+            .apply_settlement_at("t-conv", 0.0, 100, i64::MAX as u64, None)
+            .await
+            .unwrap();
+        let settled = out.settled_count;
+        let pnl = out.pnl_delta;
         assert_eq!(settled, 1, "结算事实必须入账，不因风控失败丢弃");
         assert!((pnl + 5.0).abs() < 1e-9);
 
@@ -3518,15 +4331,18 @@ mod tests {
             10.0,
         );
         rec.mark_filled(0.5, 0.0);
-        service.fill_ledger().record(rec);
+        record_test_fill(&service, rec);
 
         // now = 2026-01-01 23:50:00；settlement_ts = 2026-01-02 00:00:10
         // （now+610s ≤ now+3600 容差 → 通过入口；但属未来 UTC 日 → Err，非历史迟到）
         let now = MIDNIGHT_2026 - 600;
         let future_ts = MIDNIGHT_2026 + 10;
-        let (settled, pnl) = service
-            .apply_settlement_at("t-fut", 0.0, future_ts, now)
-            .await;
+        let out = service
+            .apply_settlement_at("t-fut", 0.0, future_ts, now, None)
+            .await
+            .unwrap();
+        let settled = out.settled_count;
+        let pnl = out.pnl_delta;
         assert_eq!(settled, 1, "结算事实必须入账（记账层不因异常日丢弃）");
         assert!((pnl + 5.0).abs() < 1e-9);
 
@@ -3566,10 +4382,12 @@ mod tests {
     // Phase 1 / P0-RISK-004：唯一结算入口（生产链路内存闭环）
     // ========================================================================
 
-    /// Phase 1（关键）：完整生产链路内存闭环——
-    /// `MarketEventPoller::mark_settled(权威 settled_at) → 广播 →
+    /// Phase 1（关键）：**内存消费链路**闭环——
+    /// `MarketEventPoller::mark_settled(调用方提供 settled_at) → 广播 →
     /// consume_trade_events → apply_settlement（唯一入口）→ FillLedger 结算 +
     /// RiskEngine::report_pnl + 投影 → TradingGate Halt 实际拒单`。
+    /// 本测试**不覆盖**真实外部权威结算源接入、PostgreSQL 持久化事务、COMMIT 后崩溃恢复
+    /// 或跨重启幂等；它也不验证传入时间戳的来源是否权威。
     #[tokio::test]
     async fn test_phase1_mark_settled_end_to_end_unique_entry() {
         use crate::fast::fill_records::{now_secs, FillRecord, FillStatus};
@@ -3596,21 +4414,23 @@ mod tests {
             10.0,
         );
         rec.mark_filled(0.5, 0.0);
-        service.fill_ledger().record(rec);
+        record_test_fill(&service, rec);
 
         // 生产者（Poller，纯事件）与唯一消费者接线
         let poller = MarketEventPoller::new("https://example.com");
         let rx = poller.subscribe();
         let svc = Arc::new(service);
 
-        // 生产者广播结算事件（权威 settled_at = 今日，非 now_secs 伪造于生产者内）
-        let authoritative_ts = now_secs();
-        poller.mark_settled("t-p1", 0.0, authoritative_ts);
+        // 测试调用方提供本次内存测试使用的 settled_at；不验证生产来源是否权威。
+        let supplied_settled_at = now_secs();
+        assert!(poller
+            .mark_settled("t-p1", 0.0, supplied_settled_at)
+            .is_ok());
         drop(poller); // 关闭广播发送端 → 消费者处理完缓冲事件后退出
 
         consume_trade_events(svc.clone(), rx).await;
 
-        // FillLedger 结算事实 + 权威 settled_at
+        // FillLedger 结算事实 + 原样记录的测试输入 settled_at。
         let f = svc
             .fill_ledger()
             .list()
@@ -3622,7 +4442,7 @@ mod tests {
             FillStatus::Settled,
             "事件必须经唯一入口落到 FillLedger"
         );
-        assert_eq!(f.settled_at, Some(authoritative_ts));
+        assert_eq!(f.settled_at, Some(supplied_settled_at));
         assert!((f.pnl.unwrap() + 5.0).abs() < 1e-9);
 
         // RiskEngine 投影
@@ -3671,7 +4491,7 @@ mod tests {
             10.0,
         );
         rec.mark_filled(0.5, 0.0);
-        service.fill_ledger().record(rec);
+        record_test_fill(&service, rec);
 
         let (tx, rx) = broadcast::channel(8);
         let svc = Arc::new(service);
@@ -3681,6 +4501,7 @@ mod tests {
             outcome: 1.0,
             settled_at: ts,
             uma_proposal: false,
+            settlement_id: None,
         };
         tx.send(MarketEvent::Settlement(mk())).unwrap();
         tx.send(MarketEvent::Settlement(mk())).unwrap(); // 重复事件
@@ -3723,7 +4544,7 @@ mod tests {
             10.0,
         );
         rec.mark_filled(0.5, 0.0);
-        service.fill_ledger().record(rec);
+        record_test_fill(&service, rec);
 
         let (tx, rx) = broadcast::channel(8);
         let svc = Arc::new(service);
@@ -3733,6 +4554,7 @@ mod tests {
                 outcome,
                 settled_at: ts,
                 uma_proposal: false,
+                settlement_id: None,
             }))
             .unwrap();
         }
@@ -3754,5 +4576,632 @@ mod tests {
             TradingGateState::Ready,
             "非法事件不应误触 halt"
         );
+    }
+
+    // ========================================================================
+    // Phase 3 第二阶段（MT-P3-01）：Fill WAL 先写后改内存 + 冷启动无 pending 恢复
+    // ========================================================================
+
+    #[tokio::test]
+    async fn test_stage2_fill_wal_ordering_and_restart_replay() {
+        use crate::fast::fill_wal::{replay_and_validate, FillWal, SyncPolicy};
+        use crate::fast::trading_gate::TradingGateState;
+
+        let dir = tempfile::tempdir().unwrap();
+        let wal_path = dir.path().join("stage2_fills.wal");
+        let wal = Arc::new(FillWal::open(&wal_path).unwrap());
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig::default())));
+        service.set_fill_wal(wal.clone());
+
+        let trade = TradeEvent {
+            token_id: "tok-wal".to_string(),
+            trade_id: "tr-wal-1".to_string(),
+            order_id: "ex-ord-1".to_string(),
+            side: "BUY".to_string(),
+            price: 0.40,
+            size: 25.0,
+            timestamp: 1_700_000_200,
+            taker_order_id: "ex-ord-1".to_string(),
+            maker_order_id: String::new(),
+            trader_side: "TAKER".to_string(),
+            owner: String::new(),
+            status: "MATCHED".to_string(),
+        };
+
+        // 1) 注入单次 fsync 失败 → 不得污染内存 FillLedger、不得消耗幂等位，且触发 Halt
+        wal.set_sync_policy(SyncPolicy::FailFsyncOnce);
+        service.on_market_trade(&trade).await;
+        assert!(
+            service.fill_ledger().list().is_empty(),
+            "fsync 失败时不得将成交写入内存 FillLedger"
+        );
+        assert!(!service.fill_ledger().has_trade("tr-wal-1"));
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+
+        // 2) 重试同一笔成交（此时 fsync 恢复正常）→ 先落盘 WAL 再写入内存 FillLedger
+        service.on_market_trade(&trade).await;
+        assert_eq!(service.fill_ledger().list().len(), 1);
+        assert!(service.fill_ledger().has_trade("tr-wal-1"));
+
+        // 3) 模拟进程冷启动（全新 FillLedger、无本地 pending orders）：从 WAL 独立恢复逐笔 Fill
+        let rep = replay_and_validate(&wal_path).unwrap();
+        assert_eq!(rep.facts.len(), 1);
+        let recovered_ledger = FillLedger::new();
+        let applied = recovered_ledger.rebuild_from_wal_facts(&rep.facts).unwrap();
+        assert_eq!(applied, 1);
+        // 二次重放幂等
+        assert_eq!(
+            recovered_ledger.rebuild_from_wal_facts(&rep.facts).unwrap(),
+            0
+        );
+
+        let preview = recovered_ledger.preview_settlement("tok-wal", 1.0).unwrap();
+        assert_eq!(preview.fills.len(), 1);
+        assert!((preview.total_pnl - 15.0).abs() < 1e-9);
+    }
+
+    // ========================================================================
+    // MT-P3-03：apply_settlement 错误传播 / D1 闭环 / 持久 Halt
+    // ========================================================================
+
+    use crate::fast::settlement_repo::{SettlementRepo, SettlementStatus};
+
+    fn repo_for_tests() -> Option<Arc<SettlementRepo>> {
+        let dsn = crate::fast::pg_test_support::dsn()?;
+        let repo = SettlementRepo::from_conn_str(&dsn, 4).ok()?;
+        Some(Arc::new(repo))
+    }
+
+    /// 测试专用：为缺少 `trade_id` 的成交补齐确定性身份后入账。
+    /// 生产路径**禁止**此回退（`FillLedger::record` 会拒绝空 `trade_id`）。
+    fn record_test_fill(service: &ExecutionServiceImpl, mut rec: FillRecord) {
+        if rec.trade_id.trim().is_empty() {
+            rec.trade_id = format!("tr-{}", rec.order_id);
+        }
+        service.fill_ledger().record(rec).expect("测试成交入账失败");
+    }
+
+    fn seed_d1_fill(service: &ExecutionServiceImpl) {
+        let mut st =
+            service
+                .order_store
+                .create("cli-svc".into(), "tok-svc".into(), "BUY".into(), 10.0);
+        st.mark_submitted("ex-svc".into());
+        service.order_store.upsert(st);
+        service
+            .order_store
+            .set_direction("cli-svc", "BUY_YES")
+            .unwrap();
+
+        let mut rec = FillRecord::new("ex-svc".into(), "tok-svc".into(), "BUY".into(), 0.5, 10.0);
+        rec.trade_id = "tr-svc".into();
+        rec.mark_filled(0.5, 0.0);
+        record_test_fill(service, rec);
+    }
+
+    #[tokio::test]
+    async fn test_mt_p3_03_invalid_input_returns_err_without_halt() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+
+        let err = service
+            .apply_settlement("t-bad", f64::NAN, now_secs())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SettlementError::InvalidInput(_)), "{err}");
+        assert_eq!(
+            service.trading_gate.state(),
+            TradingGateState::Ready,
+            "非法输入不应触发 Halt"
+        );
+
+        let err = service.apply_settlement("t-bad", 0.5, 0).await.unwrap_err();
+        assert!(matches!(err, SettlementError::InvalidInput(_)));
+    }
+
+    #[tokio::test]
+    async fn test_mt_p3_03_legacy_in_memory_path_still_works() {
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig::default())));
+
+        let mut rec = FillRecord::new("o-legacy".into(), "t-legacy".into(), "BUY".into(), 0.5, 2.0);
+        rec.mark_filled(0.5, 0.0);
+        record_test_fill(&service, rec);
+
+        let out = service
+            .apply_settlement("t-legacy", 1.0, now_secs())
+            .await
+            .unwrap();
+        assert_eq!(out.settled_count, 1);
+        assert!((out.pnl_delta - 1.0).abs() < 1e-9);
+        assert!(!out.already_applied);
+    }
+
+    #[tokio::test]
+    async fn test_mt_p3_03_missing_identity_fails_closed_and_persists_halt() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let Some(repo) = repo_for_tests() else {
+            eprintln!("SKIP: TRADING_DATABASE_URL 未设置");
+            return;
+        };
+        crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.wallet_address = "acct-svc-missing-id".into();
+        service.set_settlement_repo(repo.clone());
+        service.trading_gate.set_state(TradingGateState::Ready);
+        seed_d1_fill(&service);
+
+        let err = service
+            .apply_settlement("tok-svc", 1.0, now_secs())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, SettlementError::IdentityUnavailable(_)),
+            "{err}"
+        );
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+
+        let st = repo.load_gate_state("acct-svc-missing-id").await.unwrap();
+        assert!(st.expect("gate state").halted, "Halt 必须持久化");
+    }
+
+    #[tokio::test]
+    async fn test_mt_p3_03_unresolved_direction_fails_closed() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let Some(repo) = repo_for_tests() else { return };
+        crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.wallet_address = "acct-svc-nodir".into();
+        service.set_settlement_repo(repo.clone());
+        service.trading_gate.set_state(TradingGateState::Ready);
+
+        // 只有 fill，没有订单方向
+        let mut rec = FillRecord::new(
+            "ex-nodir".into(),
+            "tok-nodir".into(),
+            "BUY".into(),
+            0.5,
+            1.0,
+        );
+        rec.trade_id = "tr-nodir".into();
+        rec.mark_filled(0.5, 0.0);
+        record_test_fill(&service, rec);
+
+        let err = service
+            .apply_settlement_with_id("tok-nodir", 1.0, now_secs(), Some("stl-svc-nodir"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, SettlementError::UnresolvedFillIdentity(_)),
+            "{err}"
+        );
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        assert_eq!(
+            repo.query_state("acct-svc-nodir", "stl-svc-nodir")
+                .await
+                .unwrap(),
+            SettlementStatus::Missing,
+            "身份不完整不得写入 PG"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_mt_p3_03_pg_happy_path_and_idempotent_replay() {
+        use crate::fast::fill_records::FillStatus;
+        use crate::fast::trading_gate::TradingGateState;
+
+        let Some(repo) = repo_for_tests() else { return };
+        crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.wallet_address = "acct-svc-happy".into();
+        service.set_settlement_repo(repo.clone());
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig::default())));
+        service.trading_gate.set_state(TradingGateState::Ready);
+        seed_d1_fill(&service);
+
+        let ts = now_secs();
+        let out = service
+            .apply_settlement_with_id("tok-svc", 0.0, ts, Some("stl-svc-happy"))
+            .await
+            .unwrap();
+        assert_eq!(out.settled_count, 1);
+        assert!((out.pnl_delta + 5.0).abs() < 1e-9);
+        assert!(!out.already_applied);
+
+        let f = service.fill_ledger().get("ex-svc").unwrap();
+        assert_eq!(f.status, FillStatus::Settled, "COMMIT 后内存才提交");
+
+        assert_eq!(
+            repo.query_state("acct-svc-happy", "stl-svc-happy")
+                .await
+                .unwrap(),
+            SettlementStatus::Accounted {
+                pnl_delta: "-5.000000".into()
+            }
+        );
+
+        // 重放同一结算：幂等，不重复 PnL
+        let again = service
+            .apply_settlement_with_id("tok-svc", 0.0, ts, Some("stl-svc-happy"))
+            .await
+            .unwrap();
+        assert!(again.already_applied, "重放必须 already_applied");
+        let engine = service.risk_engine.as_ref().unwrap();
+        assert!(
+            (engine.daily_pnl() + 5.0).abs() < 1e-9,
+            "重放不得重复累计日 PnL，实际 {}",
+            engine.daily_pnl()
+        );
+        assert_eq!(
+            service.trading_gate.state(),
+            TradingGateState::Ready,
+            "正常结算不应误触 Halt"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_mt_p3_03_pg_unavailable_propagates_and_halts() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let repo = Arc::new(
+            SettlementRepo::from_conn_str(
+                "host=127.0.0.1 port=1 user=postgres dbname=postgres connect_timeout=1",
+                1,
+            )
+            .unwrap(),
+        );
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.wallet_address = "acct-svc-down".into();
+        service.set_settlement_repo(repo);
+        service.trading_gate.set_state(TradingGateState::Ready);
+        seed_d1_fill(&service);
+
+        let err = service
+            .apply_settlement_with_id("tok-svc", 0.0, now_secs(), Some("stl-svc-down"))
+            .await
+            .unwrap_err();
+        match err {
+            SettlementError::Persistence { retryable, .. } => assert!(retryable),
+            other => panic!("应返回可重试持久化错误，实际: {other}"),
+        }
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+    }
+
+    // ========================================================================
+    // MT-P3 Batch 1：FR-001/003/004 与 SVC-01/02
+    // ========================================================================
+
+    fn trade_event(token: &str, trade_id: &str, order: &str, size: f64) -> TradeEvent {
+        TradeEvent {
+            token_id: token.to_string(),
+            trade_id: trade_id.to_string(),
+            order_id: order.to_string(),
+            side: "BUY".to_string(),
+            price: 0.5,
+            size,
+            timestamp: 0,
+            taker_order_id: order.to_string(),
+            maker_order_id: String::new(),
+            trader_side: "TAKER".to_string(),
+            owner: String::new(),
+            status: "MATCHED".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_batch1_empty_trade_id_fails_closed_without_recording() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+
+        service
+            .on_market_trade(&trade_event("tok-empty", "   ", "ord-empty", 1.0))
+            .await;
+
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        assert_eq!(service.fill_ledger().len(), 0, "空 trade_id 不得入账");
+        assert!(service.fill_ledger().get("ord-empty").is_none());
+    }
+
+    #[tokio::test]
+    async fn test_batch1_duplicate_trade_is_idempotent_for_ledger_and_order() {
+        let service = ExecutionServiceImpl::new_mock();
+        let trade = trade_event("tok-dup-svc", "tr-dup-svc", "ord-dup-svc", 5.0);
+
+        service.on_market_trade(&trade).await;
+        service.on_market_trade(&trade).await;
+
+        assert_eq!(service.fill_ledger().len(), 1);
+        let agg = service.fill_ledger().get("ord-dup-svc").unwrap();
+        assert_eq!(agg.fill_count, 1, "重复成交不得重复累计订单");
+        assert!((agg.total_size - 5.0).abs() < 1e-9);
+    }
+
+    #[tokio::test]
+    async fn test_batch1_conflicting_trade_id_halts_without_overwrite() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+
+        service
+            .on_market_trade(&trade_event(
+                "tok-conf-svc",
+                "tr-conf-svc",
+                "ord-conf-svc",
+                5.0,
+            ))
+            .await;
+
+        let mut changed = trade_event("tok-conf-svc", "tr-conf-svc", "ord-conf-svc", 5.0);
+        changed.price = 0.9;
+        service.on_market_trade(&changed).await;
+
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        let agg = service.fill_ledger().get("ord-conf-svc").unwrap();
+        assert_eq!(agg.fill_count, 1);
+        assert!(
+            (agg.avg_filled_price - 0.5).abs() < 1e-12,
+            "冲突不得覆盖原成交"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_batch1_memory_commit_failure_halts_and_returns_error() {
+        use crate::fast::fill_records::FillStatus;
+        use crate::fast::trading_gate::TradingGateState;
+
+        let service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        seed_d1_fill(&service);
+
+        let preview = service
+            .fill_ledger()
+            .preview_settlement("tok-svc", 1.0)
+            .unwrap();
+        // Preview 之后新增一笔成交 → 内存提交必须拒绝（FR-002/FR-008）。
+        record_test_fill(
+            &service,
+            FillRecord::new("ex-late".into(), "tok-svc".into(), "BUY".into(), 0.5, 1.0),
+        );
+
+        let err = service
+            .commit_memory_or_halt(&preview, 1_700_000_000)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SettlementError::LedgerCommit(_)), "{err}");
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        assert_eq!(
+            service.fill_ledger().get("ex-svc").unwrap().status,
+            FillStatus::Filled,
+            "内存提交失败不得部分修改状态"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_batch1_pending_without_pending_fills_is_not_success_noop() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let Some(repo) = repo_for_tests() else {
+            eprintln!("SKIP: TRADING_DATABASE_URL 未设置");
+            return;
+        };
+        crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
+
+        let account = "acct-svc-pending-nofill";
+        let sid = "stl-pending-nofill";
+        let ts: u64 = 1_700_004_000;
+        let ts_dt = Utc.timestamp_opt(ts as i64, 0).single().unwrap();
+        let client = repo.pool().get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO settlements (
+                     account_id, settlement_id, platform, token_id, outcome,
+                     settlement_ts, status, received_at
+                 )
+                 VALUES ($1, $2, 'polymarket', 'tok-pending-nofill',
+                         $3::text::numeric, $4, 'PENDING', $4)",
+                &[&account, &sid, &"1.0".to_string(), &ts_dt],
+            )
+            .await
+            .unwrap();
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.wallet_address = account.into();
+        service.set_settlement_repo(repo.clone());
+        service.trading_gate.set_state(TradingGateState::Ready);
+
+        let err = service
+            .apply_settlement_with_id("tok-pending-nofill", 1.0, ts, Some(sid))
+            .await
+            .unwrap_err();
+        match err {
+            SettlementError::Persistence { retryable, .. } => assert!(retryable),
+            other => panic!("PENDING 不得视为成功 noop，实际: {other}"),
+        }
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+    }
+
+    /// P1-06：交易所时间缺失时，重复轮询（跨秒）必须复用首次 `filled_at`，
+    /// 不得因本机时间变化误判为 Conflict。
+    #[tokio::test]
+    async fn test_batch_a_duplicate_without_exchange_time_reuses_filled_at() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        let trade = trade_event("tok-stable", "tr-stable", "ord-stable", 3.0);
+        assert_eq!(trade.timestamp, 0);
+
+        service.on_market_trade(&trade).await;
+        let first = service
+            .fill_ledger()
+            .existing_filled_at("tr-stable")
+            .expect("首笔必须入账");
+
+        // 跨秒后再次收到同一成交（模拟重复轮询）。
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        service.on_market_trade(&trade).await;
+
+        assert_eq!(service.trading_gate.state(), TradingGateState::Ready);
+        assert_eq!(service.fill_ledger().len(), 1);
+        assert_eq!(
+            service.fill_ledger().existing_filled_at("tr-stable"),
+            Some(first),
+            "重复轮询不得改写 filled_at"
+        );
+    }
+
+    // ========================================================================
+    // MT-P3 Batch B：WAL 必需性 / Halt 持久化结果
+    // ========================================================================
+
+    #[tokio::test]
+    async fn test_batch_b_production_requires_fill_wal() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.set_require_fill_wal(true);
+        service.trading_gate.set_state(TradingGateState::Ready);
+
+        service
+            .on_market_trade(&trade_event("tok-nowal", "tr-nowal", "ord-nowal", 1.0))
+            .await;
+
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        assert_eq!(service.fill_ledger().len(), 0, "无 WAL 不得入账");
+    }
+
+    #[tokio::test]
+    async fn test_batch_b_halt_persisted_reports_memory_only_without_repo() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let service = ExecutionServiceImpl::new_mock();
+        let durability = service.halt_persisted("unit halt").await;
+
+        assert!(matches!(durability, HaltDurability::MemoryOnly(_)));
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+    }
+
+    #[tokio::test]
+    async fn test_batch_b_halt_persisted_memory_only_on_db_failure() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let repo = Arc::new(
+            SettlementRepo::from_conn_str(
+                "host=127.0.0.1 port=1 user=postgres dbname=postgres connect_timeout=1",
+                1,
+            )
+            .unwrap(),
+        );
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.wallet_address = "acct-halt-down".into();
+        service.set_settlement_repo(repo);
+
+        let durability = service.halt_persisted("db down").await;
+        match durability {
+            HaltDurability::MemoryOnly(err) => assert!(!err.is_empty()),
+            other => panic!("DB 不可达必须 MemoryOnly，实际 {other:?}"),
+        }
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+    }
+
+    #[tokio::test]
+    async fn test_batch_b_halt_persisted_durable_with_repo() {
+        let Some(repo) = repo_for_tests() else {
+            eprintln!("SKIP: TRADING_DATABASE_URL 未设置");
+            return;
+        };
+        crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
+
+        let account = "acct-svc-halt-durable";
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.wallet_address = account.into();
+        service.set_settlement_repo(repo.clone());
+
+        let durability = service.halt_persisted("durable halt test").await;
+        assert_eq!(durability, HaltDurability::MemoryAndDurable);
+        let state = repo.load_gate_state(account).await.unwrap().unwrap();
+        assert!(state.halted);
+        assert_eq!(state.reason, "durable halt test");
+    }
+
+    #[tokio::test]
+    async fn test_batch_b_service_uses_mounted_wal() {
+        use crate::fast::fill_wal::replay_and_validate;
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("p3-svc-wal-{}-{nanos}.wal", std::process::id()));
+        let wal = Arc::new(FillWal::open(&path).unwrap());
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.set_require_fill_wal(true);
+        service.set_fill_wal(wal);
+
+        service
+            .on_market_trade(&trade_event("tok-wal-ok", "tr-wal-ok", "ord-wal-ok", 2.0))
+            .await;
+
+        assert_eq!(service.fill_ledger().len(), 1);
+        let rep = replay_and_validate(&path).unwrap();
+        assert_eq!(rep.facts.len(), 1, "成交必须已 fsync 到 WAL");
+        assert_eq!(rep.facts[0].trade_id, "tr-wal-ok");
+
+        drop(service);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// P0-01：DB 已 ACCOUNTED 但内存没有任何成交事实时，不得返回成功。
+    #[tokio::test]
+    async fn test_r6_accounted_without_memory_facts_fails_closed() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let Some(repo) = repo_for_tests() else {
+            eprintln!("SKIP: TRADING_DATABASE_URL 未设置");
+            return;
+        };
+        crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
+
+        let account = "acct-r6-empty";
+        let sid = "stl-r6-empty";
+        let ts = now_secs();
+
+        // 先正常结算一笔，建立 ACCOUNTED + pnl_records 关联。
+        let mut seeder = ExecutionServiceImpl::new_mock();
+        seeder.wallet_address = account.into();
+        seeder.set_settlement_repo(repo.clone());
+        seeder.trading_gate.set_state(TradingGateState::Ready);
+        seed_d1_fill(&seeder);
+        seeder
+            .apply_settlement_with_id("tok-svc", 0.0, ts, Some(sid))
+            .await
+            .unwrap();
+
+        // 新 service：内存无成交事实；不得仅凭 ACCOUNTED 返回 success。
+        let mut fresh = ExecutionServiceImpl::new_mock();
+        fresh.wallet_address = account.into();
+        fresh.set_settlement_repo(repo.clone());
+        fresh.trading_gate.set_state(TradingGateState::Ready);
+        let err = fresh
+            .apply_settlement_with_id("tok-svc", 0.0, ts, Some(sid))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SettlementError::Conflict(_)), "{err}");
+        assert_eq!(fresh.trading_gate.state(), TradingGateState::Halted);
     }
 }

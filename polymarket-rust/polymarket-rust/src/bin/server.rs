@@ -23,6 +23,11 @@ use polymarket_rust::clob::client::ClobConfig;
 use polymarket_rust::fast::executor::FastExecutor;
 use polymarket_rust::fast::market_events::MarketEventPoller;
 use polymarket_rust::fast::risk_engine::{RiskConfig, RiskEngine};
+use polymarket_rust::fast::settlement_repo::SettlementRepo;
+use polymarket_rust::fast::startup_gate::{
+    evaluate_early_startup, evaluate_startup, open_and_replay_fill_wal, recovery_steps,
+    DeploymentEnv, EarlyStartupInputs, StartupError, StartupInputs, StepStatus,
+};
 use polymarket_rust::fast::state_sync::StateSync;
 use polymarket_rust::fast::trading_gate::{TradingGate, TradingGateState};
 use polymarket_rust::grpc::service::gate_after_reconcile;
@@ -39,10 +44,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse()?))
         .init();
 
+    // SRV-001：显式部署环境（默认 production，fail-closed）；不得由 DB URL 是否存在推断。
+    let deployment_env = DeploymentEnv::parse(env::var("TRADING_ENV").ok().as_deref())?;
+    tracing::info!("部署环境: {:?}", deployment_env);
+
     let addr = env::var("GRPC_ADDR").unwrap_or_else(|_| "127.0.0.1:50051".to_string());
     let keystore_path = env::var("KEYSTORE_PATH").unwrap_or_else(|_| "keystore.json".to_string());
-    // P0-002：优先读 WALLET_PASSWORD_FILE（Docker secret），回退 WALLET_PASSWORD
-    let password = load_wallet_password();
+    // P0-002 / P1-11：优先读 WALLET_PASSWORD_FILE（Docker secret）；**已配置但读取失败/为空 → 启动失败**，
+    // 只有未配置时才回退 WALLET_PASSWORD。
+    let password = load_wallet_password()?;
     let address = env::var("WALLET_ADDRESS").unwrap_or_default();
     let clob_host =
         env::var("CLOB_HOST").unwrap_or_else(|_| "https://clob.polymarket.com".to_string());
@@ -109,6 +119,149 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     service.set_risk_engine(risk_engine.clone());
     tracing::info!("RiskEngine 已接入 place_order pre-check");
 
+    // ★ P0-02：FillWal 启动装配（open → replay → 校验 → 恢复内存 → 挂载）。
+    // production 必须有 WAL；任一步失败不得 READY。
+    let mut wal_step = StepStatus::Unavailable("TRADING_FILL_WAL_PATH 未配置".into());
+    match env::var("TRADING_FILL_WAL_PATH")
+        .ok()
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+    {
+        Some(path) => match open_and_replay_fill_wal(&path) {
+            Ok(boot) => {
+                let mut restored_ok = false;
+                match service
+                    .fill_ledger()
+                    .rebuild_from_wal_facts(&boot.report.facts)
+                {
+                    Ok(restored) => {
+                        tracing::info!(
+                            "FillWal 已恢复: path={}, facts={}, restored={restored}",
+                            path,
+                            boot.report.facts.len()
+                        );
+                        restored_ok = true;
+                    }
+                    Err(e) => {
+                        let detail = format!("FillWal replay 事实恢复失败（疑似冲突）: {e}");
+                        tracing::error!("{detail}");
+                        trading_gate.halt(detail.clone());
+                        if deployment_env.is_production() {
+                            return Err(StartupError::WalUnavailable(detail).into());
+                        }
+                    }
+                }
+                if restored_ok {
+                    // P0-02：Replay 成功 ≠ 恢复完整；必须核对 WAL 与 Ledger 集合一致。
+                    match service.fill_ledger().verify_matches_wal(&boot.report.facts) {
+                        Ok(()) => {
+                            service.set_fill_wal(boot.wal.clone());
+                            wal_step = StepStatus::Unavailable(format!(
+                                "replay 通过且 FillLedger 集合一致（{} 条事实）；\
+                                 completeness reconciliation BLOCKED（缺交易所成交数据源）",
+                                boot.report.facts.len()
+                            ));
+                        }
+                        Err(e) => {
+                            let detail = format!("WAL/FillLedger 恢复集合不一致: {e}");
+                            tracing::error!("{detail}（FAIL-CLOSED）");
+                            trading_gate.halt(detail.clone());
+                            if deployment_env.is_production() {
+                                return Err(StartupError::WalUnavailable(detail).into());
+                            }
+                            wal_step = StepStatus::Failed(detail);
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::error!("FillWal 启动失败: {e}");
+                trading_gate.halt(format!("fill_wal_bootstrap: {e}"));
+                if deployment_env.is_production() {
+                    return Err(e.into());
+                }
+            }
+        },
+        None => {
+            if deployment_env.is_production() {
+                let e = StartupError::WalUnavailable(
+                    "production 缺少 TRADING_FILL_WAL_PATH（禁止无 WAL 运行）".into(),
+                );
+                tracing::error!("{e}");
+                trading_gate.halt(format!("fill_wal_bootstrap: {e}"));
+                return Err(e.into());
+            }
+            tracing::warn!("TRADING_FILL_WAL_PATH 未配置：非 production 允许无 WAL（仅内存）");
+        }
+    }
+    service.set_require_fill_wal(deployment_env.is_production());
+
+    // ★ MT-P3-03/04：结算 D1 仓储。production 缺失/初始化失败/Halt 不可读 → fail-closed。
+    let db_url = env::var("TRADING_DATABASE_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty());
+    let mut repository_ready = false;
+    let mut gate_state_readable = false;
+    let _settlement_repo = match db_url.as_deref() {
+        Some(url) => match SettlementRepo::from_conn_str(url, 8) {
+            Ok(repo) => {
+                let repo = Arc::new(repo);
+                service.set_settlement_repo(repo.clone());
+                repository_ready = true;
+                tracing::info!("SettlementRepo 已接入（PG D1；POC-3 前生产结算仍 fail-closed）");
+                match repo.load_gate_state(&address.to_lowercase()).await {
+                    Ok(state) => {
+                        gate_state_readable = true;
+                        if let Some(st) = state {
+                            if st.halted {
+                                trading_gate.halt(format!(
+                                    "持久化 Halt 恢复: {} (source={})",
+                                    st.reason, st.source
+                                ));
+                                tracing::error!(
+                                    "启动检测到持久化 Halt，保持 Halted（普通对账不可恢复）: {}",
+                                    st.reason
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        trading_gate.halt(format!("读取持久化 Halt 失败（FAIL-CLOSED）: {e}"));
+                        tracing::error!("读取 settlement_gate_state 失败，FAIL-CLOSED: {e}");
+                    }
+                }
+                Some(repo)
+            }
+            Err(e) => {
+                tracing::error!("SettlementRepo 初始化失败，禁止 D1 结算: {e}");
+                None
+            }
+        },
+        None => {
+            if deployment_env.is_production() {
+                tracing::error!("production 缺少 TRADING_DATABASE_URL：禁止静默退化为内存结算");
+            } else {
+                tracing::warn!("TRADING_DATABASE_URL 未配置：结算仅内存模式（非 production）");
+            }
+            None
+        }
+    };
+
+    // P1-05：Early Gate 只检查恢复所需基础设施，不要求恢复步骤已完成。
+    if deployment_env.is_production() {
+        let early = EarlyStartupInputs {
+            env: deployment_env,
+            db_url_configured: db_url.is_some(),
+            repository_ready,
+            gate_state_readable,
+        };
+        if let Err(e) = evaluate_early_startup(&early) {
+            tracing::error!("早期启动门禁拒绝（SRV-001）: {e}");
+            trading_gate.halt(format!("startup_gate: {e}"));
+            return Err(e.into());
+        }
+    }
+
     // ★ P0：初始化 FastExecutor，并完成 API Key / 钱包 / 网络预热。
     let mut fe = FastExecutor::new(wallet_mgr.clone(), clob_config.clone())?;
 
@@ -163,8 +316,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 应用恢复计划，修复本地状态（成交补记 / 订单终态 / 仓位重建）
     if recovery.has_actions() {
-        let applied = service.apply_recovery(&recovery).await;
-        tracing::info!("StateSync 启动恢复计划已应用 {} 项动作", applied);
+        let report = service.apply_recovery(&recovery).await;
+        tracing::info!(
+            "StateSync 启动恢复计划: applied={}, skipped={}, failed={}",
+            report.applied,
+            report.skipped,
+            report.failed
+        );
+        if report.failed > 0 {
+            let detail = format!("启动恢复存在 {} 项失败（FAIL-CLOSED）", report.failed);
+            tracing::error!("{detail}");
+            trading_gate.halt(detail);
+        }
+        if report.applied == 0 && report.failed == 0 {
+            tracing::warn!("启动恢复计划无实际应用项（全部 skipped），后续对账将复核");
+        }
     }
     if recovery.has_unresolved() {
         tracing::error!(
@@ -270,6 +436,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     }
 
+    // SRV-002：READY 前的完整恢复门禁。WAL/投影/PnL/未完成 settlement 恢复
+    // 在 MT-P3-04 完成前显式为 Unavailable；production 必须因此 fail-closed。
+    let state_sync_ok = pos_report.in_sync
+        && order_report.in_sync
+        && reserve_rebuild_ok
+        && unresolved_total == 0
+        && trading_gate.state() != TradingGateState::Halted;
+    let state_sync_detail = format!(
+        "positions_in_sync={}, orders_in_sync={}, reserve_rebuild_ok={}, unresolved={}",
+        pos_report.in_sync, order_report.in_sync, reserve_rebuild_ok, unresolved_total
+    );
+    let steps = recovery_steps(state_sync_ok, &state_sync_detail, wal_step);
+    if !deployment_env.is_production() {
+        for step in &steps {
+            if !matches!(step.status, StepStatus::Ok) {
+                tracing::warn!("非 production：启动步骤 {} 未通过/未实现", step.name);
+            }
+        }
+    }
+    let recovery = StartupInputs {
+        env: deployment_env,
+        db_url_configured: db_url.is_some(),
+        repository_ready,
+        gate_state_readable,
+        halted: trading_gate.state() == TradingGateState::Halted,
+        steps,
+    };
+    if let Err(e) = evaluate_startup(&recovery) {
+        tracing::error!("启动恢复门禁拒绝（SRV-002）: {e}");
+        trading_gate.halt(format!("startup_recovery_gate: {e}"));
+        return Err(e.into());
+    }
+
     // P1-007：StateSync 后台周期对账（每 30s），断线/差异自动告警
     let service = Arc::new(service);
     let state_sync = Arc::new(state_sync);
@@ -338,8 +537,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // A2：预留重建失败标记（fail-closed，不进入 READY）
                         let mut rebuild_failed = false;
                         if recovery.has_actions() {
-                            applied = svc.apply_recovery(&recovery).await;
-                            tracing::info!("StateSync 后台对账恢复 {} 项动作", applied);
+                            let report = svc.apply_recovery(&recovery).await;
+                            applied = report.applied;
+                            tracing::info!(
+                                "StateSync 后台对账恢复: applied={}, skipped={}, failed={}",
+                                report.applied,
+                                report.skipped,
+                                report.failed
+                            );
+                            if report.failed > 0 {
+                                rebuild_failed = true;
+                                tracing::error!(
+                                    "StateSync 后台恢复存在 {} 项失败，保持 FAIL-CLOSED",
+                                    report.failed
+                                );
+                            }
                         }
                         if recovery.has_unresolved() {
                             tracing::warn!(
@@ -472,13 +684,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Ok(ids) => ids,
                     Err(e) => {
                         tracing::error!(
-                            "MarketEventPoller: 读取监控 token 注册表失败（本轮无监控标的）: {e}"
+                            "MarketEventPoller: 读取监控 token 注册表失败（禁止空列表启动）: {e}"
                         );
-                        Vec::new()
+                        return Err(format!(
+                            "MarketEventPoller 已启用但注册表读取失败 ({registry_path}): {e}"
+                        )
+                        .into());
                     }
                 }
             }
         };
+        if token_ids.is_empty() {
+            return Err(
+                "MarketEventPoller 已启用但监控 token 列表为空（禁止启动）".into(),
+            );
+        }
         tracing::info!("MarketEventPoller 监控 token 数: {}", token_ids.len());
 
         // P0-EXEC-004：挂载 L2 认证（/data/trades、/data/orders 需 HMAC 头）
@@ -527,25 +747,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// 解析钱包密码：优先文件内容（trim），回退环境变量值。
+/// 解析钱包密码（P1-11）。
+///
+/// - 文件已配置：读取失败或内容为空 **必须失败**（不得静默回退 env）；
+/// - 文件未配置：回退 `WALLET_PASSWORD`（可为空，由上层 fail-closed）。
+///
 /// 抽为纯函数便于单测（不触碰全局环境变量）。
-fn resolve_password(file_content: Option<String>, env_password: String) -> String {
+fn resolve_password(
+    file_content: Option<Result<String, String>>,
+    env_password: String,
+) -> Result<String, String> {
     match file_content {
-        Some(s) if !s.trim().is_empty() => s.trim().to_string(),
-        _ => env_password,
+        Some(Ok(content)) => {
+            let trimmed = content.trim();
+            if trimmed.is_empty() {
+                return Err("WALLET_PASSWORD_FILE 已配置但内容为空".into());
+            }
+            Ok(trimmed.to_string())
+        }
+        Some(Err(e)) => Err(e),
+        None => Ok(env_password.trim().to_string()),
     }
 }
 
-/// 读取钱包密码（P0-002）。
+/// 读取钱包密码（P0-002 / P1-11）。
 ///
-/// 优先读取 `WALLET_PASSWORD_FILE` 指向的 Docker secret 文件并 trim；
-/// 未配置或读失败时回退 `WALLET_PASSWORD` 环境变量；两者均为空则返回空串，
-/// 由上层（`!password.is_empty()` 检查）保持 fail-closed。
-fn load_wallet_password() -> String {
-    let file_content = env::var("WALLET_PASSWORD_FILE")
+/// 仅当 `WALLET_PASSWORD_FILE` **未配置**时才回退 `WALLET_PASSWORD`；
+/// 已配置但读取失败/为空 → 启动失败。
+fn load_wallet_password() -> Result<String, String> {
+    let file = env::var("WALLET_PASSWORD_FILE")
         .ok()
-        .and_then(|path| std::fs::read_to_string(path).ok());
-    resolve_password(file_content, env::var("WALLET_PASSWORD").unwrap_or_default())
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .map(|path| {
+            std::fs::read_to_string(&path)
+                .map_err(|e| format!("WALLET_PASSWORD_FILE 已配置但读取失败 ({path}): {e}"))
+        });
+    resolve_password(file, env::var("WALLET_PASSWORD").unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -553,32 +791,42 @@ mod tests {
     use super::resolve_password;
 
     #[test]
-    fn secret_loaded_consistently_in_docker_file_priority() {
-        // Docker secret 文件内容应优先，且 trim 掉换行/空白
+    fn secret_file_takes_priority_and_trims() {
         assert_eq!(
-            resolve_password(Some("  supersecret\n".to_string()), "env-pass".to_string()),
+            resolve_password(
+                Some(Ok("  supersecret\n".to_string())),
+                "env-pass".to_string()
+            )
+            .unwrap(),
             "supersecret"
         );
     }
 
     #[test]
-    fn secret_loaded_consistently_in_docker_env_fallback() {
-        // 未配置文件 → 回退环境变量
-        assert_eq!(resolve_password(None, "env-pass".to_string()), "env-pass");
-    }
-
-    #[test]
-    fn secret_loaded_consistently_in_docker_empty_file_falls_back() {
-        // 文件存在但内容全空白 → 视为无效，回退环境变量
+    fn secret_missing_falls_back_to_env() {
         assert_eq!(
-            resolve_password(Some("   \n\t".to_string()), "env-pass".to_string()),
+            resolve_password(None, "env-pass".to_string()).unwrap(),
             "env-pass"
         );
     }
 
     #[test]
-    fn secret_loaded_consistently_in_docker_both_empty_fail_closed() {
-        // 两者都空 → 返回空串，上层 fail-closed
-        assert_eq!(resolve_password(None, String::new()), "");
+    fn secret_configured_read_error_fails_without_fallback() {
+        let err = resolve_password(
+            Some(Err("permission denied".to_string())),
+            "env-pass".to_string(),
+        )
+        .unwrap_err();
+        assert!(err.contains("permission denied"), "{err}");
+    }
+
+    #[test]
+    fn secret_configured_empty_fails_without_fallback() {
+        assert!(resolve_password(Some(Ok("   \n\t".to_string())), "env-pass".to_string()).is_err());
+    }
+
+    #[test]
+    fn both_missing_returns_empty_for_upper_layer_fail_closed() {
+        assert_eq!(resolve_password(None, String::new()).unwrap(), "");
     }
 }

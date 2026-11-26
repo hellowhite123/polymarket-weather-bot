@@ -20,10 +20,11 @@
 //! ```
 
 use crate::clob::auth::{create_l2_headers, L2HeaderArgs};
+use crate::fast::state_sync::{PaginatedResponse, MAX_PAGINATION_PAGES};
 use crate::types::clob_types::{ApiKeyCreds, OrderBookSummary};
 use ethers::signers::LocalWallet;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 use std::time::Duration;
@@ -37,6 +38,61 @@ pub const DEFAULT_POLL_INTERVAL_TRADE: Duration = Duration::from_secs(2);
 pub const DEFAULT_POLL_INTERVAL_ORDER: Duration = Duration::from_secs(5);
 pub const DEFAULT_POLL_INTERVAL_BOOK: Duration = Duration::from_secs(1);
 pub const EVENT_CHANNEL_CAPACITY: usize = 256;
+pub const MAX_KNOWN_TRADE_IDS_PER_TOKEN: usize = 4096;
+
+/// 每个 token 的有界已知成交 ID 集合（FIFO 淘汰最老项，避免 >500 时 `clear()` 清空全部近期去重记忆）。
+#[derive(Debug, Default)]
+struct BoundedTradeIdSet {
+    order: VecDeque<String>,
+    set: HashSet<String>,
+}
+
+impl BoundedTradeIdSet {
+    fn contains(&self, id: &str) -> bool {
+        self.set.contains(id)
+    }
+
+    fn insert(&mut self, id: String) {
+        if id.is_empty() || self.set.contains(&id) {
+            return;
+        }
+        while self.order.len() >= MAX_KNOWN_TRADE_IDS_PER_TOKEN {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            }
+        }
+        self.set.insert(id.clone());
+        self.order.push_back(id);
+    }
+}
+
+fn encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn parse_trades_page(text: &str) -> Result<(Vec<TradeApiResponse>, Option<String>), String> {
+    if let Ok(p) = serde_json::from_str::<PaginatedResponse<TradeApiResponse>>(text) {
+        let next = p
+            .next_cursor
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty() && c != "LTE=");
+        return Ok((p.data, next));
+    }
+    if let Ok(arr) = serde_json::from_str::<Vec<TradeApiResponse>>(text) {
+        return Ok((arr, None));
+    }
+    let preview: String = text.chars().take(200).collect();
+    Err(format!("解析 trades 响应失败: body={preview}"))
+}
 
 // ============================================================================
 // 事件类型
@@ -53,6 +109,13 @@ pub enum MarketEvent {
     OrderStateChange(OrderStateEvent),
     /// 市场结算
     Settlement(SettlementEvent),
+}
+
+/// `mark_settled` 不能发布事件的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettlementPublishError {
+    /// Tokio broadcast 当前没有活跃 receiver；token 未登记，可由调用方重试。
+    NoActiveReceivers,
 }
 
 /// 成交事件
@@ -111,6 +174,9 @@ pub struct SettlementEvent {
     pub outcome: f64, // 0.0 或 1.0 for binary markets
     pub settled_at: u64,
     pub uma_proposal: bool,
+    /// MT-P3-03：生产级结算身份。`None` 时 D1 模式必须 fail-closed；
+    /// POC-3 前不得硬编码/推导。
+    pub settlement_id: Option<String>,
 }
 
 // ============================================================================
@@ -215,8 +281,8 @@ pub struct MarketEventPoller {
     host: String,
     /// 事件广播通道
     tx: broadcast::Sender<MarketEvent>,
-    /// 上次轮询的快照（用于去重）
-    last_trade_ids: RwLock<HashMap<String, HashSet<String>>>,
+    /// 上次轮询的快照（用于去重，FIFO 有界保留近期 ID）
+    last_trade_ids: RwLock<HashMap<String, BoundedTradeIdSet>>,
     last_order_snapshot: RwLock<HashMap<String, Vec<OpenOrderSnapshot>>>,
     /// 轮询统计
     poll_count: AtomicU64,
@@ -272,44 +338,87 @@ impl MarketEventPoller {
         self.tx.subscribe()
     }
 
-    /// 轮询单次 trades（对指定 token_id）
+    /// 轮询单次 trades（对指定 token_id）。
+    ///
+    /// OBS-FILL-03 / MT-P3-01 修复：
+    /// 1. 兼容 `PaginatedResponse<TradeApiResponse>` 包装对象与顶层数组两种响应形态；
+    /// 2. 支持 `next_cursor` 游标分页（URL 编码），检测游标停滞/循环与页数超限并 fail-closed；
+    /// 3. 任意中间分页 HTTP/解析失败立即返回 `Err`（不由前序成功页静默掩盖）；
+    /// 4. 跨分页与近期历史使用有界 FIFO 集合去重，消除 `> 500` 直接 `clear()` 造成的去重失忆。
     pub async fn poll_trades(&self, token_id: &str) -> Result<Vec<TradeEvent>, String> {
-        // P0-EXEC-004：/data/trades 需 L2 认证；path 含 query，须一并签名。
-        let request_path = format!("/data/trades?token_id={}", token_id);
-        let url = format!("{}{}", self.host, request_path);
+        let mut raw_trades: Vec<TradeApiResponse> = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors: HashSet<String> = HashSet::new();
+        let mut poll_seen_ids: HashSet<String> = HashSet::new();
+        let mut finished = false;
 
-        let mut req = self.client.get(&url);
-        if let Some(auth) = &self.l2_auth {
-            let args = L2HeaderArgs {
-                method: "GET".to_string(),
-                request_path,
-                body: None,
-            };
-            let headers = create_l2_headers(&auth.wallet, &auth.creds, &args, now_secs())
-                .map_err(|e| format!("L2 签名失败: {e}"))?;
-            for (k, v) in headers {
-                req = req.header(k, v);
+        for _ in 0..MAX_PAGINATION_PAGES {
+            // P0-EXEC-004：/data/trades 需 L2 认证；path 含 query，须一并签名。
+            let mut request_path =
+                format!("/data/trades?token_id={}", encode_query_component(token_id));
+            if let Some(ref c) = cursor {
+                request_path.push_str(&format!("&next_cursor={}", encode_query_component(c)));
+            }
+            let url = format!("{}{}", self.host, request_path);
+
+            let mut req = self.client.get(&url);
+            if let Some(auth) = &self.l2_auth {
+                let args = L2HeaderArgs {
+                    method: "GET".to_string(),
+                    request_path,
+                    body: None,
+                };
+                let headers = create_l2_headers(&auth.wallet, &auth.creds, &args, now_secs())
+                    .map_err(|e| format!("L2 签名失败: {e}"))?;
+                for (k, v) in headers {
+                    req = req.header(k, v);
+                }
+            }
+
+            let resp = req.send().await.map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                return Err(format!(
+                    "trades API request failed: status={}, body={}",
+                    status, body
+                ));
+            }
+
+            let text = resp.text().await.map_err(|e| e.to_string())?;
+            let (page_trades, next_cursor) = parse_trades_page(&text)?;
+            for t in page_trades {
+                let trimmed_id = t.id.trim();
+                if !trimmed_id.is_empty() && !poll_seen_ids.insert(trimmed_id.to_string()) {
+                    // 同一轮分页中重复出现的 trade_id 幂等跳过
+                    continue;
+                }
+                raw_trades.push(t);
+            }
+
+            match next_cursor {
+                Some(next) => {
+                    if !seen_cursors.insert(next.clone()) {
+                        return Err("trades pagination cursor 未推进（fail-closed）".into());
+                    }
+                    cursor = Some(next);
+                }
+                None => {
+                    finished = true;
+                    break;
+                }
             }
         }
 
-        let resp = req.send().await.map_err(|e| e.to_string())?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            return Err(format!(
-                "trades API request failed: status={}, body={}",
-                status, body
-            ));
+        if !finished {
+            return Err("trades pagination 超出最大页数（fail-closed）".into());
         }
-
-        let trades: Vec<TradeApiResponse> = resp.json().await.map_err(|e| e.to_string())?;
 
         let last_ids = self.last_trade_ids.read().unwrap();
         let known = last_ids.get(token_id);
         let mut new_events = Vec::new();
 
-        for t in trades {
+        for t in raw_trades {
             // 成交 identity 缺失时无法安全幂等，拒绝进入真实成交链。
             if t.id.trim().is_empty() {
                 tracing::warn!(
@@ -321,7 +430,7 @@ impl MarketEventPoller {
 
             // 去重
             if let Some(known_set) = known {
-                if known_set.contains(&t.id) && !t.id.is_empty() {
+                if known_set.contains(&t.id) {
                     continue;
                 }
             }
@@ -390,7 +499,7 @@ impl MarketEventPoller {
             new_events.push(event);
         }
 
-        // 更新已知 trade ids
+        // 更新已知 trade ids（有界 FIFO，跨越 500 边界不清空）
         if !new_events.is_empty() {
             drop(last_ids);
             let mut ids = self.last_trade_ids.write().unwrap();
@@ -399,10 +508,6 @@ impl MarketEventPoller {
                 if !e.trade_id.is_empty() {
                     entry.insert(e.trade_id.clone());
                 }
-            }
-            // 限制缓存大小
-            if entry.len() > 500 {
-                entry.clear(); // 简单截断
             }
         }
 
@@ -593,19 +698,57 @@ impl MarketEventPoller {
     ///   （结算事实必须经唯一入口 `ExecutionService::apply_settlement` 消费）；
     /// - `settled_at` 必须为**权威结算时间戳**（UTC 秒），由调用方显式传入；
     ///   本方法**不再使用 `now_secs()` 伪造结算时间**；
-    /// - 同一 token 仅广播一次（幂等）。
-    pub fn mark_settled(&self, token_id: &str, outcome: f64, settled_at: u64) {
+    /// - 同一 token 仅成功发布一次（进程内去重）。广播成功仅表示至少一个 receiver
+    ///   接受了消息，不代表 `consume_trade_events` 已处理；广播不是持久化/ACK 队列。
+    ///
+    /// 返回 `Ok(true)` 表示本调用发布成功，`Ok(false)` 表示该 token 已成功发布过，
+    /// `Err` 表示当前没有活跃 receiver；失败时不登记去重状态，调用方可在订阅恢复后重试。
+    pub fn mark_settled(
+        &self,
+        token_id: &str,
+        outcome: f64,
+        settled_at: u64,
+    ) -> Result<bool, SettlementPublishError> {
+        self.mark_settled_with_identity(token_id, outcome, settled_at, None)
+    }
+
+    /// 携带结算身份发布（MT-P3-03）。
+    ///
+    /// `settlement_id` 为 `None` 时事件仍可发布（兼容既有调用），但 PG D1 模式会
+    /// fail-closed；POC-3 前不得由本层自行生成。
+    pub fn mark_settled_with_identity(
+        &self,
+        token_id: &str,
+        outcome: f64,
+        settled_at: u64,
+        settlement_id: Option<String>,
+    ) -> Result<bool, SettlementPublishError> {
         let mut settled = self.settled_markets.write().unwrap();
-        if settled.insert(token_id.to_string()) {
-            let event = SettlementEvent {
-                token_id: token_id.to_string(),
-                outcome,
-                settled_at,
-                uma_proposal: false,
-            };
-            let _ = self.tx.send(MarketEvent::Settlement(event));
-            self.event_count.fetch_add(1, Ordering::Relaxed);
+        if settled.contains(token_id) {
+            return Ok(false);
         }
+
+        let event = SettlementEvent {
+            token_id: token_id.to_string(),
+            outcome,
+            settled_at,
+            uma_proposal: false,
+            settlement_id,
+        };
+        // Keep the per-token write lock across the non-blocking send and state update:
+        // concurrent callers cannot publish duplicates, and a failed send never leaves
+        // an irreversible dedup marker. A successful send is NOT consumer acknowledgement.
+        if self.tx.send(MarketEvent::Settlement(event)).is_err() {
+            tracing::warn!(
+                "market_events: Settlement 广播失败（无活跃 receiver），token={} 可重试",
+                token_id
+            );
+            return Err(SettlementPublishError::NoActiveReceivers);
+        }
+
+        settled.insert(token_id.to_string());
+        self.event_count.fetch_add(1, Ordering::Relaxed);
+        Ok(true)
     }
 
     /// 统计
@@ -684,6 +827,7 @@ pub struct EventStats {
     pub poll_count: u64,
     pub event_count: u64,
     pub monitored_markets: usize,
+    /// Settlement 已成功写入本地 broadcast channel 去重状态的 token 数；不代表消费者已处理。
     pub settled_markets: usize,
 }
 
@@ -1100,18 +1244,24 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    #[test]
-    fn test_mark_settled() {
+    #[tokio::test]
+    async fn test_mark_settled() {
         let poller = MarketEventPoller::new("https://example.com");
-        poller.mark_settled("token-1", 1.0, 1_700_000_000);
+        let mut rx = poller.subscribe();
+        assert!(poller.mark_settled("token-1", 1.0, 1_700_000_000).unwrap());
         let stats = poller.stats();
         assert_eq!(stats.settled_markets, 1);
+        assert!(matches!(
+            rx.recv().await.unwrap(),
+            MarketEvent::Settlement(_)
+        ));
     }
 
-    /// Phase 1 / P0-RISK-004（关键防旁路回归）：`mark_settled` 是**纯事件生产者**——
-    /// 广播 `Settlement` 事件且携带**权威 `settled_at`**，但**绝不**改动 `FillLedger`。
-    /// 变异防护：若有人重新在 `mark_settled` 内引入 `ledger.settle_by_token(...)` 预结算，
-    /// 本测试的 fill 会变为 `Settled` → 断言失败（测试可发现该回归）。
+    /// Phase 1 / P0-RISK-004：验证 Poller 广播 Settlement 并原样传递调用方显式提供的
+    /// `settled_at`；本测试不验证生产环境时间戳来源是否权威。
+    /// `FillLedger` 没有注入 Poller（其类型/API 不持有 ledger）；此测试中独立账本保持
+    /// 不变只是辅助断言。Poller 无账本访问能力由源码结构核实，不应把此断言描述成
+    /// 能捕获重新接线 FillLedger 的 mutation 测试。
     #[tokio::test]
     async fn test_mark_settled_emits_only_never_settles_ledger() {
         use crate::fast::fill_records::{FillLedger, FillRecord, FillStatus};
@@ -1124,25 +1274,28 @@ mod tests {
             0.5,
             10.0,
         );
+        r.trade_id = "tr-me-1".to_string();
         r.mark_filled(0.5, 0.0);
-        ledger.record(r);
+        ledger.record(r).unwrap();
 
         let poller = MarketEventPoller::new("https://example.com");
         let mut rx = poller.subscribe();
-        let authoritative_ts = 1_700_000_000u64;
-        poller.mark_settled("token-1", 1.0, authoritative_ts);
+        let supplied_settled_at = 1_700_000_000u64;
+        assert!(poller
+            .mark_settled("token-1", 1.0, supplied_settled_at)
+            .unwrap());
 
-        // 事件已广播，且携带权威 settled_at
+        // 事件已广播，且原样携带调用方提供的 settled_at。
         match rx.recv().await.unwrap() {
             MarketEvent::Settlement(ev) => {
                 assert_eq!(ev.token_id, "token-1");
-                assert_eq!(ev.settled_at, authoritative_ts);
+                assert_eq!(ev.settled_at, supplied_settled_at);
                 assert!((ev.outcome - 1.0).abs() < 1e-9);
             }
             other => panic!("应只广播 Settlement，实际: {other:?}"),
         }
 
-        // FillLedger 未被触碰（生产者不得预结算）
+        // 该 ledger 并未注入 Poller；具体无预结算旁路的证据是 Poller 不持有 FillLedger。
         let rec = ledger.get("o1").unwrap();
         assert_eq!(
             rec.status,
@@ -1157,8 +1310,12 @@ mod tests {
     async fn test_mark_settled_idempotent_single_event() {
         let poller = MarketEventPoller::new("https://example.com");
         let mut rx = poller.subscribe();
-        poller.mark_settled("token-dup", 1.0, 1_700_000_000);
-        poller.mark_settled("token-dup", 0.0, 1_700_000_001); // 重复 token → 不再广播
+        assert!(poller
+            .mark_settled("token-dup", 1.0, 1_700_000_000)
+            .unwrap());
+        assert!(!poller
+            .mark_settled("token-dup", 0.0, 1_700_000_001)
+            .unwrap()); // 重复 token → 不再广播
 
         let ev = rx.recv().await.unwrap();
         assert!(matches!(ev, MarketEvent::Settlement(_)));
@@ -1166,6 +1323,94 @@ mod tests {
         let again = tokio::time::timeout(std::time::Duration::from_millis(100), rx.recv()).await;
         assert!(again.is_err(), "重复 mark_settled 不得重复广播结算事件");
         assert_eq!(poller.stats().settled_markets, 1);
+    }
+
+    /// 无 receiver 时广播失败不能留下去重状态；订阅后相同结算可重发。
+    /// 该 Poller 类型不接收 FillLedger；下方独立账本断言为辅助检查。测试只证明内存重试，
+    /// 不证明事件持久化、消费者 ACK 或跨重启恢复。
+    #[tokio::test]
+    async fn test_mark_settled_send_failure_can_retry() {
+        use crate::fast::fill_records::{FillLedger, FillRecord, FillStatus};
+
+        let ledger = FillLedger::new();
+        let mut fill = FillRecord::new(
+            "o-retry".to_string(),
+            "token-retry".to_string(),
+            "BUY".to_string(),
+            0.4,
+            5.0,
+        );
+        fill.trade_id = "tr-me-retry".to_string();
+        fill.mark_filled(0.4, 0.0);
+        ledger.record(fill).unwrap();
+
+        let poller = MarketEventPoller::new("https://example.com");
+        // `new` drops the broadcast channel's initial receiver, so this send has no receivers.
+        assert!(poller
+            .mark_settled("token-retry", 0.0, 1_700_000_000)
+            .is_err());
+        assert_eq!(poller.stats().settled_markets, 0);
+        assert_eq!(poller.stats().event_count, 0);
+
+        // Explicit retry after a consumer subscribes publishes exactly one event.
+        let mut rx = poller.subscribe();
+        assert!(poller
+            .mark_settled("token-retry", 0.0, 1_700_000_000)
+            .unwrap());
+        match rx.recv().await.unwrap() {
+            MarketEvent::Settlement(ev) => {
+                assert_eq!(ev.token_id, "token-retry");
+                assert_eq!(ev.settled_at, 1_700_000_000);
+            }
+            other => panic!("应收到重试后的 Settlement，实际: {other:?}"),
+        }
+        let second = tokio::time::timeout(std::time::Duration::from_millis(100), rx.recv()).await;
+        assert!(second.is_err(), "重试只能发布一个 Settlement 事件");
+        assert_eq!(poller.stats().settled_markets, 1);
+        assert_eq!(poller.stats().event_count, 1);
+
+        let unchanged = ledger.get("o-retry").unwrap();
+        assert_eq!(unchanged.status, FillStatus::Filled);
+        assert!(unchanged.pnl.is_none());
+    }
+
+    /// 并发调用同一 token：只有一个调用发布事件，其余调用由持锁去重。
+    #[tokio::test]
+    async fn test_mark_settled_concurrent_calls_no_duplicate_event() {
+        const CALLERS: usize = 8;
+        let poller = std::sync::Arc::new(MarketEventPoller::new("https://example.com"));
+        let mut rx = poller.subscribe();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(CALLERS + 1));
+
+        let workers: Vec<_> = (0..CALLERS)
+            .map(|_| {
+                let poller = poller.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    poller.mark_settled("token-concurrent", 1.0, 1_700_000_000)
+                })
+            })
+            .collect();
+        barrier.wait();
+        let mut published = 0;
+        let mut already_published = 0;
+        for worker in workers {
+            match worker.join().expect("worker thread should finish") {
+                Ok(true) => published += 1,
+                Ok(false) => already_published += 1,
+                Err(_) => panic!("有活跃 receiver 时并发发布不应失败"),
+            }
+        }
+        assert_eq!(published, 1);
+        assert_eq!(already_published, CALLERS - 1);
+
+        let first = rx.recv().await.unwrap();
+        assert!(matches!(first, MarketEvent::Settlement(_)));
+        let second = tokio::time::timeout(std::time::Duration::from_millis(100), rx.recv()).await;
+        assert!(second.is_err(), "并发调用同一 token 不得重复发布");
+        assert_eq!(poller.stats().settled_markets, 1);
+        assert_eq!(poller.stats().event_count, 1);
     }
 
     // ── P0-013：Trade 归属 attribution ──
@@ -1224,5 +1469,129 @@ mod tests {
     #[test]
     fn test_attribute_order_unknown_side_returns_none() {
         assert_eq!(attribute_order("UNKNOWN", "taker-1", &[], None), None);
+    }
+
+    // ── MT-P3-01 / OBS-FILL-03：poll_trades 分页、包装、游标与 500 边界 ──
+
+    fn trade_json(id: &str, order_id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "side": "BUY",
+            "price": "0.5",
+            "size": "10",
+            "createdAt": "1700000100",
+            "takerOrderId": order_id,
+            "traderSide": "TAKER",
+            "status": "MATCHED"
+        })
+    }
+
+    #[tokio::test]
+    async fn test_poll_trades_paginated_wrapper_and_duplicate_pages_dedup() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/data/trades"))
+            .and(query_param("token_id", "tok-p"))
+            .and(query_param("next_cursor", "cur+1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "limit": 2,
+                "count": 2,
+                "next_cursor": "",
+                "data": [
+                    trade_json("tr-1", "ord-1"), // 与第一页重复
+                    trade_json("tr-2", "ord-2")
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/data/trades"))
+            .and(query_param("token_id", "tok-p"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "limit": 2,
+                "count": 1,
+                "next_cursor": "cur+1",
+                "data": [trade_json("tr-1", "ord-1")]
+            })))
+            .mount(&server)
+            .await;
+
+        let poller = MarketEventPoller::new(&server.uri());
+        let events = poller.poll_trades("tok-p").await.unwrap();
+        let ids: Vec<String> = events.into_iter().map(|e| e.trade_id).collect();
+        assert_eq!(ids, vec!["tr-1".to_string(), "tr-2".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn test_poll_trades_cursor_not_advancing_and_interrupted_page_fail_closed() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        // 1) 游标不前进 → fail-closed
+        let server_stall = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/data/trades"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [trade_json("tr-1", "ord-1")],
+                "next_cursor": "same-cursor"
+            })))
+            .mount(&server_stall)
+            .await;
+        let poller_stall = MarketEventPoller::new(&server_stall.uri());
+        let err = poller_stall.poll_trades("tok-s").await.unwrap_err();
+        assert!(err.contains("cursor 未推进"), "实际错误: {err}");
+
+        // 2) 中间分页中断（第二页 500）→ 必须整体报错，不得返回第一页半截结果
+        let server_interrupt = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/data/trades"))
+            .and(query_param("next_cursor", "page2"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("upstream error"))
+            .mount(&server_interrupt)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/data/trades"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [trade_json("tr-1", "ord-1")],
+                "next_cursor": "page2"
+            })))
+            .mount(&server_interrupt)
+            .await;
+        let poller_int = MarketEventPoller::new(&server_interrupt.uri());
+        assert!(poller_int.poll_trades("tok-int").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_poll_trades_crosses_500_boundary_without_losing_dedup() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let batch_520: Vec<serde_json::Value> = (1..=520)
+            .map(|i| trade_json(&format!("tr-{i}"), &format!("ord-{i}")))
+            .collect();
+        Mock::given(method("GET"))
+            .and(path("/data/trades"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": batch_520
+            })))
+            .mount(&server)
+            .await;
+
+        let poller = MarketEventPoller::new(&server.uri());
+        let first = poller.poll_trades("tok-500").await.unwrap();
+        assert_eq!(first.len(), 520);
+
+        // 第二轮返回相同 520 条：旧代码因 >500 执行 clear() 会全部重复发射；修复后应为 0 条
+        let second = poller.poll_trades("tok-500").await.unwrap();
+        assert!(
+            second.is_empty(),
+            "超过 500 条后不得清空去重集合导致重复发射，实际重复 {} 条",
+            second.len()
+        );
     }
 }

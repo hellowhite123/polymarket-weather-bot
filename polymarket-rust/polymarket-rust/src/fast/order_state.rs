@@ -61,6 +61,10 @@ pub struct OrderState {
     pub exchange_order_id: Option<String>,
     pub token_id: String,
     pub side: String, // BUY / SELL
+    /// MT-P3-02-01：下单时持久化的权威方向 `BUY_YES` / `BUY_NO`。
+    /// `None` 表示当前进程尚未记录（例如重启后内存态冷启动），**禁止用默认值补齐**。
+    #[serde(default)]
+    pub direction: Option<String>,
     pub requested_size: f64,
     pub filled_size: f64,
     pub remaining_size: f64,
@@ -85,6 +89,7 @@ impl OrderState {
             exchange_order_id: None,
             token_id,
             side,
+            direction: None,
             requested_size,
             filled_size: 0.0,
             remaining_size: requested_size,
@@ -92,6 +97,18 @@ impl OrderState {
             status: OrderStateStatus::Received,
             created_at: now,
             updated_at: now,
+        }
+    }
+
+    /// MT-P3-02-01：严格返回订单方向；缺失/非法一律 `Err`，**禁止默认值**。
+    pub fn require_direction(&self) -> Result<String, String> {
+        match self.direction.as_deref() {
+            Some("BUY_YES") | Some("BUY_NO") => Ok(self.direction.clone().unwrap()),
+            Some(other) => Err(format!("订单 {} 方向非法: {other}", self.client_order_id)),
+            None => Err(format!(
+                "订单 {} 缺少权威方向 BUY_YES/BUY_NO",
+                self.client_order_id
+            )),
         }
     }
 
@@ -304,6 +321,44 @@ impl OrderStore {
         if let Some(st) = orders.get_mut(client_order_id) {
             st.limit_price = price;
         }
+    }
+
+    /// MT-P3-02-01：写入权威订单方向 `BUY_YES` / `BUY_NO`（单写锁内完成，供 `place_order` 调用）。
+    ///
+    /// fail-closed 语义：
+    /// - 方向字符串非法 → `Err`；
+    /// - 订单不存在 → `Err`（不创建影子订单）；
+    /// - 已有方向且与本次不同 → `Err`（**不覆盖**，避免同一 client_order_id 方向漂移）；
+    /// - 已有方向相同 → `Ok(())` 幂等；
+    /// - 尚未记录 → 写入并 `Ok(())`。
+    pub fn set_direction(&self, client_order_id: &str, direction: &str) -> Result<(), String> {
+        if !matches!(direction, "BUY_YES" | "BUY_NO") {
+            return Err(format!("非法订单方向: {direction}"));
+        }
+        let mut orders = self.orders.write().unwrap();
+        let st = orders
+            .get_mut(client_order_id)
+            .ok_or_else(|| format!("订单不存在，无法记录方向: {client_order_id}"))?;
+        match st.direction.as_deref() {
+            None => {
+                st.direction = Some(direction.to_string());
+                st.updated_at = now_secs();
+                Ok(())
+            }
+            Some(existing) if existing == direction => Ok(()),
+            Some(existing) => Err(format!(
+                "订单 {client_order_id} 方向冲突: 已记录 {existing}，本次 {direction}"
+            )),
+        }
+    }
+
+    /// MT-P3-02-01：严格读取订单方向；缺失或非法一律返回 `Err`，绝不返回默认值。
+    pub fn require_direction(&self, client_order_id: &str) -> Result<String, String> {
+        let orders = self.orders.read().unwrap();
+        let st = orders
+            .get(client_order_id)
+            .ok_or_else(|| format!("订单不存在，无法确定方向: {client_order_id}"))?;
+        st.require_direction()
     }
 
     /// G4 / P1-RISK-006：原子标记取消（终态保护，不覆盖已 `Filled` 等终态）。
@@ -915,6 +970,54 @@ mod tests {
         let active = store.active_orders();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].client_order_id, "a");
+    }
+
+    // ── MT-P3-02-01：权威订单方向（BUY_YES / BUY_NO）持久化与 fail-closed ──
+
+    #[test]
+    fn test_order_direction_set_and_require_strict() {
+        let store = OrderStore::new();
+        store.claim("c-dir".into(), "tok".into(), "BUY".into(), 10.0);
+
+        // 初始缺失 → 必须报错，绝不返回默认方向
+        assert!(store.require_direction("c-dir").is_err());
+
+        store.set_direction("c-dir", "BUY_NO").unwrap();
+        assert_eq!(store.require_direction("c-dir").unwrap(), "BUY_NO");
+
+        // 相同方向幂等
+        store.set_direction("c-dir", "BUY_NO").unwrap();
+
+        // 方向冲突 → 拒绝覆盖
+        let err = store.set_direction("c-dir", "BUY_YES").unwrap_err();
+        assert!(err.contains("方向冲突"));
+        assert_eq!(store.require_direction("c-dir").unwrap(), "BUY_NO");
+    }
+
+    #[test]
+    fn test_order_direction_rejects_invalid_missing_order_and_restart_loss() {
+        let store = OrderStore::new();
+        store.claim("c-a".into(), "tok".into(), "BUY".into(), 10.0);
+
+        assert!(store.set_direction("c-a", "YES").is_err());
+        assert!(store.set_direction("missing", "BUY_YES").is_err());
+        assert!(store.require_direction("missing").is_err());
+
+        // 模拟重启：全新 OrderStore（内存态冷启动）→ 方向必然缺失，必须报错
+        let restarted = OrderStore::new();
+        assert!(restarted.require_direction("c-a").is_err());
+    }
+
+    #[test]
+    fn test_order_state_direction_serde_default_is_none() {
+        let legacy = r#"{
+            "client_order_id":"c-legacy","exchange_order_id":null,"token_id":"tok",
+            "side":"BUY","requested_size":10.0,"filled_size":0.0,"remaining_size":10.0,
+            "limit_price":0.5,"status":"Received","created_at":1,"updated_at":1
+        }"#;
+        let st: OrderState = serde_json::from_str(legacy).unwrap();
+        assert!(st.direction.is_none());
+        assert!(st.require_direction().is_err());
     }
 
     /// B2 / P1-009：in_doubt_orders 只返回 Received 且无 exchange id 的订单。

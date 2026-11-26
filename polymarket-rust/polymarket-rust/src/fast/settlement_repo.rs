@@ -1,0 +1,2350 @@
+//! SettlementAccountingRepo — Settlement D1 事务（MT-P3-03）
+//!
+//! 契约（Round 06 / MT-P3-03）：
+//! 1. **原子性**：`settlements`、`accounting_effects`、`fills` 在同一事务提交；
+//!    任一步失败整笔回滚，不把部分成功当结算成功。
+//! 2. **幂等身份**：`(account_id, settlement_id)`；完全相同的重复请求返回
+//!    `AlreadyApplied`（不产生第二笔 effect）；内容冲突返回 `Conflict`（不覆盖）。
+//! 3. **durable boundary**：`COMMIT`；仅 COMMIT 成功后调用方才能改内存账本。
+//! 4. **COMMIT 歧义**：可注入“已提交但返回错误”的模拟；调用方必须用
+//!    [`SettlementRepo::query_state`] 判定，不得直接重记账。
+//! 5. **不新增 Settlement spool**：重试队列复用 `settlements(PENDING/RETRYABLE)`。
+
+use chrono::{DateTime, TimeZone, Utc};
+use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Transaction};
+use tokio_postgres::NoTls;
+
+use crate::fast::fill_identity::{
+    digest_hint, fill_set_digest, quantize, CanonicalFill, FEE_SCALE, OUTCOME_SCALE, PNL_SCALE,
+    PRICE_SCALE, SIZE_SCALE,
+};
+use crate::fast::fill_records::compute_pnl;
+use crate::fast::fill_wal::{sha256_hex, FillFact};
+
+pub const PLATFORM: &str = "polymarket";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettlementCommitRequest<'a> {
+    pub account_id: &'a str,
+    pub settlement_id: &'a str,
+    pub token_id: &'a str,
+    pub outcome: f64,
+    pub settlement_ts: u64,
+    pub pnl_delta: f64,
+    /// 待结算的逐笔成交（必须携带 `client_order_id` + `direction`）。
+    pub fills: &'a [FillFact],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CommitOutcome {
+    /// 本次真正写入 effect 并更新 settlement / fills。
+    Applied {
+        effect_id: String,
+        fills_updated: usize,
+    },
+    /// 该结算已存在且内容一致；未重复写入。
+    AlreadyApplied { pnl_delta: f64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettlementStatus {
+    Missing,
+    Pending,
+    Retryable,
+    Accounted { pnl_delta: String },
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateState {
+    pub halted: bool,
+    pub reason: String,
+    pub source: String,
+    pub halted_at: Option<String>,
+    pub cleared_by: String,
+}
+
+/// `clear_halt` 的结果（含清除前状态，供审计）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClearHaltResult {
+    pub cleared: bool,
+    pub previous_reason: String,
+    pub previous_source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettlementRepoError {
+    Unavailable(String),
+    Db(String),
+    Invalid(String),
+    /// 同一 `(account_id, settlement_id)` 已存在但内容不一致。
+    Conflict {
+        settlement_id: String,
+        reason: String,
+    },
+    /// 目标 settlement 不存在（UPDATE 影响 0 行）。
+    NotFound {
+        settlement_id: String,
+    },
+    /// 成交缺少 PG 投影所需的订单身份/方向。
+    FillIdentity {
+        trade_id: String,
+        reason: String,
+    },
+    /// COMMIT 结果不确定（例如已提交但客户端收到错误）。
+    Ambiguous(String),
+}
+
+impl std::fmt::Display for SettlementRepoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SettlementRepoError::Unavailable(s) => write!(f, "PostgreSQL 不可达: {s}"),
+            SettlementRepoError::Db(s) => write!(f, "PostgreSQL 执行失败: {s}"),
+            SettlementRepoError::Invalid(s) => write!(f, "结算请求非法: {s}"),
+            SettlementRepoError::Conflict {
+                settlement_id,
+                reason,
+            } => write!(f, "结算身份冲突 settlement_id={settlement_id}: {reason}"),
+            SettlementRepoError::NotFound { settlement_id } => {
+                write!(f, "结算记录不存在 settlement_id={settlement_id}")
+            }
+            SettlementRepoError::FillIdentity { trade_id, reason } => {
+                write!(f, "成交缺少投影身份 trade_id={trade_id}: {reason}")
+            }
+            SettlementRepoError::Ambiguous(s) => write!(f, "COMMIT 结果不确定: {s}"),
+        }
+    }
+}
+
+/// 测试用 COMMIT 故障注入。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitPolicy {
+    /// 生产默认：真实 COMMIT。
+    Os,
+    /// 测试：真实 COMMIT 成功后返回 `Ambiguous`（模拟“已提交但客户端未知”）。
+    AmbiguousOnce,
+}
+
+pub struct SettlementRepo {
+    pool: Pool,
+    policy: std::sync::Mutex<CommitPolicy>,
+}
+
+impl SettlementRepo {
+    pub fn from_conn_str(conn_str: &str, max_size: usize) -> Result<Self, String> {
+        let mut cfg: tokio_postgres::Config = conn_str
+            .parse()
+            .map_err(|e| format!("解析 PostgreSQL 连接串失败: {e}"))?;
+        cfg.connect_timeout(std::time::Duration::from_secs(5));
+        let mgr = Manager::from_config(
+            cfg,
+            NoTls,
+            ManagerConfig {
+                recycling_method: RecyclingMethod::Fast,
+            },
+        );
+        let pool = Pool::builder(mgr)
+            .max_size(max_size.max(1))
+            .build()
+            .map_err(|e| format!("构建 PostgreSQL 连接池失败: {e}"))?;
+        Ok(Self {
+            pool,
+            policy: std::sync::Mutex::new(CommitPolicy::Os),
+        })
+    }
+
+    pub fn set_commit_policy(&self, policy: CommitPolicy) {
+        *self.policy.lock().unwrap() = policy;
+    }
+
+    /// 连接池引用（供测试初始化 schema）。
+    pub fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
+    /// 结算 D1：同一事务写 `settlements` + `accounting_effects` + `fills`。
+    pub async fn commit_settlement(
+        &self,
+        req: &SettlementCommitRequest<'_>,
+    ) -> Result<CommitOutcome, SettlementRepoError> {
+        validate_request(req)?;
+
+        let mut client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+
+        let ts = to_ts(req.settlement_ts)?;
+        let outcome = num_outcome(req.outcome)?;
+        let pnl = num_pnl(req.pnl_delta)?;
+        // 结算身份（effect 主键派生）；用于 AlreadyApplied 的关联校验与首次写入。
+        let effect_id = effect_identity(req)?;
+
+        // P0-01：同一 token 只允许一个 ACCOUNTED settlement_id；否则拒绝，
+        // 避免用不同 settlement_id 重复结算同一市场。
+        let other = tx
+            .query_opt(
+                "SELECT settlement_id FROM accounting_effects
+                  WHERE account_id = $1 AND token_id = $2
+                    AND settlement_id <> $3
+                  LIMIT 1",
+                &[&req.account_id, &req.token_id, &req.settlement_id],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("token 结算身份检查失败: {e}")))?;
+        if let Some(row) = other {
+            let other_sid: String = row.get(0);
+            return Err(SettlementRepoError::Conflict {
+                settlement_id: req.settlement_id.to_string(),
+                reason: format!(
+                    "token 已由其他 settlement_id 结算: {other_sid}（禁止同 token 多结算身份）"
+                ),
+            });
+        }
+
+        // 1) 确保 settlement 行存在（PENDING）；已有则保持原状态。
+        tx.execute(
+            "INSERT INTO settlements (
+                 account_id, settlement_id, platform, token_id, outcome,
+                 settlement_ts, status, received_at
+             )
+             VALUES ($1, $2, $3, $4, $5::text::numeric, $6, 'PENDING', $6)
+             ON CONFLICT (account_id, settlement_id) DO NOTHING",
+            &[
+                &req.account_id,
+                &req.settlement_id,
+                &PLATFORM,
+                &req.token_id,
+                &outcome,
+                &ts,
+            ],
+        )
+        .await
+        .map_err(|e| SettlementRepoError::Db(format!("settlements upsert 失败: {e}")))?;
+
+        // 2) 冲突检查：已存在的 effect 是否与本次 canonical 内容完全一致。
+        let existing = tx
+            .query_opt(
+                "SELECT
+                     (token_id = $3)                          AS token_eq,
+                     (outcome = $4::text::numeric)            AS outcome_eq,
+                     (settlement_ts = $5)                     AS ts_eq,
+                     (pnl_delta = $6::text::numeric)          AS pnl_eq,
+                     pnl_delta::text                          AS pnl_text
+                 FROM accounting_effects
+                 WHERE account_id = $1 AND settlement_id = $2",
+                &[
+                    &req.account_id,
+                    &req.settlement_id,
+                    &req.token_id,
+                    &outcome,
+                    &ts,
+                    &pnl,
+                ],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("effect 冲突检查失败: {e}")))?;
+
+        if let Some(row) = existing {
+            let checks = [
+                ("token_id", row.get::<_, bool>("token_eq")),
+                ("outcome", row.get::<_, bool>("outcome_eq")),
+                ("settlement_ts", row.get::<_, bool>("ts_eq")),
+                ("pnl_delta", row.get::<_, bool>("pnl_eq")),
+            ];
+            let mismatched: Vec<&str> = checks
+                .iter()
+                .filter(|(_, ok)| !ok)
+                .map(|(name, _)| *name)
+                .collect();
+            if !mismatched.is_empty() {
+                return Err(SettlementRepoError::Conflict {
+                    settlement_id: req.settlement_id.to_string(),
+                    reason: format!(
+                        "与既有 accounting_effects 不一致: {}",
+                        mismatched.join(", ")
+                    ),
+                });
+            }
+            // 内容一致后，仍必须验证「持久化成交集合」与「settlement 行关联」；
+            // 仅凭 canonical fields / 总 PnL 不能认定同一结算（P0-01 / P1-08）。
+            validate_already_applied(&*tx, req, &effect_id).await?;
+
+            // 确保 settlement 已标记 ACCOUNTED（崩溃恢复场景）。
+            tx.execute(
+                "UPDATE settlements
+                    SET status = 'ACCOUNTED', pnl_delta = $3::text::numeric,
+                        processed_at = COALESCE(processed_at, now()), updated_at = now()
+                  WHERE account_id = $1 AND settlement_id = $2
+                    AND status <> 'ACCOUNTED'",
+                &[&req.account_id, &req.settlement_id, &pnl],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("settlement 幂等更新失败: {e}")))?;
+
+            commit(tx, &self.policy).await?;
+            return Ok(CommitOutcome::AlreadyApplied {
+                pnl_delta: row
+                    .get::<_, String>("pnl_text")
+                    .parse()
+                    .unwrap_or(req.pnl_delta),
+            });
+        }
+
+        // 3) 写入 effect。
+        tx.execute(
+            "INSERT INTO accounting_effects (
+                 account_id, settlement_id, token_id, outcome,
+                 pnl_delta, settlement_ts
+             )
+             VALUES ($1, $2, $3, $4::text::numeric, $5::text::numeric, $6)",
+            &[
+                &req.account_id,
+                &req.settlement_id,
+                &req.token_id,
+                &outcome,
+                &pnl,
+                &ts,
+            ],
+        )
+        .await
+        .map_err(|e| SettlementRepoError::Db(format!("accounting_effects 写入失败: {e}")))?;
+
+        // 4) settlement → ACCOUNTED（同一事务）。
+        let updated = tx
+            .execute(
+                "UPDATE settlements
+                    SET status = 'ACCOUNTED', pnl_delta = $3::text::numeric,
+                        accounting_effect_id = $4, processed_at = $5,
+                        attempt_count = attempt_count + 1,
+                        last_error = '', next_attempt_at = NULL, updated_at = now()
+                  WHERE account_id = $1 AND settlement_id = $2
+                    AND status <> 'ACCOUNTED'",
+                &[&req.account_id, &req.settlement_id, &pnl, &effect_id, &ts],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("settlement 更新失败: {e}")))?;
+        if updated != 1 {
+            return Err(SettlementRepoError::Db(
+                "settlement 未从非 ACCOUNTED 状态更新（可能已并发结算）".into(),
+            ));
+        }
+
+        // 5) fills 结算投影 + settlement↔fill 审计关联（同一事务）。
+        //
+        // Schema v3.1 的 `fills` 没有 `settlement_id` 列；`pnl_records` 是现有
+        // 唯一带 `(settlement_id, fill_id)` 的持久化关联表（仅审计用途，不参与
+        // daily PnL 聚合）。在同一 D1 事务内写 `realized_fill` 审计行，作为
+        // `AlreadyApplied` 验证成交集合归属的**原子证据**。
+        let mut fills_updated = 0usize;
+        for fact in req.fills {
+            let (fill_id, order_id) = ensure_fill_settled(&tx, req.account_id, fact, &ts).await?;
+            let amount = compute_pnl(
+                &fact.side,
+                fact.size,
+                fact.filled_price,
+                req.outcome,
+                fact.fee,
+            )
+            .map_err(|e| SettlementRepoError::Invalid(e.to_string()))?;
+            let amount_text = num_pnl(amount)?;
+            tx.execute(
+                "INSERT INTO pnl_records (
+                     platform, account_id, pnl_type, amount, fill_id, order_id,
+                     settlement_id, token_id, accounting_day
+                 )
+                 VALUES ($1, $2, 'realized_fill', $3::text::numeric, $4, $5, $6, $7,
+                         ($8::timestamptz AT TIME ZONE 'UTC')::date)
+                 ON CONFLICT DO NOTHING",
+                &[
+                    &PLATFORM,
+                    &req.account_id,
+                    &amount_text,
+                    &fill_id,
+                    &order_id,
+                    &req.settlement_id,
+                    &req.token_id,
+                    &ts,
+                ],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("pnl_records 审计写入失败: {e}")))?;
+
+            let linked: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM pnl_records
+                      WHERE platform = $1 AND account_id = $2
+                        AND pnl_type = 'realized_fill'
+                        AND fill_id = $3 AND settlement_id = $4",
+                    &[&PLATFORM, &req.account_id, &fill_id, &req.settlement_id],
+                )
+                .await
+                .map_err(|e| SettlementRepoError::Db(format!("审计关联校验失败: {e}")))?
+                .get(0);
+            if linked != 1 {
+                return Err(SettlementRepoError::Conflict {
+                    settlement_id: req.settlement_id.to_string(),
+                    reason: format!(
+                        "fill_id={fill_id} 已关联其他 settlement_id 或审计关联写入失败"
+                    ),
+                });
+            }
+            fills_updated += 1;
+        }
+
+        commit(tx, &self.policy).await?;
+        Ok(CommitOutcome::Applied {
+            effect_id,
+            fills_updated,
+        })
+    }
+
+    /// 查询持久化权威状态（COMMIT 歧义恢复用）。
+    pub async fn query_state(
+        &self,
+        account_id: &str,
+        settlement_id: &str,
+    ) -> Result<SettlementStatus, SettlementRepoError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+        let row = client
+            .query_opt(
+                "SELECT status, COALESCE(pnl_delta, 0)::text AS pnl_text
+                   FROM settlements WHERE account_id = $1 AND settlement_id = $2",
+                &[&account_id, &settlement_id],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(e.to_string()))?;
+        let Some(row) = row else {
+            return Ok(SettlementStatus::Missing);
+        };
+        let status: String = row.get("status");
+        Ok(match status.as_str() {
+            "ACCOUNTED" => SettlementStatus::Accounted {
+                pnl_delta: row.get("pnl_text"),
+            },
+            "PENDING" => SettlementStatus::Pending,
+            "RETRYABLE" => SettlementStatus::Retryable,
+            "FAILED" => SettlementStatus::Failed,
+            other => {
+                return Err(SettlementRepoError::Db(format!(
+                    "未知 settlement status: {other}"
+                )))
+            }
+        })
+    }
+
+    /// 只读验证“本次请求是否与已持久化结算完全一致”（不写任何状态）。
+    ///
+    /// 用于内存成交已被结算（Preview 为空）时确认 `AlreadyApplied`；调用方不得
+    /// 在未验证的情况下仅凭 `ACCOUNTED` 返回成功。
+    pub async fn verify_already_applied(
+        &self,
+        req: &SettlementCommitRequest<'_>,
+    ) -> Result<CommitOutcome, SettlementRepoError> {
+        validate_request(req)?;
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+        let effect_id = effect_identity(req)?;
+        let exists = client
+            .query_opt(
+                "SELECT 1 FROM accounting_effects
+                  WHERE account_id = $1 AND settlement_id = $2",
+                &[&req.account_id, &req.settlement_id],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("effect 存在性检查失败: {e}")))?;
+        if exists.is_none() {
+            return Err(SettlementRepoError::NotFound {
+                settlement_id: req.settlement_id.to_string(),
+            });
+        }
+        validate_already_applied(&**client, req, &effect_id).await?;
+        Ok(CommitOutcome::AlreadyApplied {
+            pnl_delta: req.pnl_delta,
+        })
+    }
+
+    /// 标记可重试（持久化重试队列，复用 `settlements`）。
+    pub async fn mark_retryable(
+        &self,
+        account_id: &str,
+        settlement_id: &str,
+        error: &str,
+        next_attempt_ts: Option<u64>,
+    ) -> Result<(), SettlementRepoError> {
+        let next = match next_attempt_ts {
+            Some(ts) => Some(to_ts(ts)?),
+            None => None,
+        };
+        // P1-03：先区分终态/缺失；ACCOUNTED 为不可逆终态，标记重试应为幂等 no-op。
+        match self.query_state(account_id, settlement_id).await? {
+            SettlementStatus::Missing => {
+                return Err(SettlementRepoError::NotFound {
+                    settlement_id: settlement_id.to_string(),
+                })
+            }
+            SettlementStatus::Accounted { .. } => return Ok(()),
+            _ => {}
+        }
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+        let n = client
+            .execute(
+                "UPDATE settlements
+                    SET status = 'RETRYABLE', attempt_count = attempt_count + 1,
+                        last_error = $3, next_attempt_at = $4, updated_at = now()
+                  WHERE account_id = $1 AND settlement_id = $2
+                    AND status <> 'ACCOUNTED'",
+                &[&account_id, &settlement_id, &error, &next],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("mark_retryable 失败: {e}")))?;
+        if n == 0 {
+            return Err(SettlementRepoError::NotFound {
+                settlement_id: settlement_id.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// 标记死信：`FAILED` + `system_events(critical)`（同一事务）。
+    pub async fn mark_failed(
+        &self,
+        account_id: &str,
+        settlement_id: &str,
+        error: &str,
+    ) -> Result<(), SettlementRepoError> {
+        let mut client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+        // P1-08：已有 accounting_effect 的结算不得标为 FAILED（账务事实不可被死信覆盖）。
+        let has_effect = tx
+            .query_opt(
+                "SELECT 1 FROM accounting_effects
+                  WHERE account_id = $1 AND settlement_id = $2",
+                &[&account_id, &settlement_id],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("mark_failed effect 检查失败: {e}")))?
+            .is_some();
+        if has_effect {
+            return Err(SettlementRepoError::Conflict {
+                settlement_id: settlement_id.to_string(),
+                reason: "已存在 accounting_effect，禁止标记 FAILED".into(),
+            });
+        }
+        let n = tx
+            .execute(
+                "UPDATE settlements
+                    SET status = 'FAILED', last_error = $3, updated_at = now()
+                  WHERE account_id = $1 AND settlement_id = $2
+                    AND status <> 'ACCOUNTED'",
+                &[&account_id, &settlement_id, &error],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("mark_failed 失败: {e}")))?;
+        if n == 0 {
+            return Err(SettlementRepoError::NotFound {
+                settlement_id: settlement_id.to_string(),
+            });
+        }
+        tx.execute(
+            "INSERT INTO system_events (component, event_type, severity, payload)
+             VALUES ('settlement', 'dead_letter', 'critical',
+                     jsonb_build_object(
+                         'account_id', $1::text,
+                         'settlement_id', $2::text,
+                         'error', $3::text
+                     ))",
+            &[&account_id, &settlement_id, &error],
+        )
+        .await
+        .map_err(|e| SettlementRepoError::Db(format!("system_events 写入失败: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("mark_failed COMMIT 失败: {e}")))?;
+        Ok(())
+    }
+
+    /// 从 `accounting_effects` 汇总指定 UTC 日的权威 PnL（禁止使用 `pnl_records`）。
+    pub async fn daily_pnl_utc(
+        &self,
+        account_id: &str,
+        utc_day: &str,
+    ) -> Result<f64, SettlementRepoError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+        let row = client
+            .query_one(
+                "SELECT COALESCE(SUM(pnl_delta), 0)::text AS total
+                   FROM accounting_effects
+                  WHERE account_id = $1
+                    AND (settlement_ts AT TIME ZONE 'UTC')::date = $2::text::date",
+                &[&account_id, &utc_day],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("daily_pnl 查询失败: {e}")))?;
+        let total: String = row.get("total");
+        total
+            .parse::<f64>()
+            .map_err(|e| SettlementRepoError::Db(format!("daily_pnl 解析失败: {e}")))
+    }
+
+    /// 持久化 Halt 闩锁。
+    pub async fn persist_halt(
+        &self,
+        account_id: &str,
+        reason: &str,
+        source: &str,
+    ) -> Result<(), SettlementRepoError> {
+        if reason.trim().is_empty() || source.trim().is_empty() {
+            return Err(SettlementRepoError::Invalid(
+                "persist_halt 需要非空 reason 与 source".into(),
+            ));
+        }
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+        client
+            .execute(
+                "INSERT INTO settlement_gate_state
+                     (account_id, halted, reason, source, halted_at)
+                 VALUES ($1, true, $2, $3, now())
+                 ON CONFLICT (account_id) DO UPDATE
+                    SET halted = true, reason = EXCLUDED.reason,
+                        source = EXCLUDED.source, halted_at = now(),
+                        cleared_at = NULL, cleared_by = '', updated_at = now()",
+                &[&account_id, &reason, &source],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("persist_halt 失败: {e}")))?;
+        Ok(())
+    }
+
+    pub async fn load_gate_state(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<GateState>, SettlementRepoError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+        let row = client
+            .query_opt(
+                "SELECT halted, reason, source, halted_at::text AS halted_at, cleared_by
+                   FROM settlement_gate_state WHERE account_id = $1",
+                &[&account_id],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("load_gate_state 失败: {e}")))?;
+        Ok(row.map(|r| GateState {
+            halted: r.get("halted"),
+            reason: r.get("reason"),
+            source: r.get("source"),
+            halted_at: r.get("halted_at"),
+            cleared_by: r.get("cleared_by"),
+        }))
+    }
+
+    /// 受控清除 Halt：必须提供操作者、恢复依据，并显式确认根因已修复。
+    ///
+    /// 清除与审计（`system_events.halt_cleared`）在同一事务内完成；未 Halt 时
+    /// 返回 `cleared=false` 并保留原状态（不伪造“已清除”）。
+    pub async fn clear_halt(
+        &self,
+        account_id: &str,
+        actor: &str,
+        reason: &str,
+        recovery_confirmed: bool,
+    ) -> Result<ClearHaltResult, SettlementRepoError> {
+        if actor.trim().is_empty() {
+            return Err(SettlementRepoError::Invalid(
+                "clear_halt 需要明确的操作者（审计要求）".into(),
+            ));
+        }
+        if reason.trim().is_empty() {
+            return Err(SettlementRepoError::Invalid(
+                "clear_halt 需要恢复依据/修复说明（审计要求）".into(),
+            ));
+        }
+        if !recovery_confirmed {
+            return Err(SettlementRepoError::Invalid(
+                "clear_halt 必须先确认根因已修复（recovery_confirmed=true）".into(),
+            ));
+        }
+        let mut client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+
+        let row = tx
+            .query_opt(
+                "SELECT halted, reason, source
+                   FROM settlement_gate_state
+                  WHERE account_id = $1
+                  FOR UPDATE",
+                &[&account_id],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("clear_halt 读取失败: {e}")))?;
+        let Some(row) = row else {
+            return Err(SettlementRepoError::NotFound {
+                settlement_id: account_id.to_string(),
+            });
+        };
+        let halted: bool = row.get("halted");
+        let previous_reason: String = row.get("reason");
+        let previous_source: String = row.get("source");
+        if !halted {
+            tx.commit()
+                .await
+                .map_err(|e| SettlementRepoError::Db(format!("clear_halt COMMIT 失败: {e}")))?;
+            return Ok(ClearHaltResult {
+                cleared: false,
+                previous_reason,
+                previous_source,
+            });
+        }
+
+        let n = tx
+            .execute(
+                "UPDATE settlement_gate_state
+                    SET halted = false, cleared_at = now(), cleared_by = $2,
+                        reason = '', updated_at = now()
+                  WHERE account_id = $1 AND halted = true",
+                &[&account_id, &actor],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("clear_halt 失败: {e}")))?;
+        if n != 1 {
+            return Err(SettlementRepoError::Db(
+                "clear_halt 未命中预期行（并发状态变化）".into(),
+            ));
+        }
+        tx.execute(
+            "INSERT INTO system_events (component, event_type, severity, payload)
+             VALUES ('settlement', 'halt_cleared', 'warning',
+                     jsonb_build_object(
+                         'account_id', $1::text,
+                         'actor', $2::text,
+                         'reason', $3::text,
+                         'previous_reason', $4::text,
+                         'previous_source', $5::text
+                     ))",
+            &[
+                &account_id,
+                &actor,
+                &reason,
+                &previous_reason,
+                &previous_source,
+            ],
+        )
+        .await
+        .map_err(|e| SettlementRepoError::Db(format!("halt 审计写入失败: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("clear_halt COMMIT 失败: {e}")))?;
+
+        Ok(ClearHaltResult {
+            cleared: true,
+            previous_reason,
+            previous_source,
+        })
+    }
+}
+
+fn validate_request(req: &SettlementCommitRequest<'_>) -> Result<(), SettlementRepoError> {
+    if req.account_id.trim().is_empty() {
+        return Err(SettlementRepoError::Invalid("account_id 为空".into()));
+    }
+    if req.settlement_id.trim().is_empty() {
+        return Err(SettlementRepoError::Invalid("settlement_id 为空".into()));
+    }
+    if req.token_id.trim().is_empty() {
+        return Err(SettlementRepoError::Invalid("token_id 为空".into()));
+    }
+    if !req.outcome.is_finite() || !(0.0..=1.0).contains(&req.outcome) {
+        return Err(SettlementRepoError::Invalid(format!(
+            "outcome 非法: {}",
+            req.outcome
+        )));
+    }
+    if req.settlement_ts == 0 {
+        return Err(SettlementRepoError::Invalid("settlement_ts 为 0".into()));
+    }
+    if !req.pnl_delta.is_finite() {
+        return Err(SettlementRepoError::Invalid("pnl_delta 非有限".into()));
+    }
+    for fact in req.fills {
+        if fact.account_id != req.account_id {
+            return Err(SettlementRepoError::Invalid(format!(
+                "成交账户不一致 trade_id={}",
+                fact.trade_id
+            )));
+        }
+        if fact.token_id != req.token_id {
+            return Err(SettlementRepoError::Invalid(format!(
+                "成交 token 不一致 trade_id={}",
+                fact.trade_id
+            )));
+        }
+        if !matches!(fact.side.as_str(), "BUY" | "SELL") {
+            return Err(SettlementRepoError::Invalid(format!(
+                "成交 side 非法 trade_id={} side={}",
+                fact.trade_id, fact.side
+            )));
+        }
+        if !fact.limit_price.is_finite() || fact.limit_price <= 0.0 {
+            return Err(SettlementRepoError::Invalid(format!(
+                "成交 limit_price 非法 trade_id={} value={}",
+                fact.trade_id, fact.limit_price
+            )));
+        }
+        if !fact.filled_price.is_finite() || !(0.0..=1.0).contains(&fact.filled_price) {
+            return Err(SettlementRepoError::Invalid(format!(
+                "成交 filled_price 非法 trade_id={} value={}",
+                fact.trade_id, fact.filled_price
+            )));
+        }
+        if !fact.size.is_finite() || fact.size <= 0.0 {
+            return Err(SettlementRepoError::Invalid(format!(
+                "成交 size 非法 trade_id={} value={}",
+                fact.trade_id, fact.size
+            )));
+        }
+        if !fact.fee.is_finite() || fact.fee < 0.0 {
+            return Err(SettlementRepoError::Invalid(format!(
+                "成交 fee 非法 trade_id={} value={}",
+                fact.trade_id, fact.fee
+            )));
+        }
+        if fact.filled_at == 0 {
+            return Err(SettlementRepoError::Invalid(format!(
+                "成交 filled_at 为 0 trade_id={}",
+                fact.trade_id
+            )));
+        }
+        if fact
+            .client_order_id
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+        {
+            return Err(SettlementRepoError::FillIdentity {
+                trade_id: fact.trade_id.clone(),
+                reason: "缺少 client_order_id".into(),
+            });
+        }
+        if !matches!(fact.direction.as_deref(), Some("BUY_YES") | Some("BUY_NO")) {
+            return Err(SettlementRepoError::FillIdentity {
+                trade_id: fact.trade_id.clone(),
+                reason: "缺少权威方向 BUY_YES/BUY_NO".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// `AlreadyApplied` 的完整身份校验（P0-01 / P1-08）：
+/// 1. `settlements` 行存在、`ACCOUNTED`、`accounting_effect_id` 与本次派生一致；
+/// 2. settlement 行的 token / outcome / ts / pnl 与 effect 一致；
+/// 3. **数据库已持久化的成交集合**（按 token + settled_at 关联）与本次 `req.fills`
+///    的规范化摘要完全一致。
+///
+/// 说明：`fills` 表没有 `settlement_id` 外键（Schema v3.1 冻结），因此用
+/// `(account_id, token_id, status='settled', settled_at = settlement_ts)` 关联。
+/// 二元市场每个 token 只结算一次，该关联在当前模型内唯一。
+async fn validate_already_applied<C: tokio_postgres::GenericClient + Sync>(
+    client: &C,
+    req: &SettlementCommitRequest<'_>,
+    expected_effect_id: &str,
+) -> Result<(), SettlementRepoError> {
+    let conflict = |reason: String| SettlementRepoError::Conflict {
+        settlement_id: req.settlement_id.to_string(),
+        reason,
+    };
+
+    // 1) settlement 行与 effect 关联。
+    let row = client
+        .query_opt(
+            "SELECT status,
+                    COALESCE(accounting_effect_id, '')      AS effect_id,
+                    token_id,
+                    outcome::text                            AS outcome_text,
+                    EXTRACT(EPOCH FROM settlement_ts)::bigint AS ts_epoch,
+                    COALESCE(pnl_delta, 0)::text             AS pnl_text
+               FROM settlements
+              WHERE account_id = $1 AND settlement_id = $2",
+            &[&req.account_id, &req.settlement_id],
+        )
+        .await
+        .map_err(|e| SettlementRepoError::Db(format!("settlement 行校验失败: {e}")))?;
+    let Some(row) = row else {
+        return Err(conflict(
+            "accounting_effects 存在但 settlements 行缺失（关联损坏）".into(),
+        ));
+    };
+    let status: String = row.get("status");
+    if status != "ACCOUNTED" {
+        return Err(conflict(format!(
+            "accounting_effects 存在但 settlement status={status}（期望 ACCOUNTED）"
+        )));
+    }
+    let effect_id: String = row.get("effect_id");
+    if effect_id != expected_effect_id {
+        return Err(conflict(format!(
+            "settlement.accounting_effect_id 与派生 effect 不一致: db={effect_id} expected={expected_effect_id}"
+        )));
+    }
+    let token_id: String = row.get("token_id");
+    if token_id != req.token_id {
+        return Err(conflict(format!(
+            "settlement.token_id 不一致: db={token_id} req={}",
+            req.token_id
+        )));
+    }
+    let outcome_text: String = row.get("outcome_text");
+    if num_outcome_text(&outcome_text)? != num_outcome(req.outcome)? {
+        return Err(conflict(format!(
+            "settlement.outcome 不一致: db={outcome_text} req={}",
+            req.outcome
+        )));
+    }
+    let ts_epoch: i64 = row.get("ts_epoch");
+    let req_ts = i64::try_from(req.settlement_ts)
+        .map_err(|_| SettlementRepoError::Invalid("settlement_ts 超出 i64".into()))?;
+    if ts_epoch != req_ts {
+        return Err(conflict(format!(
+            "settlement.settlement_ts 不一致: db={ts_epoch} req={}",
+            req.settlement_ts
+        )));
+    }
+    let pnl_text: String = row.get("pnl_text");
+    if num_pnl_text(&pnl_text)? != num_pnl(req.pnl_delta)? {
+        return Err(conflict(format!(
+            "settlement.pnl_delta 与本次请求不一致: db={pnl_text} req={}",
+            req.pnl_delta
+        )));
+    }
+
+    // 2) 数据库已持久化的成交集合（`pnl_records` 审计关联）。
+    let rows = client
+        .query(
+            "SELECT f.trade_id,
+                    f.exchange_order_id,
+                    f.client_order_id,
+                    o.direction,
+                    f.token_id,
+                    f.side,
+                    COALESCE(f.limit_price::text, '0') AS limit_price,
+                    f.filled_price::text          AS filled_price,
+                    f.size::text                  AS size,
+                    f.fee::text                   AS fee,
+                    f.fee_rate_bps::text          AS fee_rate_bps,
+                    EXTRACT(EPOCH FROM f.filled_at)::bigint AS filled_at
+               FROM pnl_records p
+               JOIN fills f ON f.fill_id = p.fill_id
+               LEFT JOIN orders o ON o.order_id = f.order_id
+              WHERE p.platform = $1
+                AND p.account_id = $2
+                AND p.settlement_id = $3
+                AND p.pnl_type = 'realized_fill'",
+            &[&PLATFORM, &req.account_id, &req.settlement_id],
+        )
+        .await
+        .map_err(|e| SettlementRepoError::Db(format!("已持久化成交集合查询失败: {e}")))?;
+
+    let mut db_fills = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let client_order_id: Option<String> = row.get("client_order_id");
+        let direction: Option<String> = row.get("direction");
+        let fee_rate_bps: Option<String> = row.get("fee_rate_bps");
+        db_fills.push(
+            CanonicalFill::from_db_parts(
+                row.get("trade_id"),
+                row.get("exchange_order_id"),
+                client_order_id.as_deref(),
+                direction.as_deref(),
+                row.get("token_id"),
+                row.get("side"),
+                row.get("limit_price"),
+                row.get("filled_price"),
+                row.get("size"),
+                row.get("fee"),
+                fee_rate_bps.as_deref(),
+                row.get("filled_at"),
+            )
+            .map_err(|e| SettlementRepoError::Db(format!("DB 成交规范化失败: {e}")))?,
+        );
+    }
+    let mut req_fills = Vec::with_capacity(req.fills.len());
+    for fact in req.fills {
+        req_fills.push(CanonicalFill::from_fact(fact).map_err(SettlementRepoError::Invalid)?);
+    }
+
+    let db_digest =
+        fill_set_digest(&mut db_fills).map_err(|e| conflict(format!("DB 成交集合非法: {e}")))?;
+    let req_digest = fill_set_digest(&mut req_fills)
+        .map_err(|e| SettlementRepoError::Invalid(format!("请求成交集合非法: {e}")))?;
+
+    if db_digest != req_digest {
+        return Err(conflict(format!(
+            "持久化成交集合与本次请求不一致（{}）db={} req={}",
+            digest_hint(&db_fills, &req_fills),
+            &db_digest[..12.min(db_digest.len())],
+            &req_digest[..12.min(req_digest.len())],
+        )));
+    }
+    Ok(())
+}
+
+fn effect_identity(req: &SettlementCommitRequest<'_>) -> Result<String, SettlementRepoError> {
+    let raw = format!(
+        "{}|{}|{}|{}|{}|{}",
+        req.account_id,
+        req.settlement_id,
+        req.token_id,
+        req.outcome,
+        req.settlement_ts,
+        req.pnl_delta
+    );
+    Ok(format!("eff-{}", &sha256_hex(raw.as_bytes())[..32]))
+}
+
+async fn ensure_fill_settled(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    fact: &FillFact,
+    settled_at: &DateTime<Utc>,
+) -> Result<(i64, i64), SettlementRepoError> {
+    let client_order_id = fact.client_order_id.clone().unwrap();
+    let direction = fact.direction.clone().unwrap();
+    let size = num_size(fact.size)?;
+    let limit_price = num_price(fact.limit_price)?;
+    let filled_price = num_price(fact.filled_price)?;
+    let fee = num_fee(fact.fee)?;
+    let fee_rate_bps = fact.fee_rate_bps.map(|v| v.to_string());
+    let filled_at = to_ts(fact.filled_at)?;
+
+    // 1) 保证订单行存在并与 token/side/direction 一致。
+    let order_row = tx
+        .query_opt(
+            "INSERT INTO orders (
+                 platform, account_id, client_order_id, exchange_order_id,
+                 token_id, side, direction, requested_size,
+                 filled_size, remaining_size, status, metadata
+             )
+             VALUES (
+                 'polymarket', $1, $2, $3, $4, $5, $6,
+                 $7::text::numeric, 0, $7::text::numeric, 'received',
+                 '{\"source\":\"settlement_d1\"}'::jsonb
+             )
+             ON CONFLICT (platform, client_order_id)
+             DO UPDATE SET
+                 exchange_order_id = CASE
+                     WHEN orders.exchange_order_id = '' THEN EXCLUDED.exchange_order_id
+                     ELSE orders.exchange_order_id
+                 END,
+                 updated_at = now()
+             RETURNING order_id, token_id, side, direction, exchange_order_id",
+            &[
+                &account_id,
+                &client_order_id,
+                &fact.exchange_order_id,
+                &fact.token_id,
+                &fact.side,
+                &direction,
+                &size,
+            ],
+        )
+        .await
+        .map_err(|e| SettlementRepoError::Db(format!("orders upsert 失败: {e}")))?
+        .ok_or_else(|| SettlementRepoError::Db("orders upsert 未返回行".into()))?;
+
+    let order_id: i64 = order_row.get("order_id");
+    let existing_token: String = order_row.get("token_id");
+    let existing_side: String = order_row.get("side");
+    let existing_direction: String = order_row.get("direction");
+    let existing_exchange: String = order_row.get("exchange_order_id");
+    if existing_token != fact.token_id
+        || existing_side != fact.side
+        || existing_direction != direction
+    {
+        return Err(SettlementRepoError::Conflict {
+            settlement_id: fact.trade_id.clone(),
+            reason: format!("订单 {client_order_id} 的 token/side/direction 不一致"),
+        });
+    }
+    // P2-04：已有订单的交易所订单号必须一致（空值允许被本次填入）。
+    if !existing_exchange.trim().is_empty() && existing_exchange != fact.exchange_order_id {
+        return Err(SettlementRepoError::Conflict {
+            settlement_id: fact.trade_id.clone(),
+            reason: format!(
+                "订单 {client_order_id} 的 exchange_order_id 不一致: db={existing_exchange} req={}",
+                fact.exchange_order_id
+            ),
+        });
+    }
+
+    // 2) 插入 fill（幂等）；首次插入才累加订单聚合。
+    let inserted = tx
+        .query_opt(
+            "INSERT INTO fills (
+                 platform, account_id, order_id, client_order_id,
+                 exchange_order_id, trade_id, token_id, side,
+                 limit_price, filled_price, size, fee, status, filled_at,
+                 source, exchange_trade_ts, fee_rate_bps
+             )
+             VALUES (
+                 'polymarket', $1, $2, $3, $4, $5, $6, $7,
+                 $8::text::numeric, $9::text::numeric, $10::text::numeric,
+                 $11::text::numeric, 'settled', $12, 'wal_projection', $12,
+                 $13::text::numeric
+             )
+             ON CONFLICT (platform, account_id, trade_id)
+                 WHERE trade_id <> ''
+             DO NOTHING
+             RETURNING fill_id",
+            &[
+                &account_id,
+                &order_id,
+                &client_order_id,
+                &fact.exchange_order_id,
+                &fact.trade_id,
+                &fact.token_id,
+                &fact.side,
+                &limit_price,
+                &filled_price,
+                &size,
+                &fee,
+                &filled_at,
+                &fee_rate_bps,
+            ],
+        )
+        .await
+        .map_err(|e| SettlementRepoError::Db(format!("fills upsert 失败: {e}")))?;
+
+    if inserted.is_some() {
+        // P2-03：结算投影首次创建订单时 `requested_size = 本笔 size`（订单原始委托量未知，
+        // 不得伪造）；随成交累计后按“已成交量是否覆盖 requested_size”推进状态。
+        tx.execute(
+            "UPDATE orders
+                SET filled_size = filled_size + $2::text::numeric,
+                    requested_size = GREATEST(requested_size, filled_size + $2::text::numeric),
+                    remaining_size = GREATEST(requested_size, filled_size + $2::text::numeric)
+                                     - (filled_size + $2::text::numeric),
+                    status = CASE
+                        WHEN status IN ('filled', 'cancelled') THEN status
+                        WHEN filled_size + $2::text::numeric >= requested_size THEN 'filled'
+                        ELSE 'partial_filled'
+                    END,
+                    updated_at = now()
+              WHERE order_id = $1",
+            &[&order_id, &size],
+        )
+        .await
+        .map_err(|e| SettlementRepoError::Db(format!("orders 聚合更新失败: {e}")))?;
+    } else {
+        // 已存在 → 校验关键字段，冲突不得覆盖。
+        let row = tx
+            .query_opt(
+                "SELECT
+                     (order_id = $3)                        AS order_eq,
+                     (client_order_id = $4)                 AS client_eq,
+                     (exchange_order_id = $5)               AS exchange_eq,
+                     (side = $6)                            AS side_eq,
+                     (token_id = $7)                        AS token_eq,
+                     (filled_price = $8::text::numeric)     AS price_eq,
+                     (size = $9::text::numeric)             AS size_eq,
+                     (fee = $10::text::numeric)             AS fee_eq,
+                     (limit_price IS NOT DISTINCT FROM $11::text::numeric) AS limit_eq,
+                     (filled_at = $12)                      AS filled_at_eq,
+                     (fee_rate_bps IS NOT DISTINCT FROM $13::text::numeric) AS fee_bps_eq
+                 FROM fills
+                 WHERE platform = 'polymarket' AND account_id = $1 AND trade_id = $2",
+                &[
+                    &account_id,
+                    &fact.trade_id,
+                    &order_id,
+                    &client_order_id,
+                    &fact.exchange_order_id,
+                    &fact.side,
+                    &fact.token_id,
+                    &filled_price,
+                    &size,
+                    &fee,
+                    &limit_price,
+                    &filled_at,
+                    &fee_rate_bps,
+                ],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("fills 冲突校验失败: {e}")))?;
+        if let Some(row) = row {
+            let checks = [
+                ("order_id", row.get::<_, bool>("order_eq")),
+                ("client_order_id", row.get::<_, bool>("client_eq")),
+                ("exchange_order_id", row.get::<_, bool>("exchange_eq")),
+                ("side", row.get::<_, bool>("side_eq")),
+                ("token_id", row.get::<_, bool>("token_eq")),
+                ("filled_price", row.get::<_, bool>("price_eq")),
+                ("size", row.get::<_, bool>("size_eq")),
+                ("fee", row.get::<_, bool>("fee_eq")),
+                ("limit_price", row.get::<_, bool>("limit_eq")),
+                ("filled_at", row.get::<_, bool>("filled_at_eq")),
+                ("fee_rate_bps", row.get::<_, bool>("fee_bps_eq")),
+            ];
+            let mismatched: Vec<&str> = checks
+                .iter()
+                .filter(|(_, ok)| !ok)
+                .map(|(name, _)| *name)
+                .collect();
+            if !mismatched.is_empty() {
+                return Err(SettlementRepoError::Conflict {
+                    settlement_id: fact.trade_id.clone(),
+                    reason: format!("成交字段与既有 fill 不一致: {}", mismatched.join(", ")),
+                });
+            }
+        }
+    }
+
+    // 3) 结算状态与时间（幂等更新）。
+    tx.execute(
+        "UPDATE fills
+            SET status = 'settled', settled_at = $3
+          WHERE platform = 'polymarket' AND account_id = $1 AND trade_id = $2",
+        &[&account_id, &fact.trade_id, settled_at],
+    )
+    .await
+    .map_err(|e| SettlementRepoError::Db(format!("fills 结算更新失败: {e}")))?;
+
+    let fill_id: i64 = tx
+        .query_one(
+            "SELECT fill_id FROM fills
+              WHERE platform = 'polymarket' AND account_id = $1 AND trade_id = $2",
+            &[&account_id, &fact.trade_id],
+        )
+        .await
+        .map_err(|e| SettlementRepoError::Db(format!("读取 fill_id 失败: {e}")))?
+        .get(0);
+
+    Ok((fill_id, order_id))
+}
+
+async fn commit(
+    tx: Transaction<'_>,
+    policy: &std::sync::Mutex<CommitPolicy>,
+) -> Result<(), SettlementRepoError> {
+    let ambiguous = {
+        let mut p = policy.lock().unwrap();
+        if *p == CommitPolicy::AmbiguousOnce {
+            *p = CommitPolicy::Os;
+            true
+        } else {
+            false
+        }
+    };
+    tx.commit().await.map_err(|e| {
+        // COMMIT 阶段失败可能是“服务端已提交、客户端收到错误”，
+        // 不得归类为确定失败；必须由调用方按 (account_id, settlement_id) 查询判定。
+        SettlementRepoError::Ambiguous(format!("COMMIT 结果不确定: {e}"))
+    })?;
+    if ambiguous {
+        return Err(SettlementRepoError::Ambiguous(
+            "模拟：COMMIT 已成功但客户端收到错误".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn num_price(v: f64) -> Result<String, SettlementRepoError> {
+    quantize(v, PRICE_SCALE, "price").map_err(SettlementRepoError::Invalid)
+}
+
+fn num_size(v: f64) -> Result<String, SettlementRepoError> {
+    quantize(v, SIZE_SCALE, "size").map_err(SettlementRepoError::Invalid)
+}
+
+fn num_fee(v: f64) -> Result<String, SettlementRepoError> {
+    quantize(v, FEE_SCALE, "fee").map_err(SettlementRepoError::Invalid)
+}
+
+fn num_outcome(v: f64) -> Result<String, SettlementRepoError> {
+    quantize(v, OUTCOME_SCALE, "outcome").map_err(SettlementRepoError::Invalid)
+}
+
+fn num_pnl(v: f64) -> Result<String, SettlementRepoError> {
+    quantize(v, PNL_SCALE, "pnl").map_err(SettlementRepoError::Invalid)
+}
+
+fn num_outcome_text(text: &str) -> Result<String, SettlementRepoError> {
+    crate::fast::fill_identity::quantize_text(text, OUTCOME_SCALE, "outcome")
+        .map_err(SettlementRepoError::Invalid)
+}
+
+fn num_pnl_text(text: &str) -> Result<String, SettlementRepoError> {
+    crate::fast::fill_identity::quantize_text(text, PNL_SCALE, "pnl")
+        .map_err(SettlementRepoError::Invalid)
+}
+
+fn to_ts(secs: u64) -> Result<DateTime<Utc>, SettlementRepoError> {
+    let secs_i64 = i64::try_from(secs)
+        .map_err(|_| SettlementRepoError::Invalid(format!("时间戳超出 i64 范围: {secs}")))?;
+    Utc.timestamp_opt(secs_i64, 0)
+        .single()
+        .ok_or_else(|| SettlementRepoError::Invalid(format!("非法时间戳: {secs}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fast::pg_test_support::{dsn, ensure_schema};
+
+    async fn test_repo() -> Option<SettlementRepo> {
+        let dsn = dsn()?;
+        let repo = SettlementRepo::from_conn_str(&dsn, 4).ok()?;
+        ensure_schema(&repo.pool).await;
+        Some(repo)
+    }
+
+    fn fact(
+        account: &str,
+        trade: &str,
+        client: &str,
+        token: &str,
+        price: f64,
+        size: f64,
+    ) -> FillFact {
+        FillFact {
+            account_id: account.into(),
+            trade_id: trade.into(),
+            exchange_order_id: format!("ex-{trade}"),
+            client_order_id: Some(client.into()),
+            direction: Some("BUY_YES".into()),
+            token_id: token.into(),
+            side: "BUY".into(),
+            limit_price: price,
+            filled_price: price,
+            size,
+            fee: 0.0,
+            fee_rate_bps: Some(0),
+            filled_at: 1_700_001_000,
+        }
+    }
+
+    fn request<'a>(
+        account: &'a str,
+        sid: &'a str,
+        token: &'a str,
+        ts: u64,
+        pnl: f64,
+        fills: &'a [FillFact],
+    ) -> SettlementCommitRequest<'a> {
+        SettlementCommitRequest {
+            account_id: account,
+            settlement_id: sid,
+            token_id: token,
+            outcome: 1.0,
+            settlement_ts: ts,
+            pnl_delta: pnl,
+            fills,
+        }
+    }
+
+    async fn scalar_i64(
+        repo: &SettlementRepo,
+        sql: &str,
+        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+    ) -> i64 {
+        let c = repo.pool.get().await.unwrap();
+        c.query_one(sql, params).await.unwrap().get(0)
+    }
+
+    #[tokio::test]
+    async fn test_first_settlement_writes_effect_settlement_and_fill() {
+        let Some(repo) = test_repo().await else {
+            eprintln!("SKIP: TRADING_DATABASE_URL 未设置");
+            return;
+        };
+        let account = "acct-d1-first";
+        let mut facts = vec![
+            fact(account, "tr-d1-1", "cli-d1-1", "tok-d1", 0.5, 10.0),
+            fact(account, "tr-d1-2", "cli-d1-1", "tok-d1", 0.5, 2.0),
+        ];
+        // 同一 client_order_id 的多笔 partial fill 共享同一个 exchange_order_id。
+        facts[1].exchange_order_id = facts[0].exchange_order_id.clone();
+        let out = repo
+            .commit_settlement(&request(
+                account,
+                "stl-d1-first",
+                "tok-d1",
+                1_700_001_100,
+                12.0,
+                &facts,
+            ))
+            .await
+            .unwrap();
+        assert!(matches!(
+            out,
+            CommitOutcome::Applied {
+                fills_updated: 2,
+                ..
+            }
+        ));
+
+        let c = repo.pool.get().await.unwrap();
+        let row = c
+            .query_one(
+                "SELECT status, COALESCE(pnl_delta,0)::text AS pnl
+                   FROM settlements WHERE account_id=$1 AND settlement_id='stl-d1-first'",
+                &[&account],
+            )
+            .await
+            .unwrap();
+        let status: String = row.get("status");
+        let pnl: String = row.get("pnl");
+        assert_eq!(status, "ACCOUNTED");
+        assert_eq!(pnl.parse::<f64>().unwrap(), 12.0);
+
+        let settled: i64 = scalar_i64(
+            &repo,
+            "SELECT count(*) FROM fills WHERE account_id=$1 AND token_id='tok-d1' AND status='settled'",
+            &[&account],
+        )
+        .await;
+        assert_eq!(settled, 2);
+    }
+
+    #[tokio::test]
+    async fn test_duplicate_settlement_is_idempotent_and_conflict_rejected() {
+        let Some(repo) = test_repo().await else {
+            return;
+        };
+        let account = "acct-d1-idem";
+        let facts = vec![fact(account, "tr-idem", "cli-idem", "tok-idem", 0.4, 5.0)];
+        let ts = 1_700_001_200;
+        let first = repo
+            .commit_settlement(&request(account, "stl-idem", "tok-idem", ts, 5.0, &facts))
+            .await
+            .unwrap();
+        assert!(matches!(first, CommitOutcome::Applied { .. }));
+
+        let second = repo
+            .commit_settlement(&request(account, "stl-idem", "tok-idem", ts, 5.0, &facts))
+            .await
+            .unwrap();
+        assert!(matches!(second, CommitOutcome::AlreadyApplied { .. }));
+
+        let effects: i64 = scalar_i64(
+            &repo,
+            "SELECT count(*) FROM accounting_effects WHERE account_id=$1 AND settlement_id='stl-idem'",
+            &[&account],
+        )
+        .await;
+        assert_eq!(effects, 1, "重复结算不得产生第二笔 effect");
+
+        // 相同身份、不同 pnl → 冲突，不得覆盖
+        let err = repo
+            .commit_settlement(&request(account, "stl-idem", "tok-idem", ts, 9.0, &facts))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SettlementRepoError::Conflict { .. }), "{err}");
+
+        let pnl: String = repo
+            .pool
+            .get()
+            .await
+            .unwrap()
+            .query_one(
+                "SELECT pnl_delta::text FROM accounting_effects
+                  WHERE account_id=$1 AND settlement_id='stl-idem'",
+                &[&account],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(pnl.parse::<f64>().unwrap(), 5.0, "冲突不得覆盖既有 effect");
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_duplicate_settlement_exactly_one_effect() {
+        let Some(repo) = test_repo().await else {
+            return;
+        };
+        let dsn = dsn().unwrap();
+        let other = SettlementRepo::from_conn_str(&dsn, 4).unwrap();
+        let account = "acct-d1-conc";
+        let facts = vec![fact(account, "tr-conc", "cli-conc", "tok-conc", 0.5, 4.0)];
+        let ts = 1_700_001_300;
+
+        let req1 = request(account, "stl-conc", "tok-conc", ts, 4.0, &facts);
+        let req2 = request(account, "stl-conc", "tok-conc", ts, 4.0, &facts);
+        let r1 = repo.commit_settlement(&req1);
+        let r2 = other.commit_settlement(&req2);
+        let (a, b) = tokio::join!(r1, r2);
+        assert!(a.is_ok(), "{a:?}");
+        assert!(b.is_ok(), "{b:?}");
+        let applied = usize::from(matches!(a.unwrap(), CommitOutcome::Applied { .. }))
+            + usize::from(matches!(b.unwrap(), CommitOutcome::Applied { .. }));
+        assert_eq!(applied, 1, "并发重复结算只能有一次真正写入");
+
+        let effects: i64 = scalar_i64(
+            &repo,
+            "SELECT count(*) FROM accounting_effects WHERE account_id=$1 AND settlement_id='stl-conc'",
+            &[&account],
+        )
+        .await;
+        assert_eq!(effects, 1);
+    }
+
+    #[tokio::test]
+    async fn test_mid_transaction_failure_rolls_back_everything() {
+        let Some(repo) = test_repo().await else {
+            return;
+        };
+        let account = "acct-d1-rollback";
+        // 先占用 client_order_id，且 token 与本次不同 → 事务中途冲突
+        let existing = vec![fact(
+            account,
+            "tr-existing",
+            "cli-conflict",
+            "tok-other",
+            0.5,
+            1.0,
+        )];
+        repo.commit_settlement(&request(
+            account,
+            "stl-existing",
+            "tok-other",
+            1_700_001_400,
+            0.0,
+            &existing,
+        ))
+        .await
+        .unwrap();
+
+        let conflicting = vec![fact(
+            account,
+            "tr-conflict",
+            "cli-conflict",
+            "tok-rb",
+            0.5,
+            1.0,
+        )];
+        let err = repo
+            .commit_settlement(&request(
+                account,
+                "stl-rb",
+                "tok-rb",
+                1_700_001_500,
+                1.0,
+                &conflicting,
+            ))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SettlementRepoError::Conflict { .. }), "{err}");
+
+        let effects: i64 = scalar_i64(
+            &repo,
+            "SELECT count(*) FROM accounting_effects WHERE account_id=$1 AND settlement_id='stl-rb'",
+            &[&account],
+        )
+        .await;
+        assert_eq!(effects, 0, "事务失败不得留下 effect");
+        let settlements: i64 = scalar_i64(
+            &repo,
+            "SELECT count(*) FROM settlements WHERE account_id=$1 AND settlement_id='stl-rb'",
+            &[&account],
+        )
+        .await;
+        assert_eq!(settlements, 0, "事务失败不得留下 settlement 行");
+    }
+
+    #[tokio::test]
+    async fn test_ambiguous_commit_is_recoverable_by_query() {
+        let Some(repo) = test_repo().await else {
+            return;
+        };
+        let account = "acct-d1-ambig";
+        let facts = vec![fact(
+            account,
+            "tr-ambig",
+            "cli-ambig",
+            "tok-ambig",
+            0.5,
+            3.0,
+        )];
+        let ts = 1_700_001_600;
+
+        repo.set_commit_policy(CommitPolicy::AmbiguousOnce);
+        let err = repo
+            .commit_settlement(&request(account, "stl-ambig", "tok-ambig", ts, 3.0, &facts))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SettlementRepoError::Ambiguous(_)), "{err}");
+
+        // COMMIT 实际已成功 → 查询应确认 ACCOUNTED
+        assert_eq!(
+            repo.query_state(account, "stl-ambig").await.unwrap(),
+            SettlementStatus::Accounted {
+                pnl_delta: "3.000000".into()
+            }
+        );
+
+        // 重试 → 幂等，不产生第二笔 effect
+        let retry = repo
+            .commit_settlement(&request(account, "stl-ambig", "tok-ambig", ts, 3.0, &facts))
+            .await
+            .unwrap();
+        assert!(matches!(retry, CommitOutcome::AlreadyApplied { .. }));
+        let effects: i64 = scalar_i64(
+            &repo,
+            "SELECT count(*) FROM accounting_effects WHERE account_id=$1 AND settlement_id='stl-ambig'",
+            &[&account],
+        )
+        .await;
+        assert_eq!(effects, 1);
+    }
+
+    #[tokio::test]
+    async fn test_daily_pnl_uses_accounting_effects_only() {
+        let Some(repo) = test_repo().await else {
+            return;
+        };
+        let account = "acct-d1-daily";
+        let f1 = vec![fact(account, "tr-day1", "cli-day1", "tok-day1", 0.5, 1.0)];
+        let f2 = vec![fact(account, "tr-day2", "cli-day2", "tok-day2", 0.5, 1.0)];
+        // 2026-01-01 UTC 与 2026-01-02 UTC（不同 token：每个市场仅结算一次）
+        repo.commit_settlement(&request(
+            account,
+            "stl-day1",
+            "tok-day1",
+            1_767_225_600,
+            -10.0,
+            &f1,
+        ))
+        .await
+        .unwrap();
+        repo.commit_settlement(&request(
+            account,
+            "stl-day2",
+            "tok-day2",
+            1_767_225_600 + 86400,
+            3.0,
+            &f2,
+        ))
+        .await
+        .unwrap();
+
+        let d1 = repo.daily_pnl_utc(account, "2026-01-01").await.unwrap();
+        let d2 = repo.daily_pnl_utc(account, "2026-01-02").await.unwrap();
+        assert_eq!(d1, -10.0);
+        assert_eq!(d2, 3.0);
+    }
+
+    #[tokio::test]
+    async fn test_retryable_and_failed_are_persisted() {
+        let Some(repo) = test_repo().await else {
+            return;
+        };
+        let account = "acct-d1-retry";
+        let facts = vec![fact(
+            account,
+            "tr-retry",
+            "cli-retry",
+            "tok-retry",
+            0.5,
+            1.0,
+        )];
+        repo.commit_settlement(&request(
+            account,
+            "stl-retry",
+            "tok-retry",
+            1_700_001_700,
+            1.0,
+            &facts,
+        ))
+        .await
+        .unwrap();
+
+        repo.mark_retryable(account, "stl-retry", "simulated pg error", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.query_state(account, "stl-retry").await.unwrap(),
+            SettlementStatus::Accounted {
+                pnl_delta: "1.000000".into()
+            },
+            "ACCOUNTED 不得被 RETRYABLE 覆盖"
+        );
+
+        // 对未 ACCOUNTED 的结算执行 mark_failed → FAILED + system_events(critical)
+        let mut pending = fact(account, "tr-fail", "cli-fail", "tok-fail", 0.5, 1.0);
+        pending.trade_id = "tr-fail".into();
+        repo.commit_settlement(&request(
+            account,
+            "stl-fail",
+            "tok-fail",
+            1_700_001_800,
+            1.0,
+            &[pending],
+        ))
+        .await
+        .unwrap();
+        // 人为回退状态以验证 FAILED 路径（模拟尚未 ACCOUNTED 的失败）。
+        // 必须同时删除 effect：已有 effect 的结算禁止标 FAILED（P1-08）。
+        repo.pool
+            .get()
+            .await
+            .unwrap()
+            .execute(
+                "DELETE FROM accounting_effects
+                  WHERE account_id=$1 AND settlement_id='stl-fail'",
+                &[&account],
+            )
+            .await
+            .unwrap();
+        repo.pool
+            .get()
+            .await
+            .unwrap()
+            .execute(
+                "UPDATE settlements SET status='PENDING', pnl_delta=NULL,
+                        accounting_effect_id=NULL
+                  WHERE account_id=$1 AND settlement_id='stl-fail'",
+                &[&account],
+            )
+            .await
+            .unwrap();
+        repo.mark_failed(account, "stl-fail", "unrecoverable")
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.query_state(account, "stl-fail").await.unwrap(),
+            SettlementStatus::Failed
+        );
+        let crit: i64 = scalar_i64(
+            &repo,
+            "SELECT count(*) FROM system_events
+              WHERE component='settlement' AND severity='critical' AND event_type='dead_letter'",
+            &[],
+        )
+        .await;
+        assert!(crit >= 1);
+    }
+
+    #[tokio::test]
+    async fn test_persisted_halt_restore_and_controlled_clear() {
+        let Some(repo) = test_repo().await else {
+            return;
+        };
+        let account = "acct-d1-gate";
+        assert!(repo.load_gate_state(account).await.unwrap().is_none());
+
+        repo.persist_halt(account, "test halt", "unit")
+            .await
+            .unwrap();
+        let st = repo.load_gate_state(account).await.unwrap().unwrap();
+        assert!(st.halted);
+        assert_eq!(st.reason, "test halt");
+        assert!(st.halted_at.is_some());
+
+        // 空操作者 / 空依据 / 未确认恢复 → 拒绝清除
+        assert!(matches!(
+            repo.clear_halt(account, "  ", "fixed", true).await,
+            Err(SettlementRepoError::Invalid(_))
+        ));
+        assert!(matches!(
+            repo.clear_halt(account, "operator-a", "  ", true).await,
+            Err(SettlementRepoError::Invalid(_))
+        ));
+        assert!(matches!(
+            repo.clear_halt(account, "operator-a", "fixed", false).await,
+            Err(SettlementRepoError::Invalid(_))
+        ));
+        assert!(repo.load_gate_state(account).await.unwrap().unwrap().halted);
+
+        // 授权清除：返回清除前状态 + 记录 cleared_by + 审计行
+        let result = repo
+            .clear_halt(account, "operator-a", "root cause fixed", true)
+            .await
+            .unwrap();
+        assert!(result.cleared);
+        assert_eq!(result.previous_reason, "test halt");
+        let cleared = repo.load_gate_state(account).await.unwrap().unwrap();
+        assert!(!cleared.halted);
+        assert_eq!(cleared.cleared_by, "operator-a");
+        let audit: i64 = repo
+            .pool()
+            .get()
+            .await
+            .unwrap()
+            .query_one(
+                "SELECT count(*) FROM system_events
+                  WHERE component='settlement' AND event_type='halt_cleared'
+                    AND payload->>'account_id' = $1",
+                &[&account],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(audit, 1, "clear_halt 必须写入审计记录");
+
+        // 已清除后再次调用 → cleared=false，不伪造成功
+        let again = repo
+            .clear_halt(account, "operator-a", "idempotent check", true)
+            .await
+            .unwrap();
+        assert!(!again.cleared);
+    }
+
+    /// P1-03：mark_retryable / mark_failed 必须在 0 行时返回 NotFound（不得静默成功）。
+    #[tokio::test]
+    async fn test_mark_retryable_and_failed_check_affected_rows() {
+        let Some(repo) = test_repo().await else {
+            return;
+        };
+        let account = "acct-d1-affected";
+
+        assert!(matches!(
+            repo.mark_retryable(account, "stl-missing-retry", "x", None)
+                .await,
+            Err(SettlementRepoError::NotFound { .. })
+        ));
+        // invoice：mark_failed 对不存在记录同样必须 NotFound
+        assert!(matches!(
+            repo.mark_failed(account, "stl-missing-fail", "x").await,
+            Err(SettlementRepoError::NotFound { .. })
+        ));
+
+        // 已有 accounting_effect 的结算禁止标 FAILED
+        let facts = vec![fact(account, "tr-af", "cli-af", "tok-af", 0.5, 1.0)];
+        repo.commit_settlement(&request(
+            account,
+            "stl-af",
+            "tok-af",
+            1_700_006_000,
+            5.0,
+            &facts,
+        ))
+        .await
+        .unwrap();
+        assert!(matches!(
+            repo.mark_failed(account, "stl-af", "should not happen")
+                .await,
+            Err(SettlementRepoError::Conflict { .. })
+        ));
+        assert_eq!(
+            repo.query_state(account, "stl-af").await.unwrap(),
+            SettlementStatus::Accounted {
+                pnl_delta: "5.000000".into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn test_missing_direction_rejected_before_db_write() {
+        let Some(repo) = test_repo().await else {
+            return;
+        };
+        let account = "acct-d1-nodir";
+        let mut f = fact(account, "tr-nodir", "cli-nodir", "tok-nodir", 0.5, 1.0);
+        f.direction = None;
+        let err = repo
+            .commit_settlement(&request(
+                account,
+                "stl-nodir",
+                "tok-nodir",
+                1_700_001_900,
+                1.0,
+                &[f],
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, SettlementRepoError::FillIdentity { .. }),
+            "{err}"
+        );
+
+        assert_eq!(
+            repo.query_state(account, "stl-nodir").await.unwrap(),
+            SettlementStatus::Missing
+        );
+    }
+
+    #[tokio::test]
+    async fn test_pg_unavailable_is_reported() {
+        let repo = SettlementRepo::from_conn_str(
+            "host=127.0.0.1 port=1 user=postgres dbname=postgres connect_timeout=1",
+            1,
+        )
+        .unwrap();
+        let facts = [fact(
+            "acct-down",
+            "tr-down",
+            "cli-down",
+            "tok-down",
+            0.5,
+            1.0,
+        )];
+        let err = repo
+            .commit_settlement(&request(
+                "acct-down",
+                "stl-down",
+                "tok-down",
+                1_700_002_000,
+                1.0,
+                &facts,
+            ))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SettlementRepoError::Unavailable(_)), "{err}");
+    }
+
+    /// SR-001：COMMIT 之前的确定失败不得被归类为 ambiguity。
+    #[tokio::test]
+    async fn test_commit_failure_before_commit_is_definite_not_ambiguous() {
+        let Some(repo) = test_repo().await else {
+            eprintln!("SKIP: TRADING_DATABASE_URL 未设置");
+            return;
+        };
+        let account = "acct-d1-precommit";
+        let mut f = fact(account, "tr-pre", "cli-pre", "tok-pre", 0.5, 1.0);
+        // NUMERIC(10,4) 溢出 → 事务内 DB 错误（COMMIT 之前）→ 确定失败 + 回滚。
+        f.fee_rate_bps = Some(1_000_000_000);
+        let err = repo
+            .commit_settlement(&request(
+                account,
+                "stl-pre",
+                "tok-pre",
+                1_700_003_000,
+                1.0,
+                &[f],
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, SettlementRepoError::Db(_)),
+            "COMMIT 前失败必须是确定失败，实际: {err}"
+        );
+        assert_eq!(
+            repo.query_state(account, "stl-pre").await.unwrap(),
+            SettlementStatus::Missing,
+            "事务必须整笔回滚"
+        );
+    }
+
+    /// P0-01：`AlreadyApplied` 必须比较完整成交集合，而不是只比较数量/总 PnL。
+    #[tokio::test]
+    async fn test_already_applied_requires_identical_fill_set() {
+        let Some(repo) = test_repo().await else {
+            eprintln!("SKIP: TRADING_DATABASE_URL 未设置");
+            return;
+        };
+        let account = "acct-d1-fillset";
+        let sid = "stl-fillset";
+        let ts = 1_700_005_000;
+        // outcome=1.0；price 0.5 × size 10 → pnl 5.0
+        let base = vec![fact(account, "tr-fs-1", "cli-fs", "tok-fs", 0.5, 10.0)];
+        repo.commit_settlement(&request(account, sid, "tok-fs", ts, 5.0, &base))
+            .await
+            .unwrap();
+
+        // 相同集合重试 → AlreadyApplied
+        repo.commit_settlement(&request(account, sid, "tok-fs", ts, 5.0, &base))
+            .await
+            .unwrap();
+
+        // 同 trade_id、不同 price/size，但总 PnL 相同（12.5 × (1−0.6) = 5.0）
+        let mut changed = base.clone();
+        changed[0].filled_price = 0.6;
+        changed[0].size = 12.5;
+        let err = repo
+            .commit_settlement(&request(account, sid, "tok-fs", ts, 5.0, &changed))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, SettlementRepoError::Conflict { .. }),
+            "字段不同但 PnL 相同必须 Conflict: {err}"
+        );
+
+        // filled_at 不同
+        let mut time_changed = base.clone();
+        time_changed[0].filled_at += 1;
+        let err = repo
+            .commit_settlement(&request(account, sid, "tok-fs", ts, 5.0, &time_changed))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SettlementRepoError::Conflict { .. }), "{err}");
+
+        // 不同 trade_id 集合、总 PnL 相同
+        let mut other_trade = base.clone();
+        other_trade[0].trade_id = "tr-fs-other".into();
+        let err = repo
+            .commit_settlement(&request(account, sid, "tok-fs", ts, 5.0, &other_trade))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SettlementRepoError::Conflict { .. }), "{err}");
+
+        // DB 缺失成交
+        repo.pool()
+            .get()
+            .await
+            .unwrap()
+            .execute(
+                "DELETE FROM fills WHERE account_id=$1 AND trade_id='tr-fs-1'",
+                &[&account],
+            )
+            .await
+            .unwrap();
+        let err = repo
+            .commit_settlement(&request(account, sid, "tok-fs", ts, 5.0, &base))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, SettlementRepoError::Conflict { .. }),
+            "DB 缺失成交必须 Conflict: {err}"
+        );
+    }
+
+    /// P0-01：DB 多出成交记录时也不得判定为同一结算。
+    #[tokio::test]
+    async fn test_already_applied_rejects_extra_db_fill() {
+        let Some(repo) = test_repo().await else {
+            return;
+        };
+        let account = "acct-d1-extra";
+        let sid = "stl-extra";
+        let ts = 1_700_005_100;
+        let base = vec![fact(account, "tr-ex-1", "cli-ex", "tok-ex", 0.5, 10.0)];
+        repo.commit_settlement(&request(account, sid, "tok-ex", ts, 5.0, &base))
+            .await
+            .unwrap();
+
+        // 复制一条同 token/settled_at 的成交，trade_id 不同；并写入 settlement 关联
+        // （模拟 DB 确实多出一条属于本次结算的成交）。
+        repo.pool()
+            .get()
+            .await
+            .unwrap()
+            .execute(
+                "INSERT INTO fills (
+                     platform, account_id, order_id, client_order_id,
+                     exchange_order_id, trade_id, token_id, side,
+                     filled_price, size, fee, status, filled_at, settled_at
+                 )
+                 SELECT platform, account_id, order_id, client_order_id,
+                        exchange_order_id, 'tr-ex-extra', token_id, side,
+                        filled_price, size, fee, 'settled', filled_at, settled_at
+                   FROM fills
+                  WHERE account_id=$1 AND trade_id='tr-ex-1'",
+                &[&account],
+            )
+            .await
+            .unwrap();
+        repo.pool()
+            .get()
+            .await
+            .unwrap()
+            .execute(
+                "INSERT INTO pnl_records (
+                     platform, account_id, pnl_type, amount, fill_id, order_id,
+                     settlement_id, token_id, accounting_day
+                 )
+                 SELECT 'polymarket', account_id, 'realized_fill', 0, fill_id, order_id,
+                        $2, token_id, (settled_at AT TIME ZONE 'UTC')::date
+                   FROM fills
+                  WHERE account_id=$1 AND trade_id='tr-ex-extra'",
+                &[&account, &sid],
+            )
+            .await
+            .unwrap();
+
+        let err = repo
+            .commit_settlement(&request(account, sid, "tok-ex", ts, 5.0, &base))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, SettlementRepoError::Conflict { .. }),
+            "DB 多出成交必须 Conflict: {err}"
+        );
+    }
+
+    /// P2-01：u64→i64 必须显式检查范围。
+    #[test]
+    fn test_to_ts_rejects_out_of_range() {
+        assert!(matches!(
+            to_ts(u64::MAX),
+            Err(SettlementRepoError::Invalid(_))
+        ));
+        assert!(to_ts(1_700_000_000).is_ok());
+    }
+
+    /// P2-03 / P2-04：结算投影的订单字段与状态语义。
+    #[tokio::test]
+    async fn test_projected_order_status_and_exchange_id() {
+        let Some(repo) = test_repo().await else {
+            return;
+        };
+        let account = "acct-d1-orderproj";
+        let facts = vec![fact(account, "tr-op", "cli-op", "tok-op", 0.5, 10.0)];
+        repo.commit_settlement(&request(
+            account,
+            "stl-op",
+            "tok-op",
+            1_700_007_000,
+            5.0,
+            &facts,
+        ))
+        .await
+        .unwrap();
+
+        let row = repo
+            .pool()
+            .get()
+            .await
+            .unwrap()
+            .query_one(
+                "SELECT status, requested_size::text AS r, filled_size::text AS f,
+                        remaining_size::text AS rem, exchange_order_id
+                   FROM orders WHERE platform='polymarket' AND client_order_id='cli-op'",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, String>("status"), "filled");
+        assert_eq!(row.get::<_, String>("r"), "10.000000");
+        assert_eq!(row.get::<_, String>("f"), "10.000000");
+        assert_eq!(row.get::<_, String>("rem"), "0.000000");
+        assert_eq!(row.get::<_, String>("exchange_order_id"), "ex-tr-op");
+
+        // 同 client_order_id 但 exchange_order_id 不同 → Conflict（P2-04）。
+        let mut second = fact(account, "tr-op-2", "cli-op", "tok-op", 0.5, 10.0);
+        second.exchange_order_id = "ex-other".into();
+        let err = repo
+            .commit_settlement(&request(
+                account,
+                "stl-op-2",
+                "tok-op",
+                1_700_007_001,
+                5.0,
+                &[second],
+            ))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SettlementRepoError::Conflict { .. }), "{err}");
+        assert_eq!(
+            repo.query_state(account, "stl-op-2").await.unwrap(),
+            SettlementStatus::Missing
+        );
+    }
+
+    /// P0-01：同 token 不同 settlement_id 必须 fail-closed。
+    #[tokio::test]
+    async fn test_different_settlement_same_token_is_rejected() {
+        let Some(repo) = test_repo().await else {
+            return;
+        };
+        let account = "acct-r6-token";
+        let ts = 1_700_008_000;
+        let f1 = vec![fact(account, "tr-tok-1", "cli-tok-1", "tok-r6", 0.5, 10.0)];
+        repo.commit_settlement(&request(account, "stl-r6-a", "tok-r6", ts, 5.0, &f1))
+            .await
+            .unwrap();
+
+        // 同一 token、不同 settlement_id、不同 fill 集合。
+        let f2 = vec![fact(account, "tr-tok-2", "cli-tok-2", "tok-r6", 0.5, 2.0)];
+        let err = repo
+            .commit_settlement(&request(account, "stl-r6-b", "tok-r6", ts + 1, 1.0, &f2))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SettlementRepoError::Conflict { .. }), "{err}");
+        assert_eq!(
+            repo.query_state(account, "stl-r6-b").await.unwrap(),
+            SettlementStatus::Missing
+        );
+    }
+
+    /// P1-08：effect 与 settlement 的关联被破坏时必须 Conflict。
+    #[tokio::test]
+    async fn test_already_applied_rejects_effect_link_mismatch() {
+        let Some(repo) = test_repo().await else {
+            return;
+        };
+        let account = "acct-d1-link";
+        let sid = "stl-link";
+        let ts = 1_700_005_200;
+        let base = vec![fact(account, "tr-link", "cli-link", "tok-link", 0.5, 10.0)];
+        repo.commit_settlement(&request(account, sid, "tok-link", ts, 5.0, &base))
+            .await
+            .unwrap();
+
+        repo.pool()
+            .get()
+            .await
+            .unwrap()
+            .execute(
+                "UPDATE settlements SET accounting_effect_id='eff-bogus'
+                  WHERE account_id=$1 AND settlement_id=$2",
+                &[&account, &sid],
+            )
+            .await
+            .unwrap();
+
+        let err = repo
+            .commit_settlement(&request(account, sid, "tok-link", ts, 5.0, &base))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, SettlementRepoError::Conflict { .. }),
+            "effect 关联损坏必须 Conflict: {err}"
+        );
+    }
+
+    /// P1-14：DB 数值按字段精度（6 位小数）落库，舍入稳定。
+    #[tokio::test]
+    async fn test_numeric_precision_is_field_scaled_in_db() {
+        let Some(repo) = test_repo().await else {
+            return;
+        };
+        let account = "acct-d1-precision";
+        let mut f = fact(
+            account, "tr-prec", "cli-prec", "tok-prec", 0.1234567, 1.23456789,
+        );
+        f.limit_price = 0.1234567;
+        f.fee = 0.0000004;
+        repo.commit_settlement(&request(
+            account,
+            "stl-prec",
+            "tok-prec",
+            1_700_005_300,
+            0.111111111,
+            &[f],
+        ))
+        .await
+        .unwrap();
+
+        let client = repo.pool().get().await.unwrap();
+        let fill = client
+            .query_one(
+                "SELECT filled_price::text AS p, size::text AS s, fee::text AS f,
+                        limit_price::text AS l
+                   FROM fills WHERE account_id=$1 AND trade_id='tr-prec'",
+                &[&account],
+            )
+            .await
+            .unwrap();
+        assert_eq!(fill.get::<_, String>("p"), "0.123457");
+        assert_eq!(fill.get::<_, String>("s"), "1.234568");
+        assert_eq!(fill.get::<_, String>("f"), "0.000000");
+        assert_eq!(fill.get::<_, String>("l"), "0.123457");
+
+        let effect = client
+            .query_one(
+                "SELECT pnl_delta::text AS pnl, outcome::text AS o
+                   FROM accounting_effects WHERE account_id=$1 AND settlement_id='stl-prec'",
+                &[&account],
+            )
+            .await
+            .unwrap();
+        assert_eq!(effect.get::<_, String>("pnl"), "0.111111");
+        assert_eq!(effect.get::<_, String>("o"), "1.0000");
+    }
+
+    /// P1-09：重复 `trade_id` 的冲突比较必须覆盖 limit_price / filled_at / fee_rate_bps。
+    #[tokio::test]
+    async fn test_duplicate_trade_conflict_covers_limit_price() {
+        let Some(repo) = test_repo().await else {
+            return;
+        };
+        let account = "acct-d1-dupfields";
+        let ts = 1_700_005_400;
+        let base = vec![fact(
+            account,
+            "tr-dup-f",
+            "cli-dup-f",
+            "tok-dup-f",
+            0.5,
+            10.0,
+        )];
+        repo.commit_settlement(&request(account, "stl-dup-a", "tok-dup-f", ts, 5.0, &base))
+            .await
+            .unwrap();
+
+        // 删除首笔 effect，隔离“同 token 多 settlement_id”守卫，专测 fill 字段冲突。
+        repo.pool()
+            .get()
+            .await
+            .unwrap()
+            .execute(
+                "DELETE FROM accounting_effects
+                  WHERE account_id=$1 AND settlement_id='stl-dup-a'",
+                &[&account],
+            )
+            .await
+            .unwrap();
+
+        // 同 trade_id、不同 limit_price（唯一索引命中既有 fill → 字段冲突）。
+        let mut changed = base.clone();
+        changed[0].limit_price = 0.6;
+        changed[0].filled_at = 1_700_001_999;
+        let err = repo
+            .commit_settlement(&request(
+                account,
+                "stl-dup-b",
+                "tok-dup-f",
+                ts + 1,
+                5.0,
+                &changed,
+            ))
+            .await
+            .unwrap_err();
+        match err {
+            SettlementRepoError::Conflict { reason, .. } => {
+                assert!(
+                    reason.contains("limit_price") || reason.contains("filled_at"),
+                    "冲突原因必须指出关键字段: {reason}"
+                );
+            }
+            other => panic!("应返回 Conflict，实际: {other}"),
+        }
+        assert_eq!(
+            repo.query_state(account, "stl-dup-b").await.unwrap(),
+            SettlementStatus::Missing,
+            "冲突必须整笔回滚"
+        );
+    }
+}

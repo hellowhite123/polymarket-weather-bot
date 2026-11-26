@@ -1014,7 +1014,7 @@ pub fn build_recovery_plan(
             Some(ts) => {
                 // P1-030：取该订单的**全部** trades（多笔 partial fill），
                 // 每笔生成一个 MarkOrderFilled 动作——恢复时由 `on_market_trade`
-                // 的 `apply_fill` 增量累加 + `claim_trade` 按 trade_id 幂等去重，
+                // 的 `apply_fill` 增量累加 + `record` 按 trade_id 原子幂等去重，
                 // 而非旧实现只取第一笔、丢失后续成交量。
                 let matched = find_trades_for_order(order_id, ts);
                 if matched.is_empty() {

@@ -23,7 +23,10 @@
 
 pub mod daemon;
 pub mod executor;
+pub mod fill_identity;
+pub mod fill_projection;
 pub mod fill_records;
+pub mod fill_wal;
 pub mod hot_wallet;
 pub mod http_fast;
 pub mod latency;
@@ -32,10 +35,14 @@ pub mod market_events;
 pub mod mempool;
 pub mod nonce_manager;
 pub mod order_state;
+#[cfg(test)]
+pub mod pg_test_support;
 pub mod presign;
 pub mod risk_engine;
 pub mod rpc_pool;
+pub mod settlement_repo;
 pub mod signing_cache;
+pub mod startup_gate;
 pub mod state_sync;
 pub mod trading_gate;
 pub mod tx_lifecycle;

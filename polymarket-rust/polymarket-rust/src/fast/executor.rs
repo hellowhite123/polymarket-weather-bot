@@ -26,7 +26,7 @@ use crate::clob::client::{ClobClient, ClobConfig};
 use crate::clob::constants::get_exchange_address;
 use crate::clob::error::{ClobError, ClobResult};
 use crate::clob::signing::sign_order;
-use crate::fast::fill_records::{FillLedger, FillRecord};
+use crate::fast::fill_records::FillLedger;
 use crate::fast::hot_wallet::HotWalletCache;
 use crate::fast::http_fast::warmup;
 use crate::fast::latency::{LatencyTracker, OrderLatency, Stage, StageTimer};
@@ -300,9 +300,18 @@ impl FastExecutor {
         // 2. 预热 EIP-712 域分隔符（4 种 chain×negRisk 组合）
         signing_cache::prewarm_domains();
 
-        // 3. 预热 HTTP/2 连接（消除 3 RTT）
+        // 3. 预热 HTTP/2 连接（消除 3 RTT）。失败可降级（仅影响首单延迟），
+        //    但必须显式记录，不得静默忽略（P2-08）。
         let host = self.client.config_host().to_string();
-        let _ = warmup(self.client.http_client(), &host).await;
+        let warm = warmup(self.client.http_client(), &host).await;
+        if !warm.ok {
+            tracing::warn!(
+                "HTTP warmup 未成功（降级：首单可能多 1-3 RTT）host={} detail={} elapsed={:?}",
+                warm.host,
+                warm.detail,
+                warm.elapsed
+            );
+        }
 
         // 4. 解锁热钱包（消除后续下单的 PBKDF2）
         self.hot.prewarm(address, password)?;
@@ -517,27 +526,15 @@ impl FastExecutor {
             tt.register(entry);
         }
 
-        // --- ★ FillLedger: 记录完整成交记录（下单时间/成交时间/价格/数量/滑点/手续费）---
-        if let Some(ref ledger) = self.fill_ledger {
-            if resp.success && !resp.orderID.is_empty() {
-                let filled_price = if !resp.makingAmount.is_empty() && !resp.takingAmount.is_empty()
-                {
-                    resp.makingAmount.parse::<f64>().unwrap_or(0.0)
-                        / resp.takingAmount.parse::<f64>().unwrap_or(1.0)
-                } else {
-                    params.price
-                };
-                let mut rec = FillRecord::new(
-                    resp.orderID.clone(),
-                    params.token_id.clone(),
-                    params.side.as_str().to_string(),
-                    params.price,
-                    params.size,
-                );
-                // 手续费：fee_rate_bps 默认 0（Polymarket 天气盘 0 fee）
-                rec.mark_filled(filled_price, 0.0);
-                ledger.record(rec);
-            }
+        // --- ★ FillLedger：下单占位不构成成交 ---
+        // FR-001/FR-005：本路径只有交易所订单 ID，没有 `trade_id`（真实成交身份）。
+        // 禁止以空 `trade_id` 伪造成交；真实成交经 `ExecutionService::on_market_trade`
+        // （携带 `trade_id`）入账。占位语义待 FR-005 单独裁决。
+        if self.fill_ledger.is_some() {
+            tracing::debug!(
+                "executor: 跳过下单占位 FillLedger 写入（缺少 trade_id）order_id={}",
+                resp.orderID
+            );
         }
 
         lat.set_total(root.elapsed());
