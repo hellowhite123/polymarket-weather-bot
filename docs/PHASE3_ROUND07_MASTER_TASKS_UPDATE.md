@@ -19,11 +19,12 @@
 
 ### M-R7-002【P0｜前置，无代码】DACL 修复 + 全量 commit
 
-- Status: IN_PROGRESS（DACL 已修复 + 独立终验完成 2026-11-26；剩余动作仅 commit）
-- Goal: ~~4 个 DACL 损坏文件恢复可读~~（已完成，终验对拍差异为零）；Round 06/07 全部整改入库
+- Status: **DONE（2026-11-26，审计方验收）**
+- Goal: ~~4 个 DACL 损坏文件恢复可读~~（已完成，终验对拍差异为零）；~~Round 06/07 全部整改入库~~（已完成，6 个分项 commit）
 - Allowed: 无代码改动；仅 git add 分项提交
-- Forbidden: `git reset/clean/rebase`、`git add .` 盲加、借 commit 关闭任何 Finding
-- Acceptance: `git status` 清零；`cargo check` 通过；~~独立审查方复读 4 文件~~（已完成 2026-11-26）
+- Forbidden: `git reset/clean/rebase`、`git add .` 盲加、借 commit 关闭任何 Finding（未违反）
+- Acceptance 验收记录：~~`git status` 清零~~ ✅；~~`cargo check` 通过~~ ✅（exit 0，2026-11-26）；~~独立审查方复读 4 文件~~ ✅（终验 §1b，对拍一致）
+- Commit 链：baafa6e（迁移+测试）→ a692590（Rust 源码）→ 92d0cb5（台账）→ c47b593（Round 06/07 文档）→ 90bed15（历史批次）→ 9efbef1（独立审计交付）
 
 ### M-R7-003【P1】WAL append/fsync 失败 → 持久 Halt
 

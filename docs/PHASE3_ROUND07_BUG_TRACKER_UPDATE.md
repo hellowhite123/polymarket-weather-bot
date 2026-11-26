@@ -33,11 +33,11 @@
 - 证据：旁路（diff 归档 6613-6624）
 - 解除条件：M-R7-005a 字符集校验 + 碰撞测试
 
-### R7-REV-006｜P0（审计基础设施）｜OPEN（部分缓解）
+### R7-REV-006｜P0（审计基础设施）｜VERIFIED（2026-11-26，审计方判定）
 
-- **~~4 文件 DACL 损坏~~ 已修复（2026-11-26 用户 takeown/icacls）+ 独立终验对拍一致（差异为零）；Round 06/07 全部未提交维持**
-- 证据：直读（icacls 拒绝→修复后 4 文件全文直读）；git status（HEAD 2026-10-19）
-- 解除条件：~~用户 takeown/icacls → 文件可读 → 与 diff 归档一致性核验~~ **前三步已完成** → commit 入库（剩余唯一动作）
+- **DACL 损坏已修复（takeown/icacls）+ 终验对拍差异为零 + Round 06/07 全部整改 commit 入库（6 个分项 commit，2026-11-26）**
+- 证据三重：① 源码证据——4 文件全文直读（终验 §1b）；② 测试/构建证据——`cargo check --workspace --all-targets` exit 0（2026-11-26）；③ 路径证据——`git status` 清零，HEAD 9efbef1，6 个分项 commit 链
+- 判定人：旺财（WorkBuddy，独立审计方，非实施者）——符合 VERIFIED 红线
 
 ### R7-REV-007｜P1｜OPEN（= P0-02 组成部分）
 
@@ -91,7 +91,7 @@
 
 ## 四、汇总统计（本轮审计后）
 
-- P0：OPEN 2（R7-REV-001 + R7-REV-006 后者部分缓解：DACL/终验已解除，未提交 Git 维持）
+- P0：OPEN 1（R7-REV-001）；VERIFIED 1（R7-REV-006，2026-11-26 审计方判定：DACL 修复+终验一致+入库三证据齐全）
 - P1：OPEN 3（R7-REV-003/004/007）；BLOCKED 维持：P0-02（部分）/P0-03/P1-02/P1-13
 - P2：OPEN 5（R7-REV-005/008/009/010/011）
 - FIXED_PENDING_REVIEW 维持 22 项（独立审计支持 P0-01/P1-01/P1-05 的修复有效性证据，均不可升 VERIFIED）

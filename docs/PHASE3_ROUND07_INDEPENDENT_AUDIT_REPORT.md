@@ -57,7 +57,7 @@
 | R7-REV-003 | P1 | OPEN | WAL append/fsync 失败路径只做**内存** halt（service.rs:1198-1208），非 Conflict 路径不持久化 Halt；重启后 Halt 丢失、该笔成交永久缺失 |
 | R7-REV-004 | P1 | OPEN | WAL 轮转饱和后无条件覆盖最旧归档、不查投影水位（fill_wal.rs:589-632）；`cleanup_projected_archives` 生产零调用；未投影事实可被轮转丢弃 |
 | R7-REV-005 | P2 | OPEN | `effect_identity()` 用 `\|` 拼接 + sha256 截断（settlement_repo.rs），无字符集校验/长度前缀/碰撞测试，与 Digest v2 编码原则不一致 |
-| R7-REV-006 | **P0（审计基础设施）** | OPEN（部分缓解） | ~~4 文件 DACL 损坏不可读~~ **已修复并完成直读终验（2026-11-26，对拍一致）**；但 Round 06/07 仍全部未提交 Git、无受版本保护副本——"未提交"部分维持 P0，待 commit |
+| R7-REV-006 | **P0（审计基础设施）** | VERIFIED（2026-11-26） | DACL 已修复 + 直读终验对拍一致 + Round 06/07 已分 6 个 commit 入库（baafa6e…9efbef1，git status 清零，cargo check exit 0）——三证据齐全，审计方判定 |
 | R7-REV-007 | P1 | OPEN | `reconcile_token_completeness` 仅测试调用、生产零接线；`Lagged(n)` 丢弃事件仅靠不还原逐笔成交的 StateSync 兜底（P0-02 完整性缺口的直接证据链） |
 | R7-REV-008 | P2 | OPEN | `fill_projection.rs` 已存在 fill 的冲突校验不比较 `limit_price`/`fee_rate_bps`/`direction`/`filled_at`（settlement 路径比较 11 字段，投影路径仅 8） |
 | R7-REV-009 | P2 | OPEN | `CHECKSUMS.txt` 中 `0001_init.up.sql` 登记值（7aacb461…）与实际 SHA-256（e1402c25…）不符；其余 5 文件全部吻合（已排除 EOL 干扰） |

@@ -219,7 +219,7 @@ settlement_id 真实字符集（待上游 P0-03 材料）。
 ## R7-REV-006：4 个核心文件 DACL 损坏不可读 + Round 06/07 全部整改未提交版本控制
 
 - 严重等级：**P0（审计基础设施 / 工程治理）**
-- 当前状态：**OPEN（部分缓解：DACL 已修复 + 终验完成 2026-11-26；"未提交 Git"部分维持，等待 commit）**
+- 当前状态：**VERIFIED（2026-11-26 审计方判定：DACL 已修复 + 终验对拍差异为零 + Round 06/07 全部 commit 入库，三证据齐全；判定人旺财，非实施者）**
 - 涉及文件：`fill_identity.rs`、`settlement_repo.rs`、`startup_gate.rs`、`pg_test_support.rs`（DACL）；整个工作区（未提交）
 - 是否影响实盘：间接但重大
 
