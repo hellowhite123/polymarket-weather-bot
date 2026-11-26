@@ -98,7 +98,7 @@ settlement_repo.rs 已于 2026-11-26 完成直读终验（与旁路结论一致�
 ## R7-REV-003：WAL append/fsync 失败路径只做内存 Halt，不持久化
 
 - 严重等级：**P1**
-- 当前状态：**OPEN**
+- 当前状态：**FIXED_PENDING_REVIEW（T-02 主体复审通过；MemoryOnly 处置已裁决 DEC-0007，待实施后收尾）**
 - 涉及文件：`src/grpc/service.rs`、`src/fast/fill_wal.rs`
 - 涉及函数：`on_market_trade`（WAL 失败分支）、`halt_persisted`
 - 是否影响实盘：**是（资金事实恢复路径）**
@@ -147,7 +147,7 @@ if let Some(wal) = self.fill_wal.as_ref() {
 ## R7-REV-004：WAL 归档轮转不检查投影水位；安全清理函数生产零调用
 
 - 严重等级：**P1**（触发条件较远但违反"未投影数据不得清理"红线）
-- 当前状态：**OPEN**
+- 当前状态：**VERIFIED（2026-11-26 晚复审：T-03 fail-closed 拒轮转 + 独立复跑测试通过）**
 - 涉及文件：`src/fast/fill_wal.rs`
 - 涉及函数：`rotate_locked_if_needed`、`cleanup_projected_archives`
 - 是否影响实盘：是（长期运行后）
@@ -181,7 +181,7 @@ if let Some(wal) = self.fill_wal.as_ref() {
 ## R7-REV-005：effect_identity() 使用 `|` 分隔符编码，无字符集校验与碰撞测试
 
 - 严重等级：**P2**
-- 当前状态：**OPEN**
+- 当前状态：**VERIFIED（2026-11-26 晚复审：T-06 字符集校验 + 反例测试，独立复跑通过；编码原则不一致部分按原建议不强制改编码）**
 - 涉及文件：`src/fast/settlement_repo.rs`
 - 涉及函数：`effect_identity`
 - 是否影响实盘：间接（当前用途碰撞后果有限）
@@ -336,7 +336,7 @@ settlement_id 真实字符集（待上游 P0-03 材料）。
 ## R7-REV-009：Migration CHECKSUMS 登记值与文件实际哈希不符（0001_init.up.sql）
 
 - 严重等级：**P2**（schema 治理）
-- 当前状态：**OPEN**
+- 当前状态：**VERIFIED（2026-11-26 晚复审：T-05 修正登记值 + 审计方独立复算 e1402c25… 与 manifest 一致 + 对拍脚本 6/6 通过）**
 - 涉及文件：`db/migrations/CHECKSUMS.txt`、`db/migrations/0001_init.up.sql`
 - 是否影响实盘：否（治理）
 
@@ -435,3 +435,28 @@ production 漏配开关的行为测试（显式告警或拒绝启动）。
 | P1-05（Early/Recovery Gate） | 证据支持 fail-closed；production 无法 READY | 【旁路→终验】REQUIRED_STEPS 3 项恒 Unavailable；【直读】server.rs:450-470 |
 | P1-13（TLS） | BLOCKED 维持 | NoTls 硬编码：fill_projection.rs:16,106；settlement_repo.rs【旁路→终验，NoTls 于 :141-144 实见】同 |
 | 测试 520 passed | **待验证**（本轮未复跑；PG 测试静默 SKIP 需门禁化） | fill_projection.rs:404-407 等 SKIP 模式 |
+
+---
+
+# 第二轮复审记录（2026-11-26 晚，审计方：旺财）
+
+OpenCode 按 `OPENCODE_REMEDIATION §0` 执行 T-02/T-03/T-05/T-06 并提交（92a4986/17ef82e/f84b30d/61ae84f + f9cf7ef 台账）。审计方独立复审结论：
+
+| Finding | 实施 | 审计方独立验证 | 判定 |
+|---|---|---|---|
+| R7-REV-003 | T-02：WAL 失败分支改调 `halt_persisted`（service.rs:1196-1215），新增 `test_wal_failure_persists_durable_halt`（真实 PG，失败即 panic 不 SKIP） | ① diff 直读：失败分支 durable Halt 落库 + MemoryOnly 仅告警；② 独立复跑该测试 vs 本机 PG 17.11@55433 → **1 passed**；③ 待办：MemoryOnly 处置已由 DEC-0007 裁决（进程优雅退出 + sidecar 痕迹），实施后本 Finding 可关闭 | FIXED_PENDING_REVIEW |
+| R7-REV-004 | T-03：轮转前检查 `.max_archives` 存在即拒绝（`WalAppendError::Io("归档饱和…")`），测试覆盖饱和拒写/事实完整/清理后恢复 | ① diff 直读：检查位于 fsync 后、rename 前，位置正确；② 独立复跑 `test_wal_rotation_refuses_to_overwrite_unprojected_archive` → **ok**；③ 残余"自动清理接线"属 MT-P3-04 投影水位方案，不在本 Finding 范围 | **VERIFIED** |
+| R7-REV-005 | T-06：`validate_identity_charset` 拒绝 `\|`/控制字符（settlement_repo.rs:788-796），5 组反例 + 正常值放行测试 | ① diff 直读：校验挂在 `validate_request` 对 3 个字符串身份字段生效（数值字段不可能含分隔符，防护完备）；② 独立复跑 `test_validate_request_rejects_ambiguous_identity_fields` → **1 passed** | **VERIFIED** |
+| R7-REV-009 | T-05：CHECKSUMS.txt 0001 登记值改为 e1402c25…；新增纯标准库对拍脚本（登记值/文件集合双向核对） | ① 审计方独立复算 0001 SHA-256 = `e1402c25…` 与 manifest **MATCH**；② `python db/tests/test_migration_checksums.py` → **OK 6/6** | **VERIFIED** |
+
+**裁决（DECISIONS.md DEC-0007/0008）**：
+1. **DEC-0007**：`halt_persisted` 返回 MemoryOnly 时进程必须优雅退出（非零退出码）+ best-effort 本地 sidecar 痕迹——资金审计链完整性优先于进程可用性。T-02 按此收尾。
+2. **DEC-0008**：投影路径 `num()` 统一复用 `quantize`（half-away-from-zero），废弃 `format!("{:.6}")` half-even——消除恢复路径 Conflict+Halt 的舍入分歧。T-04 按此实施。
+3. **T-01（R7-REV-001）仍 BLOCKED**：需用户业务证据（同 token 单结算场景确认 / settlement_id 样本 / orders 多账户预期），见下。
+
+**待用户提供（Q3，转发自 OpenCode T-00 调查 + 审计方 Q2/Q5）**：
+- 同一 token 是否存在合法多结算场景（重新挂牌/争议改判/分批结算）？若无书面证据，维持"同 token 单结算"假设，T-01 按 advisory lock + 并发测试实施（不加唯一约束）。
+- settlement_id 上游样本（字段格式、字符集、唯一性/重放语义）——P0-03 依赖。
+- 多账户共用 client_order_id 是否预期发生？决定 R7-REV-010 是否升 P1 并做 migration 0005。
+
+复审人：旺财（WorkBuddy），判定均基于独立复跑/复算，未引用实施者自报结果。

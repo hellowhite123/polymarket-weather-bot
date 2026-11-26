@@ -54,13 +54,13 @@
 |---|---|---|---|
 | R7-REV-001 | **P0** | OPEN | 同 token 双 settlement_id 守护为事务内 check-then-act，无 DB 级约束/锁；指令要求的并发测试缺失（现有并发测试只测同一 settlement_id） |
 | R7-REV-002 | P1（实盘阻断） | BLOCKED | `feeRateBps` 在解析层可得却被 TradeEvent 转换丢弃（market_events.rs:483-497），`fee: 0.0` 硬编码；P1-02 维持 BLOCKED 且证据更实 |
-| R7-REV-003 | P1 | OPEN | WAL append/fsync 失败路径只做**内存** halt（service.rs:1198-1208），非 Conflict 路径不持久化 Halt；重启后 Halt 丢失、该笔成交永久缺失 |
-| R7-REV-004 | P1 | OPEN | WAL 轮转饱和后无条件覆盖最旧归档、不查投影水位（fill_wal.rs:589-632）；`cleanup_projected_archives` 生产零调用；未投影事实可被轮转丢弃 |
-| R7-REV-005 | P2 | OPEN | `effect_identity()` 用 `\|` 拼接 + sha256 截断（settlement_repo.rs），无字符集校验/长度前缀/碰撞测试，与 Digest v2 编码原则不一致 |
+| R7-REV-003 | P1 | FIXED_PENDING_REVIEW（T-02 复审通过，MemoryOnly 处置按 DEC-0007 收尾后关闭） | ~~WAL 失败仅内存 halt~~ 已改 durable Halt（service.rs:1196-1215），独立复跑 PG 测试通过；MemoryOnly 仅告警待收尾 |
+| R7-REV-004 | P1 | **VERIFIED（2026-11-26 晚）** | 轮转饱和 fail-closed 拒写（fill_wal.rs:603-614），独立复跑测试通过；残余清理接线归 MT-P3-04 |
+| R7-REV-005 | P2 | **VERIFIED（2026-11-26 晚）** | 字符集校验 + 5 反例测试（T-06），独立复跑通过；编码风格差异按原建议接受 |
 | R7-REV-006 | **P0（审计基础设施）** | VERIFIED（2026-11-26） | DACL 已修复 + 直读终验对拍一致 + Round 06/07 已分 6 个 commit 入库（baafa6e…9efbef1，git status 清零，cargo check exit 0）——三证据齐全，审计方判定 |
 | R7-REV-007 | P1 | OPEN | `reconcile_token_completeness` 仅测试调用、生产零接线；`Lagged(n)` 丢弃事件仅靠不还原逐笔成交的 StateSync 兜底（P0-02 完整性缺口的直接证据链） |
 | R7-REV-008 | P2 | OPEN | `fill_projection.rs` 已存在 fill 的冲突校验不比较 `limit_price`/`fee_rate_bps`/`direction`/`filled_at`（settlement 路径比较 11 字段，投影路径仅 8） |
-| R7-REV-009 | P2 | OPEN | `CHECKSUMS.txt` 中 `0001_init.up.sql` 登记值（7aacb461…）与实际 SHA-256（e1402c25…）不符；其余 5 文件全部吻合（已排除 EOL 干扰） |
+| R7-REV-009 | P2 | **VERIFIED（2026-11-26 晚）** | 登记值已修正为 e1402c25…（审计方独立复算一致）+ 纯标准库对拍脚本 6/6 |
 | R7-REV-010 | P2 | OPEN | `orders` 唯一键 `(platform, client_order_id)` 不含 `account_id`（0001:182）+ 投影 ON CONFLICT 同键（跨账户同 client_order_id 会挂错订单）；多账户测试覆盖 orders 缺失 |
 | R7-REV-011 | P2 | OPEN | 成交摄取整链路挂在非默认开关 `MARKET_EVENTS_ENABLED=1` 之后（server.rs:669-742）；生产漏配 → 无成交入账（30s StateSync 只对订单/持仓） |
 

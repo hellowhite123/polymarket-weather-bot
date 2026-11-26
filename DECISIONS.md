@@ -43,6 +43,20 @@
 - **Reason**: 防方差爆炸，保留安全边际。
 - **Approved**: 策略层约定
 
+### DEC-0007 — WAL 失败时 durable Halt 落库失败的处置（T-02 / R7-REV-003 收尾）
+
+- **Decision**: `halt_persisted` 返回 `MemoryOnly`（持久化 Halt 写库失败）时，**进程必须优雅退出（非零退出码）**，不得仅记录日志后继续运行；退出前 best-effort 写本地 sidecar 痕迹文件（工作目录下 `halt_sidecar.json`，含 trade_id/原因/时间戳），作为第三重可恢复证据。
+- **Reason**: 内存 Halt 虽已停新单，但若进程被 supervisor 重启，失败事实无任何持久痕迹，成交永久缺失无人知晓——这是 R7-REV-003 的原始缺口；资金审计链完整性优先于进程可用性。
+- **Rejected**: 仅内存 Halt + 继续运行（重启丢失痕迹）；仅启动门禁兜底（halt 未落库则门禁无从拦截）。
+- **Approved**: WorkBuddy 独立审计裁决（2026-11-26），待 Human 追认
+
+### DEC-0008 — 成交金额投影规范化统一为 quantize（T-04）
+
+- **Decision**: 所有持久化路径（WAL Digest / settlement 校验 / fill_projection 投影）的金额文本规范化**统一使用 `fill_identity::quantize`（half-away-from-zero）**；`fill_projection` 的 `num()` 改为复用 quantize，不再使用 `format!("{:.6}")`（half-even）。
+- **Reason**: 0.1234565 / 0.0000005 等中间值下两种舍入结果不同（证据：T04_PRECISION_VERIFICATION），同一事实经不同路径规范化会产生不同文本 → 恢复路径 Conflict+Halt（fail-closed 造成可用性损失）。Digest v2 已确立 quantize 为唯一标准，投影路径必须对齐。
+- **Rejected**: 方案 B（交给 PG 舍入）——比较发生在 Rust 侧规范化文本上，PG 内部精度不改变 Rust 侧分歧。
+- **Approved**: WorkBuddy 独立审计裁决（2026-11-26），待 Human 追认
+
 ---
 
 ## 二、技术约定（已生效，待正式批准归档）

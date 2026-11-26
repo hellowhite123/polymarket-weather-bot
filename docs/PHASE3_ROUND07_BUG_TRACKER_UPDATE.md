@@ -15,23 +15,21 @@
 - 解除条件：M-R7-001 完成（串行化方案 + 两变体并发测试）并独立 VERIFIED
 - 实盘影响：是（准入前置）
 
-### R7-REV-003｜P1｜OPEN
+### R7-REV-003｜P1｜FIXED_PENDING_REVIEW（T-02 复审通过，收尾中）
 
-- **WAL append/fsync 失败仅内存 Halt（service.rs:1198-1208），Halt 不落库；重启后状态与成交双失**
-- 证据：直读；`halt_persisted` 本身 best-effort（service.rs:596-614）
-- 解除条件：M-R7-003 完成 + 故障注入测试（fsync 失败 → `settlement_gate_state.halted=true`）
+- **~~WAL append/fsync 失败仅内存 Halt~~ 已改 durable Halt（service.rs:1196-1215）；审计方独立复跑 `test_wal_failure_persists_durable_halt`（真实 PG 17.11@55433）1 passed**
+- 证据：审计方复审 2026-11-26 晚（diff 直读 + 独立复跑，未引用实施者自报）
+- 收尾项：MemoryOnly 处置按 **DEC-0007** 实施（进程优雅退出 + sidecar 痕迹）后关闭
 
-### R7-REV-004｜P1｜OPEN
+### R7-REV-004｜P1｜VERIFIED（2026-11-26 晚复审）
 
-- **WAL 轮转饱和无条件覆盖最旧归档、不查投影水位；`cleanup_projected_archives` 生产零调用**
-- 证据：直读 fill_wal.rs:589-655；FillProjection 未接线 → 水位不存在
-- 解除条件：M-R7-004（过渡 fail-closed）+ 饱和测试；终态依赖 MT-P3-04
+- **轮转饱和 fail-closed 拒写（fill_wal.rs:603-614）；审计方独立复跑 `test_wal_rotation_refuses_to_overwrite_unprojected_archive` ok**
+- 证据：审计方复审（diff 直读 + 独立复跑）；残余"自动清理接线"归 MT-P3-04，不在本 Finding 范围
 
-### R7-REV-005｜P2｜OPEN
+### R7-REV-005｜P2｜VERIFIED（2026-11-26 晚复审）
 
-- **effect_identity() `|` 拼接编码歧义；无字符集校验/碰撞测试；与 Digest v2 编码原则不一致**
-- 证据：旁路（diff 归档 6613-6624）
-- 解除条件：M-R7-005a 字符集校验 + 碰撞测试
+- **字符集校验 `validate_identity_charset`（settlement_repo.rs:788-796）+ 5 反例测试；审计方独立复跑 1 passed**
+- 证据：审计方复审；编码风格差异（`\|` 拼接 vs 长度前缀）按原审计建议接受，不强制改编码
 
 ### R7-REV-006｜P0（审计基础设施）｜VERIFIED（2026-11-26，审计方判定）
 
@@ -51,11 +49,11 @@
 - 证据：直读 fill_projection.rs:290-348
 - 解除条件：M-R7-006a + 4 反例测试
 
-### R7-REV-009｜P2｜OPEN
+### R7-REV-009｜P2｜VERIFIED（2026-11-26 晚复审）
 
-- **CHECKSUMS.txt 的 0001_init.up.sql 登记值与实际 SHA-256 不符（其余 5 文件吻合；已排除 EOL）**
-- 证据：独立复算（e1402c25… vs 7aacb461…）
-- 解除条件：M-R7-005b 重算更新 + 哈希对拍测试
+- **CHECKSUMS.txt 中 0001_init.up.sql 登记值已修正为 e1402c25…（审计方独立复算一致）；新增纯标准库对拍脚本 6/6 OK**
+- 证据：审计方复审（独立复算 + 脚本运行，2026-11-26 晚）
+- 解除条件：已完成（f84b30d）
 
 ### R7-REV-010｜P2｜OPEN
 
@@ -92,7 +90,8 @@
 ## 四、汇总统计（本轮审计后）
 
 - P0：OPEN 1（R7-REV-001）；VERIFIED 1（R7-REV-006，2026-11-26 审计方判定：DACL 修复+终验一致+入库三证据齐全）
-- P1：OPEN 3（R7-REV-003/004/007）；BLOCKED 维持：P0-02（部分）/P0-03/P1-02/P1-13
-- P2：OPEN 5（R7-REV-005/008/009/010/011）
+- P1：OPEN 2（R7-REV-007 + R7-REV-003 收尾中）；VERIFIED 1（R7-REV-004）；BLOCKED 维持：P0-02（部分）/P0-03/P1-02/P1-13
+- P2：OPEN 3（R7-REV-008/010/011）；VERIFIED 2（R7-REV-005、R7-REV-009，2026-11-26 晚复审）
 - FIXED_PENDING_REVIEW 维持 22 项（独立审计支持 P0-01/P1-01/P1-05 的修复有效性证据，均不可升 VERIFIED）
+- 第二轮复审（2026-11-26 晚）：OpenCode 执行 T-02/T-03/T-05/T-06（92a4986/17ef82e/f84b30d/61ae84f/f9cf7ef）；审计方独立复跑 3 项新测试全部通过 + 独立复算 checksum MATCH；DEC-0007（MemoryOnly 进程退出）/DEC-0008（quantize 统一）已裁决，T-01 仍 BLOCKED 待用户业务证据
 - **LIVE = NO-GO 维持；最终判定 CHANGES_REQUESTED**
