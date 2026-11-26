@@ -164,10 +164,10 @@
 
 **结论**：**不得**沿用普通订单/成交的 fail-open 异步 Writer。结算会计必须走**专用、同步等待 COMMIT** 的持久化服务。`[INFERENCE]` 依据：v7 §5.6 Q1/Q3/Q4（COMMIT 是唯一 durable boundary）+ `trading_database_design.md:92`（审计通道 fail-open）+ 设计 §10（迟到结算无法正确入桶 → FAIL-CLOSED 停新单）。
 
-- ✅ **HD-2（APPROVED BY HUMAN，2026-10-19）**：裁决采用「`apply_settlement` **异步协程内同步等待 PG D1 事务 COMMIT**」，**不引入**额外异步结算队列（降低复杂度）。实现：新增 `SettlementAccountingRepo`（专用），`apply_settlement` 走：
-  `derive/attach settlement_id → BEGIN → canonical conflict check → INSERT accounting_effects → UPDATE settlements(status=ACCOUNTED, pnl_delta, accounting_effect_id) → COMMIT → 返回 committed pnl_delta`。
+- ✅ **HD-2（2026-10-19；2026-10-21 Round 06 校准）**：`apply_settlement` 在异步协程内**同步等待 PG D1 `COMMIT`**，**暂不新增独立 Settlement spool**（Round 06 裁决 11）。Fill 事实源采用 **Fill WAL（append + fsync）+ PG `fills` 投影 + 交易所对账（B + A + C）**。实现：新增 `SettlementAccountingRepo`（专用），`apply_settlement` 走：
+  `derive/attach settlement_id → BEGIN → canonical conflict check → INSERT accounting_effects → UPDATE settlements(status=ACCOUNTED, pnl_delta, accounting_effect_id) → UPSERT fills → COMMIT → 返回 committed pnl_delta`。
 - 与「同步下单热路径零 DB I/O」不冲突：结算事件频率远低于下单，且**正确性优先于延迟** `[INFERENCE]`。
-- **不得**以「异步 Writer + durable queue」替代，除非能给出**可证明**的 durable queue 语义（当前仓库**无**该队列：`spill`/`db_writer` 均为 DOC-ONLY `[SOURCE]`）。若 Human 选异步，必须补 DCR + 明确队列持久化与 ACK 语义（HD-2 备选）。
+- **不得**以普通订单/成交 fail-open Writer 替代 Settlement D1；Fill WAL 必须按 `DCR-001-B2-durable-persistence.md` §11 满足每笔 Fill `append + fsync`、启动严格校验回放与对账完整性 fail-closed。
 
 ### V2.2.2 durable boundary = PostgreSQL `COMMIT`（问题 2）
 
@@ -488,11 +488,21 @@
 - **验收**：Poller 不改 FillLedger；事件到达后事实落账；PnL 入 RiskEngine 并影响投影；重复不双计；`cargo test` 全绿（区分基线）。**产物**：R4-1/R4-2。**回滚**：revert 提交。**退出**：独立审查 + P0-RISK-004 重新定级。
 - **未解决风险**：`SettlementEvent` 扩展为 **Rust 内部结构体**（HD-6b 已批准，不改 Proto）；若未来确需触及 Proto/gRPC 则另需授权。
 
-### Phase 3 — PostgreSQL 结算 D1 事务与幂等 repo
-- **目标**：实现 `SettlementAccountingRepo`（D1 双表同事务 + canonical conflict）；注入式 `settlement_id`（test-only）。**非目标**：生产写入、UMA 接入。
-- **前置**：Phase 1；HA-006 选型；DDL 建议 A-1/A-2 决策。**允许文件**：新增 `fast/settlement_persist*.rs`（或 `db/` 模块）+ `Cargo.toml`（新增 DB 依赖）+ `db/tests/`。**Human 授权**：**是**（含依赖 + 架构）。
-- **验收**：v7 §14.1/14.2/14.6/14.7/14.12 在真 PG 复跑；`effect_count==1`；I1–I3。**产物**：repo + 迁移（若批）。**回滚**：revert + 移除依赖。**退出**：独立审查。
-- **未解决风险**：DDL 变更需新迁移；`settlement_id` 生产值仍 BLOCKED。
+### Phase 3 — Fill 事实源（WAL + PG 投影 + 对账）与 PostgreSQL D1 结算事务
+- **目标**：实现 `FillWal`（每笔成交 append + fsync、启动校验、幂等重放、冲突检测、轮转与受控清理）+ `poll_trades` 游标分页与去重修复（MT-P3-01）；实现订单方向持久化与 PG `fills` 幂等 UPSERT（MT-P3-02）；实现 `SettlementAccountingRepo` D1 事务与 Preview/Commit 分离（MT-P3-03）；实现启动恢复与 Ready/Halt 门禁（MT-P3-04）。**暂不新增独立 Settlement spool**；Repo 接受 opaque `settlement_id`，POC-3 前生产 D1 写入保持 fail-closed 禁用。
+- **非目标**：推导/硬编码生产 `settlement_id`；接 UMA；P0-RISK-003 FIFO 实现；订单簿跨重启恢复。P0-RISK-001 仍 PARTIAL，Phase 3 完成不解封 LIVE。
+- **前置**：Phase 1；HA-006/HD-10 已冻结；DCR-001 §11（2026-10-21 校准）已由 Human 批准；D1 生产接线仍依赖 POC-3。
+- **允许文件（Phase 3 扩展批准）**：`Cargo.toml`/`Cargo.lock`；新增 `src/fast/fill_wal.rs`、`src/fast/settlement_repo.rs`；`src/fast/mod.rs`；`src/fast/fill_records.rs`；`src/fast/order_state.rs`（保存/校验 BUY_YES/BUY_NO 方向映射，不改订单状态机语义）；`src/fast/market_events.rs`（`poll_trades` 分页/包装/500 边界修复，不恢复 FillLedger 依赖）；`src/grpc/service.rs`；`src/bin/server.rs`；`db/migrations/0002_*.{up,down}.sql`；`db/tests/test_trading_schema.py` 与 Rust 集成测试；本 DCR 与本计划。**严禁修改 `0001_init.*.sql`、Proto/gRPC 契约、RiskConfig 阈值或交易语义。**
+- **Fill WAL 运维规范（MT-P3-01 同步交付）**：
+  - **格式与边界**：单行 JSONL（`v=1`、单调 `seq`、`payload`、`sha256`），记录必须以 `\n` 结尾；任何截断、非 UTF-8、版本不符、序号跳号或 SHA-256 不匹配均在启动校验时 fail-closed 拒绝。
+  - **稳定身份与冲突检测**：以 `(account_id, trade_id)` 为唯一成交身份；完全相同记录重放幂等跳过，价格/数量/方向/费用/订单/标的任一不一致立即报 `ConflictingDuplicate` 并阻断恢复。
+  - **权限与目录**：生产路径建议置于进程专属数据目录（如 `./data/wal/fills.wal`，Unix 权限 `0600` / 目录 `0700`，Windows 仅服务账户 ACL 可读写）。
+  - **轮转、保留与安全清理**：单文件达到 `DEFAULT_WAL_MAX_BYTES`（64 MiB）时先 `sync_all` 再滚动重命名为 `.1 .. .32`；**仅当归档文件内最大 `seq <= durable_projected_seq`（已确认投影进 PG）时**，才允许 `cleanup_projected_archives(durable_projected_seq)` 清理旧归档，严禁删除尚未完成 PG 投影的归档。
+  - **能力边界**：WAL 不恢复从未到达本进程的远端成交；必须由 `reconcile_token_completeness` 结合 `(account_id, token_id)` 水位与交易所分页成交比对，发现缺口或查询失败一律返回 `Gap`/`Unknown` 并 fail-closed。
+- **DDL 演进**：仅新增 `0002`（按职责分阶段审查）；不得保留已废弃的 `spool_entry_id`。
+- **验收**：WAL fsync/磁盘满/截断/checksum/重复重放/冲突检测与 `poll_trades` 分页/包装/游标/500 边界测试通过；真实 PostgreSQL 上并发 D1 恰一笔 effect；同 ID 同 canonical payload no-op、冲突 payload 拒绝；COMMIT 前回滚无痕迹；COMMIT 后内存投影只应用一次。
+- **产物**：`fill_wal` + `settlement_repo` + Preview/Commit + `0002` migration + PG 测试/运行报告。**回滚**：逐项 revert Phase 3 提交；已写 WAL 在完成 PG 投影或人工取证备份前不得删除。**退出**：独立审查通过。
+- **未解决风险**：POC-3 未完成前生产 D1 写禁用；历史/外部 fill 如无可验证订单方向或 DB 主记录则拒绝 D1 并 halt，不伪造关联。
 
 ### Phase 4 — DCR-001 修订 + 启动恢复 + 持久 Halt
 - **目标**：`SettlementRecovery`（Ready 前重建 daily_pnl/未完成项）+ 持久 Halt + Ready 门禁。**非目标**：OrderStore 持久化（仍方案 A）。
@@ -534,7 +544,7 @@
 | ID | 决策项 | 裁决结果（APPROVED BY HUMAN 2026-10-19） | 关联 |
 |---|---|---|---|
 | **HD-1** | 通道分离 | **批准**：结算走 fail-closed 同步持久化；订单/成交走 fail-open 异步审计 | §V2.2.1 |
-| **HD-2** | 执行模型 | **裁决采用**：`apply_settlement` 异步协程内**同步等待 PG D1 COMMIT**；**不引入**额外异步结算队列 | §V2.2.1 |
+| **HD-2** | 执行模型 | `apply_settlement` 异步协程内**同步等待 PG D1 COMMIT**；暂不新增独立 Settlement spool（Round 06 裁决 11）；Fill 事实采用本地 Fill WAL + PG 投影 + 对账（DCR-001 §11），普通订单/成交异步 fail-open 审计通道不变 | §V2.2.1 / DCR-001 §11 |
 | **HD-3** | 账本一致性 | **裁决采用**：内存 Preview 试算 → PG D1 COMMIT（同事务 `accounting_effects` + `settlements` + `fills`）→ 内存 Commit + `report_pnl` | §V2.2.3 / §V2.2.3.1 |
 | **HD-4** | 投影恢复 | **批准**：COMMIT 后崩溃靠启动恢复重算当日有效 PnL，不产生第二笔 effect | §V2.2.3 |
 | **HD-5** | 重试与死信 | **批准**：复用 `settlements` 表（`PENDING`/`RETRYABLE` + `idx_settlements_open`）作持久重试队列；超限转 `FAILED` + `system_events(critical)` + `TradingGate::halt` | §V2.2.4 |

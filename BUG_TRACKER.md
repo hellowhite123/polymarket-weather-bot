@@ -18,6 +18,7 @@
 | P0 硬阻塞（延续） | **P0-RISK-002** 结算窗口未注册 + 未知即放行 | 🔴 OPEN（见二-F） |
 | P0 硬阻塞（新登记） | **P0-RISK-003** 盘中平仓（SELL Fill）Realized PnL 缺失 | 🔴 OPEN（2026-10-17 新登记；先设计，**不混入 M1**） |
 | P0 硬阻塞（新登记） | **P0-RISK-004** Settlement Poller Pre-settlement Bypasses PnL Risk Accounting（`mark_settled` 预结算 → 事件幂等短路 → 绕过 `report_pnl`） | 🟢 **FIXED（Phase 1 代码级旁路已消除，2026-10-19；最终状态待独立审查定级）**；**生产结算源仍未接通（HA-007 UMA BLOCKED）**（见二-F） |
+| **P0/P1 候选（本轮新登记·未施工）** | **OBS-FILL-01 ~ OBS-FILL-06** Fill 事实源缺失 / 冷启动无法重建逐笔 Fill / 结算错误传播缺失 / D1 事务边界 / 启动 Ready 门禁 / 成交分页与费用与方向来源 | 🟠 **CANDIDATE — 设计方向已批准（Round 06），本轮仅审查登记、未施工、未验证；最终级别以影响分析与独立验证为准**（见二-H） |
 | P1 开放 | P1-RISK-UNIT-001（＝B3）风险单位不一致 | 🟠 不能关闭（R6-G1，须 proto 变更授权） |
 | P1 开放（新增） | **P1-RISK-015** 撤单后迟到成交 → 预留二次释放 + 终态倒退 | 🟠 OPEN（R6-G3） |
 | P1 开放（新增） | **P1-CONSIST-016** 已成交 in-doubt 永久锁死 TradingGate + 指纹时间戳过严 + cursor 未编码 | 🟠 OPEN（R6-G3） |
@@ -29,7 +30,7 @@
 
 **测试门禁现状**：Rust `cargo check` 0 error；`cargo test` **419 passed / 0 failed / 1 ignored**（lib 396 + bin 4 + p0_production_validation 18 + doctest 1；ignored = B2 durable-restart DEFERRED；含 M1.1 提交 `87560c5` + Phase 1 提交）；`cargo clippy --all-targets` **0 error**（预存 warning，无本次新增）；Python `pytest` **126 passed / 0 failed**；doctest 因本机 `ERROR_PIPE_BUSY`(231) 环境性失败（本次全量运行 doctest 1 passed——单跑不触发管道耗尽）；`cargo fmt --check` = **PRE-EXISTING BASELINE FAILURE（本次 Phase 1 未新增 fmt hunk，净 −1：74→73）**（禁止声称 PASS）；`clippy -D warnings` 仍为基线失败；Docker 未实机验证。
 
-**详见章节**：**「二-G」＝Round 05 独立终审裁决 + Round 06 双 AI 交叉核验清单（10-14，最新）**；「二-F」＝Round 05 完整源码审查与整改方案（10-13）。
+**详见章节**：**「二-M」＝Round 08：六文件源码审查 Bugtracker（11-07，最新）**；「二-L」＝Round 07b：四文件静态审查 Findings 明细（10-30）；「二-K」＝Round 07：Phase 3 四文件代码审查汇总（10-30）；「二-J」＝Round 06 追加审查：MT-P3-02 登记与 MT-P3-03 验收要求（10-23）；「二-H」＝Round 06 追加审查：Fill 事实源 / D1 持久化 / 启动恢复（10-21）；「二-G」＝Round 05 独立终审裁决 + Round 06 双 AI 交叉核验清单（10-14）；「二-F」＝Round 05 完整源码审查与整改方案（10-13）。
 
 ---
 
@@ -40,6 +41,8 @@
 | P0 | 7+9 | 6 已修 + 1 基本完成 + 9 新发现 | **7 项 VERIFIED（09-09）+ 9 项实盘阻塞待修（09-13 GPT×Gemini 综合）**；**10-13 复查 2 项 P0 仍开放（P0-RISK-001/002）**；**10-14 Round 06 新增 3 项 P0（P0-BUYNO-001 / P0-GAMMA-001 / P0-FORECAST-001）** |
 | P1 | 10+25 | 4 待修 + 5 待验证 + 1 遗留 + 25 新发现 | **10 项完成（09-10）+ 25 项待修（09-13 综合）**；**10-13 复查：P1-RISK-UNIT-001 / P1-010 仍开放，P1-009 部分闭环延期**；**10-14 Round 06 新增 2 项（P1-RISK-015 / P1-CONSIST-016）** |
 | **合计** | **17+48** | | |
+
+> **注（2026-10-21，Round 06 追加审查）**：新增 **6 项候选 Finding**（`OBS-FILL-01 ~ OBS-FILL-06`，见「二-H」）。级别尚未定级（P0 候选 4 项 / P1 候选 2 项），**未计入**上表历史数量；**未施工、未验证**，不得计入已修或已验证。
 
 
 **验证进展**：
@@ -543,3 +546,848 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 2. **下单前 OrderStore 原子占位去重**：已由 `P0-004` / `P1-010`（`OrderStore::claim_or_retry` 单写锁原子占位）闭环。
 3. **Rust 下单预留与实时成交记账接线**：已由 `P0-008`（`check_and_reserve`）与 `P0-013/014/015`（`on_market_trade -> on_fill` + `claim_trade` 幂等）闭环。
 4. **Python pytest 挂起与 fixture 缺失**：已由 `ENV-001` 与 `TST-001`（`conftest.py` + session loop）闭环，当前基线 **126 passed**。
+
+---
+
+## 二-H、Round 06 追加审查：Fill 事实源 / D1 持久化 / 启动恢复（2026-10-21）
+
+> **来源**：Round 06 审查指令（Fill 事实持久化、Settlement D1 事务、成交摄取完整性、启动恢复与 Ready/Halt 门禁）
+> **审查基线**：`fe53960d232ac9b1738d68a75f48ccf31cc8708c`（分支 `feature/trading-database`）
+> **性质**：**设计方向已批准、待实施与验证**。本节**仅登记**审查结论与候选 Finding；**本轮不施工**。
+> ⚠️ **设计批准 ≠ 代码已修复 ≠ Finding 已关闭。** `FIXED` 不等于 `VERIFIED`。
+> **证据文档**：`docs/PHASE3_FILL_FACT_SOURCE_REVIEW_2026-10-20.md`（只读源码级评审报告）
+> **总体状态**：🔴 **LIVE = NO-GO**（维持）
+
+### 1. 审查范围与限制
+
+- **已读源码**：`fast/market_events.rs`、`fast/state_sync.rs`、`grpc/service.rs`、`fast/fill_records.rs`、`fast/order_state.rs`、`bin/server.rs`、`fast/risk_engine.rs`、`fast/trading_gate.rs`、`Cargo.toml`、`db/migrations/0001_init.up.sql`、`db/tests/test_trading_schema.py`。
+- **本轮未执行**：`cargo test` / `cargo clippy` / `cargo fmt --check` / `python -m pytest`；**未执行**任何数据库迁移；**未启用**生产 D1 写入；**未修改**任何生产代码。
+- **证据分级**：源码级静态审查（`file:line` 可复核）＋设计推断；**未做**真实 CLOB / Data API 调用，**未做**真实 PG 集成验证。
+- **未验证事项**：成交 ID 全局唯一性与稳定性、历史查询窗口与保留期限、`feeRateBps` 与实际费用关系、PG 生产可用性。
+
+### 2. 核心事实（源码证据）
+
+1. **Fill 事实只存在内存**：`FillLedger.fills: RwLock<HashMap>`（`fill_records.rs:319-326`）；`record` 仅写内存（`:353-368`）。`src/` 内无任何 PG 驱动使用。
+2. **下单路径不写 Fill**：成交记账只经 `on_market_trade`（`service.rs:1212-1214`、`:669`）。
+3. **冷启动无法重建逐笔 Fill**：`local_pending_orders` 取自内存 `OrderStore`（`server.rs:155-156`），冷启动为空；`build_recovery_plan` 只遍历 pending 集合（`state_sync.rs:1009`）；`fetch_trades` 仅在存在“消失订单”时调用（`state_sync.rs:780-786`）→ 重启后只剩聚合持仓，**逐笔 Fill 丢失**。
+4. **两条成交读取路径不一致**：`state_sync.fetch_trades` 支持 `next_cursor`、≤100 页、游标不前进 fail-closed（`state_sync.rs:537-590`）；`poll_trades` **无分页**、按裸数组解析（`market_events.rs:285, 313`），与 `PaginatedResponse` 文档结论（`docs/state_sync_json_decode_investigation.md:122-144`）不一致；每 token 已知 ID 缓存上限 500 后 `clear()`（`market_events.rs:400-413`）。
+5. **成交费用被丢弃**：`TradeApiResponse.feeRateBps`（`market_events.rs:165-166`）未使用；`on_market_trade` 固定 `mark_filled(price, 0.0)`（`service.rs:668`）→ **在证据补齐前不得宣称结算 PnL 精确**。
+6. **结算无错误通道**：`apply_settlement -> (usize, f64)`（`service.rs:476-484`），`consume_trade_events:911-915` **丢弃返回值** → 持久化失败无法向上传播或 fail-closed。
+7. **结算无生产级 ID**：`SettlementEvent` 无 `settlement_id`（`market_events.rs:110-121`）；`0001_init.up.sql:303` 明确 **POC-3 前禁止生产写入**。
+8. **订单方向无权威来源**：`orders.direction` 必填且受约束（`0001:155`），但 `OrderState` 只存 `side`（`order_state.rs:59-72`）；`fill_records` 侧 Fill 携带的是**交易所** order id，与 `client_order_id` 映射依赖内存 `OrderStore`（重启即失效）→ fills 的 FK 订单行无法在重启后重建。
+9. **D1 前内存不可逆**：`settle_by_token_with_pnl`（`fill_records.rs:421-457`）在同一写锁内**同时**计算 PnL 并把 Fill 置 `Settled` → 与「COMMIT 前不得改内存账务」冲突（工作区已有 `preview_settlement_pnl` / `commit_settlement` **未提交草稿**，尚未接入 `apply_settlement`）。
+
+### 3. 新登记候选 Finding（Round 06 追加）
+
+> 编号口径：按「统一编号规则」新增域 `FILL`；因最终级别尚未定级，**暂以候选标识 `OBS-FILL-0x` 登记**，定级后再分配正式 `P0-FILL-00x` / `P1-FILL-00x`。
+> **状态一律为 `⬜ TODO（候选）`——本轮未施工、未验证。**
+
+| 候选编号 | 建议级别 | 问题域 | 问题描述与根因定位 | 状态 | 归属 |
+|---|---|---|---|---|---|
+| **OBS-FILL-01** | P0 候选 | Fill 事实持久化 | Fill 事实无任何耐久来源：成交仅存内存（`fill_records.rs:319-326`），`src/` 无 PG 写入；进程退出即丢失，结算 PnL 无从重算 | ⬜ TODO | R6-F1 |
+| **OBS-FILL-02** | P0 候选 | 启动恢复 | 冷启动恢复依赖内存 pending 集合（`server.rs:155-156` / `state_sync.rs:1009`），空集合时既不拉 trades 也不重建逐笔 Fill → 重启后无法保证 Fill 完整性 | ⬜ TODO | R6-F1 |
+| **OBS-FILL-05** | P0 候选 | 结算错误传播 | `apply_settlement` 无错误返回且消费者丢弃结果（`service.rs:476-484, 911-915`）→ 结算失败不可重试、不可审计，且无法 fail-closed 阻断交易 | 🔧 **FIXED（代码级；待独立验证）** | R6-F2 |
+| **OBS-FILL-06** | P0/P1 候选 | 订单方向权威源 | 订单方向 `BUY_YES/BUY_NO` 无持久化来源（`order_state.rs:59-72`），`orders.direction` 必填（`0001:155`）；且成交携带交易所 order id、映射依赖内存态 → 缺失方向时若以默认值填充即构成造假 | 🔧 **FIXED（代码级；待独立验证）** | R6-F2 |
+| **OBS-FILL-03** | P1 候选 | 成交摄取完整性 | `poll_trades` 无分页、裸数组解析、500 条缓存清空（`market_events.rs:285, 313, 400-413`），与 `state_sync` 的分页实现不一致 → 成交漏取/重复风险 | 🔧 **FIXED（代码级；待独立验证；禁止仅凭 WireMock 关闭）** | R6-F1 |
+| **OBS-FILL-04** | P1 候选 | 费用口径 | 成交 fee 固定 0、`feeRateBps` 未使用（`service.rs:668`、`market_events.rs:165-166`）→ 结算 PnL 可能系统性偏差；证据不足前不得宣称 PnL 精确 | ⬜ **TODO（候选；费用来源待验证）** | R6-F2 |
+
+> **既有阻塞（非本轮新登记）**：`OBS-FILL-07`＝`SettlementEvent` 缺生产级 `settlement_id`，POC-3 前禁止硬编码或未经验证派生（关联 `0001_init.up.sql:303`、`settlement_pnl_risk_wiring.md` §18）。
+> **任务组归口**：`R6-F1`＝Fill 事实源与启动恢复（WAL + PG 投影 + 交易所对账）；`R6-F2`＝D1 事务与结算错误通道（方向来源、费用口径、错误传播）。
+
+### 4. 关联既有 Finding 状态（本轮**不变**）
+
+| 编号 | 状态 | 说明 |
+|---|---|---|
+| `P0-RISK-001` | 🔴 **PARTIAL** | 维持；生产结算源、持久化与恢复链未获验证 |
+| `P0-RISK-004` | 🟢 FIXED（待独立定级） | **不得**因广播补强标 `VERIFIED/CLOSED` |
+| `P0-RISK-002` | 🔴 OPEN | 结算窗口未知即放行；Fail-Closed 接线未实施 |
+| `P0-RISK-003` | 🔴 OPEN | 盘中平仓 FIFO + 剩余敞口防双计，仅设计 |
+
+### 5. 已批准但**尚未实施**的设计方向（Round 06）
+
+1. Fill 事实源采用 **B + A + C**：WAL + PG 投影 + 交易所对账。
+2. D1 结算事务内对 `fills` 执行**幂等 UPSERT**。
+3. 每笔 Fill 写入后 **fsync**。
+4. 按故障类别 **fail-closed**；关键状态不确定时不得正常放行。
+5. 通过**水位 + 对账**判定 Fill 完整性；历史不完整时不得普通放行。
+6. **验证费用来源后**启用真实费用。
+7. **下单时持久化**权威订单方向。
+8. **WAL 运维规范**与实现同步交付。
+9. `0002` 迁移**按职责分阶段**审查。
+10. `OBS-FILL-01..06` 登记为**候选 Finding**，最终级别以影响分析与独立验证为准。
+11. **暂不新增独立 Settlement spool**；优先闭合现有 PG `settlements` 状态表与可靠摄取路径。
+
+> ⚠️ 以上 11 条**仅为设计批准**，**尚未施工**；`Phase 3 = PAUSED`，不得据此声称任何修复已完成。
+
+### 6. 本轮强制约束（记录，实施时须遵守）
+
+- 不修改冻结的 `db/migrations/0001_init.up.sql`；只提出并审查新的 `0002_*.up.sql` / `.down.sql`。
+- Settlement 必须**同步等待** PG D1 durable COMMIT；**不得**以异步 Settlement spool 替代既有 D1 决策。
+- `accounting_effects` 是日 PnL **唯一权威来源**；`pnl_records` 仅审计，**禁止双计**。
+- COMMIT 结果不确定时按 `(account_id, settlement_id)` 查询；无法判定则 **Halt**。
+- 启动恢复必须在 **Ready 之前**完成。
+- 未经批准不得改变 `RiskConfig` 阈值、aggregator、gRPC/proto 契约或交易语义。
+
+### 7. 验收标准（**本轮未执行**，实施后逐项验证）
+
+- [ ] WAL fsync / 损坏 / 截断 / 重复记录 / 内容冲突 / 重放测试通过
+- [ ] 成交分页、响应包装、游标与历史缺口验证完成
+- [ ] PG UPSERT、外键、唯一约束、事务回滚与迁移测试通过
+- [ ] 并发重复 Settlement 不产生第二笔 `accounting_effects`
+- [ ] COMMIT 后崩溃恢复不重复入账
+- [ ] COMMIT 结果不确定时可查询权威状态，无法判定时 Halt
+- [ ] 冷启动无 pending orders 时仍能完成独立 Fill 恢复
+- [ ] Fill 缺口 / PG 故障 / 持久 Halt / 关键恢复失败时不误进入 Ready
+- [ ] `cargo clippy --all-targets`、`cargo test`、`python -m pytest -q` 在目标版本通过
+- [ ] 独立审查者确认修复证据与 Finding 状态
+
+### 8. 下一步
+
+- **本轮到此为止：只登记、不施工。** 等待 Human 明确授权后按批次实施 `R6-F1`（Fill 事实源 + 启动恢复）与 `R6-F2`（D1 事务 + 错误通道）。
+- 实施期间每批须：隔离 worktree → 单测 + 变异检查 → 独立审查 → 再提交。
+- **状态规则不变**：`P0-RISK-001` 保持 `PARTIAL`；`P0-RISK-004` 不得 `VERIFIED/CLOSED`；新 Finding 在修复并独立验证前保持候选/进行中；**整体 LIVE NO-GO**。
+
+---
+
+## 二-I、MT-P3-02 实施范围与验收标准（2026-10-23 审批基线拆分）
+
+> **来源**：`MASTER_TASKS.md` **§7.7 第三阶段（MT-P3-02）正式审批基线**（Human 2026-10-23 有条件批准）。
+> **本节职责**：只承载「**实施范围与验收标准**」；审批裁决、执行边界、阶段放行条件保留在 `MASTER_TASKS.md` §7.7，避免两处维护同一份计划。
+> **状态口径**：`实施状态` 由实施者填写（最多 `FIXED`）；`验收状态` **只能**由独立审查者勾选，实施者不得代勾。
+
+### 1. 范围与验收标准
+
+| 编号 | 实施范围 | 验收要求 | 关联候选 | 实施状态 | 验收状态 |
+|---|---|---|---|---|---|
+| **MT-P3-02-01** | 下单时持久化权威 `BUY_YES` / `BUY_NO`；明确来源与传递路径；禁止默认值 | 方向映射正确；缺失方向可被明确检测；覆盖正常、异常、重启恢复场景 | `OBS-FILL-06` | 🔧 FIXED | ⬜ 待独立核验 |
+| **MT-P3-02-02** | 审查 `0002` 及上下迁移；清理 `spool_entry_id`；按职责拆分；核验字段/约束/索引/FK；提交回滚风险与备份要求 | `0001` 未改；新增结构仅经后续迁移；迁移可上行/下行；清理依据有记录 | `OBS-FILL-01`（部分） | 🔧 FIXED | ⬜ 待独立核验 |
+| **MT-P3-02-03** | WAL 成交事实 → PG `orders` / `fills` 幂等 UPSERT（D2） | 重复重放不产生重复成交/重复账务；同身份同事实幂等；关键字段冲突明确报错不覆盖；投影成功/失败/重试/恢复状态语义清晰 | `OBS-FILL-01`、`OBS-FILL-06` | 🔧 FIXED | ⬜ 待独立核验 |
+| **MT-P3-02-04** | PG 不可达/投影失败的 fail-closed 处理；WAL 事实保留；Halt 与安全重试边界 | 失败不得标记已投影；不得静默丢弃成交事实；Halt/重试边界明确可验证 | `OBS-FILL-01`、`OBS-FILL-05` | 🔧 FIXED（投影未接入运行时，接线属 MT-P3-04） | ⬜ 待独立核验 |
+| **MT-P3-02-05** | 阶段测试与交付：文件清单、完整 diff、迁移内容、方向测试、UPSERT 测试、重复/冲突/重启测试、PG 故障/重试测试、命令与退出码 | 不以定向测试通过替代阶段整体结论；交付与剩余风险完整 | — | 🔧 报告已提交 | ⬜ 待独立核验 |
+
+### 2. 实施者证据（供核验，不作为验收结论）
+
+**证据文件**：`docs/PHASE3_MT-P3-02_IMPLEMENTATION_REPORT_2026-10-23.md`
+
+**关键文件**
+
+- `polymarket-rust/.../src/fast/fill_wal.rs`（WAL）
+- `polymarket-rust/.../src/fast/fill_projection.rs`（PG UPSERT）
+- `polymarket-rust/.../src/fast/order_state.rs`（方向）
+- `polymarket-rust/.../src/grpc/service.rs`（下单方向 + 先 WAL 后内存）
+- `db/migrations/0002_*.sql`、`0003_*.sql`
+- `db/tests/test_trading_schema.py`
+
+**实跑摘要（实施者自证）**
+
+| 项 | 结果 |
+|---|---|
+| `cargo test`（含真实嵌入式 PG 17.11.0） | **439 passed / 1 ignored** |
+| `cargo test ... fill_projection` | 5 passed |
+| `cargo clippy --all-targets` | exit 0；21 lib warnings（基线一致） |
+| `cargo fmt --check` | exit 1；**73 hunk**（与基线一致，无新增） |
+| `python -m pytest -q` | **175 passed** |
+| `git diff --check` | exit 0 |
+
+> 实施者未执行：生产迁移、生产 Settlement 写入、真实 CLOB/Data API 调用（`feeRateBps` 语义未验证）。
+
+### 3. 独立核验清单（仅审查者可勾选）
+
+- [ ] 逐行复核 Git diff 与新增迁移，确认 `0001_init.up.sql` 未被修改
+- [ ] 确认 `spool_entry_id` 已移除且无残留引用
+- [ ] 确认方向缺失/冲突路径无任何默认值兜底
+- [ ] 确认 `fills` 幂等键与订单聚合不会重复累加
+- [ ] 确认冲突事实未被静默覆盖
+- [ ] 确认 PG 不可达/投影失败不会把未持久化事实标记为已投影
+- [ ] 确认 `cargo test` / `clippy` / `fmt` / `pytest` 结果与报告一致
+- [ ] 确认未接入运行时的部分被如实标注（投影接线属 MT-P3-04）
+- [ ] 确认 `OBS-FILL-03` / `OBS-FILL-06` 的定级与状态
+- [ ] 确认 `P0-RISK-001` 仍 PARTIAL、`P0-RISK-004` 未 `VERIFIED/CLOSED`、整体 `LIVE NO-GO`
+
+### 4. 状态边界
+
+- `FIXED` ≠ `VERIFIED`；本节所有 `实施状态` 均**不构成**验收结论。
+- `OBS-FILL-03`（成交分页/包装/500 边界）与 `OBS-FILL-06`（订单方向）为代码级修复，**待独立验证后定级**。
+- `OBS-FILL-01` / `OBS-FILL-02` / `OBS-FILL-05` 仍有未完成部分（运行时投影接线、启动恢复门禁、结算错误通道），**保持候选/TODO**。
+- `P0-RISK-001` 保持 `PARTIAL`；`P0-RISK-004` 未 `VERIFIED/CLOSED`；整体 **LIVE NO-GO**。
+
+---
+
+## 二-J、Round 06 追加审查：MT-P3-02 登记与 MT-P3-03 验收要求（2026-10-23）
+
+> **来源**：Human 2026-10-23「MT-P3-02 实施报告登记与 MT-P3-03 审查任务」。
+> **报告**：`docs/PHASE3_MT-P3-02_IMPLEMENTATION_REPORT_2026-10-23.md`
+> **报告性质**：实施者证据，**不是独立验收**。
+> **本轮性质**：**只登记问题、状态与验收要求**；未实施 MT-P3-03、未修改代码。
+> **未 commit、未 push；未执行生产迁移；未启用生产 Settlement 写入。**
+> **整体**：🔴 `LIVE NO-GO`。
+
+### 1. 审查前基线核实（本次实测）
+
+| 项 | 实测值 |
+|---|---|
+| 分支 | `feature/trading-database` |
+| HEAD | `fe53960d232ac9b1738d68a75f48ccf31cc8708c` |
+| 暂存区 | 空 |
+| 已修改（未提交） | 13 个跟踪文件（`+1640 / −142`） |
+| 未跟踪 | 8 个（`0002`/`0003` 迁移四件、`fill_wal.rs`、`fill_projection.rs`、两份 Phase 3 文档） |
+| `git diff --check` | 退出码 0 |
+| 生产迁移 / 生产 Settlement | 未执行 / 未启用 |
+
+> 报告 HEAD 仅作参考；**独立审查必须基于当前实际工作区**重跑 `git diff` 与测试。
+
+### 2. 实施者报告声明（自述，待独立核验）
+
+| # | 声明 | 证据位置 | 状态 |
+|---|---|---|---|
+| 1 | Fill WAL：追加、`fsync`、校验、重放、冲突、轮转、受控清理 | `src/fast/fill_wal.rs` | 待独立核验 |
+| 2 | 成交摄取：`poll_trades` 分页、包装、游标、去重 | `src/fast/market_events.rs` | 待独立核验 |
+| 3 | 订单方向：`OrderState.direction` + 严格校验 + 下单接入 | `src/fast/order_state.rs`、`grpc/service.rs` | 待独立核验 |
+| 4 | 迁移：重写 `0002`、新增 `0003` | `db/migrations/` | 待独立核验 |
+| 5 | PG 投影：`FillProjectionRepo` 幂等 UPSERT | `src/fast/fill_projection.rs` | 待独立核验 |
+| 6 | 测试：Rust 439 passed / 1 ignored；Python 175 passed | 实施报告 §6 | 待独立复现 |
+
+### 3. Finding 状态（冻结口径）
+
+| ID | 当前状态 | 禁止动作 | 说明 |
+|---|---|---|---|
+| `MT-P3-01` | `FIXED — PENDING INDEPENDENT REVIEW` | 不得 `VERIFIED` / `CLOSED` | 测试通过≠验收通过 |
+| `MT-P3-02` | `FIXED — PENDING INDEPENDENT REVIEW` | 同上 | 同上 |
+| `P0-RISK-001` | `PARTIAL` | 不得升级/关闭 | 生产结算源、生产结算身份、持久化与恢复链未闭环 |
+| `P0-RISK-004` | 未 `VERIFIED/CLOSED` | 不得关闭 | 广播成功≠消费者可靠处理/持久化 |
+| `OBS-FILL-03` | `FIXED（代码级；待独立验证）` | 不得仅凭 WireMock 关闭 | 真实 API 语义未验证 |
+| `OBS-FILL-04` | `TODO（候选；费用来源待验证）` | 不得宣称真实费用计算完成 | `feeRateBps` 与实际费用关系未验证 |
+| `OBS-FILL-06` | `FIXED（代码级；待独立验证）` | 不得关闭 | 需验证来源、持久化、缺失处理、冲突、重启 |
+
+### 4. MT-P3-02 独立审查清单
+
+- [ ] 1. `FillProjectionRepo` 是否真实实现**事务性、幂等 UPSERT**
+- [ ] 2. `orders.filled_size` 是否**仅在首次成功插入成交**时增加
+- [ ] 3. 冲突成交是否**拒绝覆盖**已有数据
+- [ ] 4. 整批失败是否**可靠回滚**（无部分投影）
+- [ ] 5. 订单方向 / `client_order_id` 缺失时是否**拒绝投影**
+- [ ] 6. `0002` / `0003` 是否符合冻结的 `0001` 基线（未改 `0001`）
+- [ ] 7. 迁移回滚是否会删除已写入的审计信息或必要状态
+- [ ] 8. WAL 归档清理是否**只允许**清理已确认持久化投影的归档
+- [ ] 9. `git diff` 是否包含**未被报告覆盖**的未提交/未跟踪变更
+- [ ] 10. 报告测试结果是否可从**当前代码与测试配置**复现
+
+### 5. MT-P3-03 审查任务与验收要求
+
+| 编号 | 验收要求 | 状态 |
+|---|---|---|
+| **MT-P3-03-01** | D1 原子事务：`accounting_effects`、`settlements`、`fills` 同一事务原子提交 | 🔧 实施者声明 FIXED（代码 + 真实 PG 测试；待独立核验） |
+| **MT-P3-03-02** | 结算幂等：`(account_id, settlement_id)` 唯一身份；重复请求、冲突内容、并发重复结算 | 🔧 实施者声明 FIXED（代码 + 真实 PG 测试；待独立核验） |
+| **MT-P3-03-03** | Preview/Commit：COMMIT 前无可逆内存修改；COMMIT 后才内存提交与 `report_pnl` | 🔧 实施者声明 FIXED（代码 + 真实 PG 测试；待独立核验） |
+| **MT-P3-03-04** | 错误传播：`apply_settlement` 与消费者不忽略错误、不伪装成功、不丢弃失败 | 🔧 实施者声明 FIXED（代码 + 真实 PG 测试；待独立核验） |
+| **MT-P3-03-05** | 恢复与 Halt：持久化 Halt 写入、重启恢复、受控清除；普通启动不得覆盖已有 Halt | 🔧 实施者声明 FIXED（仓储 + 启动读取；整体启动门禁仍属 MT-P3-04） |
+
+### 6. 必须提供的测试证据
+
+- [x] 重复结算与冲突结算（`cargo test settlement_repo`，10 passed）
+- [x] 并发重复结算（同上；并发仅一笔 `Applied`）
+- [x] 数据库事务失败及回滚（同上；中途冲突 → effect/settlement 均无残留）
+- [ ] COMMIT 后崩溃与重启恢复（仅**模拟** COMMIT 已成功但客户端收到错误 + `query_state` 恢复；真实进程崩溃/重启恢复属 MT-P3-04，未验证）
+- [x] COMMIT 结果不明确时的幂等查询
+- [x] 每日 PnL 不重复累计（`AlreadyApplied` 不重复 `report_pnl`）
+- [x] Fill 状态、结算状态与账务效果一致性
+- [x] `apply_settlement` 错误传播（`mt_p3_03` 6 passed）
+- [x] 持久化 Halt 的恢复与清除约束（仓储级 + 启动读取；完整启动门禁未验证）
+
+> 测试证据必须包含**实际命令、退出码与原始输出摘要**；未运行项须明确声明，不得引用历史结果替代。
+> 本轮证据见 `docs/PHASE3_MT-P3-03_IMPLEMENTATION_REPORT_2026-10-29.md` §5（命令与退出码）。
+
+### 7. 状态管理规则
+
+1. 必须区分 `OPEN` / `PARTIAL` / 实施者声明 `FIXED` / 独立验证 `VERIFIED` / `CLOSED`。
+2. 不得将实施者自述直接升级为 `VERIFIED`。
+3. 不得因进入 MT-P3-03 而关闭 `MT-P3-01`、`MT-P3-02` 或现有 P0 Finding。
+4. 生产结算身份未确认、启动恢复门禁未闭环前，整体保持 **`LIVE NO-GO`**。
+
+### 8. 本轮结论
+
+- 本轮**只登记**问题、状态与验收要求；**未实施 MT-P3-03**、未修改代码、未关闭任何 Finding。
+- `MT-P3-01` / `MT-P3-02` = `FIXED — PENDING INDEPENDENT REVIEW`。
+- `OBS-FILL-03` / `OBS-FILL-06` = 代码级 `FIXED`，**待独立验证**。
+- `OBS-FILL-04` 保持候选（费用来源待验证）。
+- `P0-RISK-001 = PARTIAL`；`P0-RISK-004` 未 `VERIFIED/CLOSED`；整体 **`LIVE NO-GO`**。
+
+### 9. MT-P3-03 实施登记（2026-10-29，实施者自证，非独立验收）
+
+> **性质**：仅登记实施者提交的证据与状态；**未**将任何 Finding 标为 `VERIFIED` / `CLOSED`。
+> **报告**：`docs/PHASE3_MT-P3-03_IMPLEMENTATION_REPORT_2026-10-29.md`。
+
+| 项 | 实施者状态 | 独立核验 |
+|---|---|---|
+| **MT-P3-03** | `FIXED — PENDING INDEPENDENT REVIEW` | ⬜ 待核验 |
+| `MT-P3-03-01` ~ `MT-P3-03-05` | 代码 + 真实 PG 测试已完成 | ⬜ 待核验 |
+| `OBS-FILL-05` | 代码级 `FIXED`（错误显式返回、消费者不再丢弃、关键故障 fail-closed） | ⬜ 待验证，**不得关闭** |
+| `OBS-FILL-07`（生产 `settlement_id`） | ⬜ **未解决**（POC-3 前禁止推导） | ⬜ 阻塞 |
+| `OBS-FILL-04`（费用口径） | ⬜ **仍为候选** | ⬜ 未验证 |
+
+**实施要点**
+
+1. `SettlementRepo` 在**单事务**内写 `settlements` / `accounting_effects` / `fills`；`(account_id, settlement_id)` 为唯一身份，重复请求 `AlreadyApplied`、内容冲突 `Conflict`（不覆盖）。
+2. `apply_settlement` 返回 `Result<SettlementOutcome, SettlementError>`；PG 模式严格 `Preview（只读）→ COMMIT → 内存 commit → report_pnl`；`AlreadyApplied` 不重复 `report_pnl`。
+3. 缺 `settlement_id`、成交身份/方向不完整、内容冲突、PG 不可达/DB 错误 → `Err` + 持久化 Halt（`settlement_gate_state`）；非法输入仅 `Err(InvalidInput)`，不 Halt。
+4. COMMIT 结果不确定 → `query_state(account_id, settlement_id)` 判定；已 `ACCOUNTED` 则幂等恢复内存且不重复计 PnL；无法判定 → Halt + `Uncertain`。
+5. 未新增 Settlement spool；重试复用 `settlements(PENDING/RETRYABLE)` 与 `attempt_count/next_attempt_at/last_error`。
+
+**仍未完成（不得据此宣称闭环）**
+
+- 生产 `settlement_id` 未定 → 生产 D1 结算保持 fail-closed。
+- `FillProjectionRepo` 运行期接线、`fill_ingest_state` 水位、WAL/PG/对账完整性纳入 `Ready` 门禁 → **MT-P3-04**。
+- 真实进程崩溃/重启恢复未验证（仅模拟 COMMIT 歧义 + 仓储级 Halt 恢复）。
+- 真实 CLOB/Data API 分页与 `feeRateBps` 语义未验证。
+
+## 二-K、Round 07：Phase 3 四文件代码审查登记（2026-10-30）
+
+> **来源**：`C:\Users\32389\Downloads\MASTER_TASKS_P3_CODE_REVIEW.md`（逐字归档：`docs/PHASE3_CODE_REVIEW_2026-10-30.md`，SHA-256 一致）。
+> **审查对象**：`settlement_repo.rs`、`fill_records.rs`、`service.rs`、`server.rs` 的既有静态审查记录。
+> **性质**：审查发现 / 待验证项，**不代表均已在运行时复现**；本轮**只登记**，未修改代码、未关闭任何 Finding。
+> **状态**：🔴 `LIVE NO-GO` 不变；`P0-RISK-001 = PARTIAL`；`P0-RISK-004` 未 `VERIFIED/CLOSED`。
+
+### 1. P0（必须优先，未闭合）
+
+| 编号 | 主题 | 关键要求（摘要） | 状态 | 来源 |
+|---|---|---|---|---|
+| `MT-P3-RV-001` | Settlement COMMIT ambiguity 与恢复 | 区分“明确 COMMIT 失败”与“结果不确定”；歧义时按 `(account_id, settlement_id)` 查询持久化状态；仅确认 `Accounted` 才能恢复 `AlreadyApplied`；查询失败、状态未知或内存恢复失败必须 fail-closed/Halt；`FillLedger.commit_settlement()` 错误不得被忽略；不得重复记账或重复 `report_pnl` | ⬜ TODO（未修复） | SR-001、SVC-02 |
+| `MT-P3-RV-002` | `FillLedger::record()` 原子幂等 | 拒绝空 `trade_id`；相同 ID 相同内容 → Duplicate，不重复累计 order；相同 ID 不同内容 → Conflict，不覆盖原成交；seen IDs / fills / orders 聚合必须原子一致；WAL replay 的 claim 与 record 不得存在“已 claim、未写入、重放又跳过”的窗口 | ⬜ TODO（未修复） | FR-001/003/004 |
+| `MT-P3-RV-003` | Preview / Commit 必须绑定相同成交快照 | Preview 生成稳定快照/摘要；Commit 校验完整成交集合身份及关键字段（`trade_id`、order identity、token、side、size、price、fee 及计算字段）；Preview→Commit 必须有可证明的并发隔离策略，不能只依赖注释；固定遍历/累加顺序，明确金额精度与规范化比较策略；成交集合不同但数量/总 PnL 相同必须拒绝 | ⬜ TODO（未修复） | FR-002/008 |
+| `MT-P3-RV-004` | 生产启动必须强制 PG 与完整账务恢复 | 显式区分 production 与 paper/test；Production 下 DB URL 缺失、连接/schema 初始化失败、持久化状态无法读取，均不得 READY；Production 不得静默退化到内存结算；READY 前完成 WAL replay/completeness、Fill Projection recovery、`accounting_effects` 驱动的 runtime PnL recovery、未完成 settlement 检查/恢复、StateSync；任一必要恢复失败或结果不确定，保持非 READY | ⬜ TODO（与 MT-P3-04 重叠） | SRV-001/002 |
+
+### 2. P1（账务完整性、状态机、运行恢复）
+
+| 编号 | 主题 | 关键要求（摘要） | 状态 | 来源 |
+|---|---|---|---|---|
+| `MT-P3-RV-005` | Service `AlreadyApplied` / `Ambiguous` 路径错误处理 | `FillLedger` commit 失败必须返回错误并 Halt/保持非 READY；不得 `warn!` 后返回成功；不得重复 `report_pnl` | ⬜ TODO（未修复） | SVC-01/02 |
+| `MT-P3-RV-006` | `SettlementRepo` 幂等与数据完整性 | 空 `trade_id` 拒绝并核对 DB 唯一索引；`AlreadyApplied` 比较完整 fills 集合与 settlement canonical fields；已有 `accounting_effects` 时验证 settlement 行及 `accounting_effect_id` 关联；验证 `FillFact` 的 size/price/fee/`fee_rate_bps`/`filled_at`；重复成交冲突比较 `limit_price`、`fee_rate_bps`、`filled_at` 等账务关键字段；`mark_retryable` 检查 affected rows；`mark_failed` 不得将已有 effect 的 settlement 标为 FAILED；`clear_halt` 验证授权、恢复条件和审计 | ⬜ TODO（未修复） | SR-003 ~ SR-010 |
+| `MT-P3-RV-007` | 数值精度与合法性 | 不得用固定 `format!("{v:.6}")` 无差别转换所有金额/数量；为 PnL、size、price、fee、outcome 定义字段级精度、舍入与存储策略；校验 finite、范围和 side；未知 side 不得默认为 0 PnL；Preview/Commit 使用稳定顺序与规范化金额策略；先核对 DB schema/CLOB 精度，不得擅改交易语义 | ⬜ TODO（未修复） | SR-002、FR-006/007/008 |
+| `MT-P3-RV-008` | `FillRecord` 生命周期与逐笔结算口径 | 核对 `FillRecord::new()` 所有调用方，确认其代表真实成交还是订单占位，未确认前不得直接改状态；统一 `settle()` 与 `settle_by_token_with_pnl()` 的逐笔 PnL 口径；找不到订单聚合不得静默跳过；明确 Filled/Settled/Cancelled 状态机，禁止非法终态转换 | ⬜ TODO（未修复） | FR-005/009/011/012 |
+| `MT-P3-RV-009` | 后台 `TradingGate` 与 Recovery 收敛 | 后台对账恢复一致后必须有明确 `Reconciling→Ready` 路径；recovery 有 actions 时即使 `applied=0` 也要检查结果并执行必要复核；`apply_recovery` 区分成功/部分成功/失败；预留重建返回明确结果并校验 token 级额度；Poller 健康状态纳入统一 Ready 条件；Halt 保持闩锁语义 | ⬜ TODO（未修复） | SRV-003/004/005/010 |
+| `MT-P3-RV-010` | 凭证与 `MarketEventPoller` Fail-Closed | Secret 文件未配置时才按明确策略允许 env fallback；已配置但读取失败不得静默回退；Poller 启用但 Token 列表为空/注册表失败时，按成交采集依赖决定启动失败或非 READY | ⬜ TODO（未修复） | SRV-006/007 |
+| `MT-P3-RV-011` | Fill Projection 与 watermark 生产接线 | 核实 `FillProjectionRepo` 生产接线、`fill_ingest_state` watermark、启动 completeness reconciliation；若其他模块已完成，提供真实调用链和测试证据，不重复实现；重启后能证明 WAL 与 PG projection 完整一致，watermark 不越过未持久化成交 | ⬜ TODO（MT-P3-04 范围） | MT-P3-03 报告未完成项、SRV-002 |
+
+### 3. P2（边界与审计完善）
+
+| 编号 | 要求 | 状态 |
+|---|---|---|
+| SR-011 | `u64 → i64` 时间戳转换前检查范围 | ⬜ TODO |
+| SR-012 | `fills_updated` 只统计真实更新 | ⬜ TODO |
+| SR-013 | PG 测试隔离 schema/唯一数据，避免固定 ID 污染 | ⬜ TODO |
+| FR-010 | 明确 slippage 加权口径 | ⬜ TODO |
+| SRV-008/009 | 保留 Secret 读取错误上下文（不泄密）；Recovery 输出逐项 `applied/skipped/failed` | ⬜ TODO |
+
+### 4. 与既有条目 / 任务的关系
+
+1. `OBS-FILL-05`：仍为代码级 `FIXED`，但 `RV-001` / `RV-005` 指出残留缺陷（`AlreadyApplied` 与 Ambiguous 分支内存 commit 失败仅 `warn!` 后返回成功）→ **不得关闭**，等待修复与独立复审。
+2. `MT-P3-03`：状态口径调整为 `FIXED — PENDING INDEPENDENT REVIEW`，但附注 **4 项 P0（RV-001/002/003/004）未闭合，禁止验收/关闭**。
+3. `MT-P3-RV-004` / `RV-011` 与 **MT-P3-04** 高度重叠；MT-P3-04 仍未批准，其验收范围至少应覆盖这两项。
+4. `RV-007`（数值精度）与 `OBS-FILL-04`（费用来源）相关但不等同；`OBS-FILL-04` 仍为候选。
+5. 审查独立确认 `CHECKSUMS.txt` 中 0001 SHA 与 `schema_migrations` placeholder checksum 问题（与 MT-P3-03 报告 §8.4 一致）；**禁止修改 frozen `0001` 来掩盖**。
+
+### 5. 关闭条件（引自审查 §5）
+
+每项必须附：commit、修改文件、测试名称与**实际输出**、数据库/重启/并发证据、独立复审结果。
+实施报告或单元测试数量**不足以**关闭 P0；`pytest` 因环境/fixture 初始化失败**不得**记为通过。
+
+### 6. 本轮结论
+
+- 本轮**只登记**审查发现；**未修复**、**未关闭**任何 Finding，未修改任何代码。
+- 修复需**另行授权**；建议顺序 `RV-001 → RV-003 → RV-002 → RV-004 → P1`。
+- P0 未闭合前，不得将 MT-P3-03 表述为“可验收”，不得声称启动恢复链路闭环。
+
+## 二-L、Round 07b：四文件静态审查 Findings 明细（2026-10-30）
+
+> **来源**：`C:\Users\32389\Downloads\BUGTRACKER_P3_FOUR_FILE_FINDINGS.MD`；逐字归档 `docs/PHASE3_FOUR_FILE_FINDINGS_2026-10-30.md`（SHA-256 `C8DA86AC…`，见归档文件）。
+> **审查对象**：`settlement_repo.rs`、`fill_records.rs`、`service.rs`、`server.rs`。
+> **性质**：基于既有源码静态审查记录；初始状态沿用源文件（默认 `OPEN` / `NEEDS-VERIFICATION`）。2026-10-30 **Batch 1 修复**的项已在表中标注 `FIXED-PENDING-REVIEW`（实施者声明，**未** `VERIFIED`/`CLOSED`），证据见 §9。
+> **与 §二-K 的关系**：§二-K 为**任务级**汇总（`MT-P3-RV-001~011`）；本表为**文件级**明细（`SR/FR/SVC/SRV`）；二者为多对多映射（见 §7）。
+> **状态定义**（源文件口径）：`OPEN`＝未修复；`FIXED-PENDING-REVIEW`＝实施者称已修复待复审；`NEEDS-VERIFICATION`＝依赖调用方/DB/运行时确认；`VERIFIED`＝独立复审与验收通过；`CLOSED`＝满足关闭条件并留证。
+
+**总量**：39 项 = P0 **8** + P1 **22** + P2 **9**；其中 `OPEN` 31、`NEEDS-VERIFICATION` 8。
+
+### 1. A. `settlement_repo.rs`
+
+| ID | 优先级 | Finding | 状态 |
+|---|---|---|---|
+| `SR-001` | P0 | COMMIT 错误未充分区分确定失败与 ambiguity；真实 ambiguity 查询恢复路径需验证 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
+| `SR-002` | P0 | `num(f64)` 固定六位小数格式化，可能损失 PnL/size/price/fee/outcome 精度 | OPEN |
+| `SR-003` | P1 | 未验证空 `trade_id`，唯一索引仅对 `trade_id <> ''` 生效 | OPEN |
+| `SR-004` | P1 | `AlreadyApplied` 未比较完整 fills 集合身份 | OPEN |
+| `SR-005` | P1 | 已有 `accounting_effects` 时未完整验证 settlement canonical fields 与 effect 关联 | OPEN |
+| `SR-006` | P1 | `FillFact` 的 size/price/fee/`fee_rate_bps`/`filled_at` 验证不完整 | OPEN |
+| `SR-007` | P1 | `mark_retryable` 未检查 UPDATE affected rows | OPEN |
+| `SR-008` | P1 | `mark_failed` 未充分检查 `accounting_effects`，可能错误标记已有 effect 的 settlement | OPEN |
+| `SR-009` | P1 | 重复成交冲突字段不足，缺 `limit_price`/`fee_rate_bps`/`filled_at` 等关键字段 | OPEN |
+| `SR-010` | P1 | `clear_halt` 只检查 actor 非空；授权、恢复条件、审计需确认 | NEEDS-VERIFICATION |
+| `SR-011` | P2 | `u64 → i64` 时间戳转换可能截断 | OPEN |
+| `SR-012` | P2 | `fills_updated` 统计可能不准确 | OPEN |
+| `SR-013` | P2 | 固定 account/settlement 测试 ID 且未清理，重复运行可能受旧数据影响 | OPEN |
+
+### 2. B. `fill_records.rs`
+
+| ID | 优先级 | Finding | 状态 |
+|---|---|---|---|
+| `FR-001` | P0 | 重复 `trade_id` 可能覆盖 fill 明细却再次累计 order 聚合 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
+| `FR-002` | P0 | Preview/Commit 只比较数量和 `actual_pnl.to_bits()`，未验证成交集合身份；并发隔离依赖调用方注释 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
+| `FR-003` | P1 | WAL rebuild 先 `claim_trade` 再 `record`，后续失败可能导致重放跳过成交 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
+| `FR-004` | P1 | fills / orders / seen_trade_ids 多锁更新不原子 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
+| `FR-005` | P1 | `FillRecord::new()` 创建即 `Filled`，需核对是否可能代表未成交订单 | NEEDS-VERIFICATION |
+| `FR-006` | P1 | `compute_pnl()` 未知 side 返回 `0.0`，fail-open | OPEN |
+| `FR-007` | P1 | size/price/fee/PnL/聚合值缺统一 finite 与范围校验 | OPEN |
+| `FR-008` | P1 | 浮点 bit 比较与 `HashMap` 累加顺序可能导致账务比较不稳定 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
+| `FR-009` | P1 | `settle()` 与 `settle_by_token_with_pnl()` 逐笔 PnL 口径不一致 | OPEN |
+| `FR-010` | P2 | `total_slippage_pct` 简单累加百分比，缺加权口径 | OPEN |
+| `FR-011` | P2 | 找不到订单聚合时静默跳过 | OPEN |
+| `FR-012` | P2 | settle / cancel 缺统一终态保护 | OPEN |
+
+### 3. C. `service.rs`
+
+| ID | 优先级 | Finding | 状态 |
+|---|---|---|---|
+| `SVC-01` | P0 | `AlreadyApplied` 路径 `FillLedger` commit 失败只 `warn`，仍可能返回成功 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
+| `SVC-02` | P0 | Ambiguous COMMIT 查询 `Accounted` 后忽略 `FillLedger` commit 错误 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
+| `SVC-03` | P1 | PG path `count==0` 时 `Pending/Retryable` 可能被当作成功 noop | NEEDS-VERIFICATION |
+| `SVC-04` | P1 | consumer 错误路径是否可靠触发 Halt、Halt 持久化失败如何处理需验证 | NEEDS-VERIFICATION |
+
+### 4. D. `server.rs`
+
+| ID | 优先级 | Finding | 状态 |
+|---|---|---|---|
+| `SRV-001` | P0 | PG URL 缺失或 `SettlementRepo` 初始化失败仍继续启动，可能进入 READY | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
+| `SRV-002` | P0 | 启动代码未展示 WAL/Projection/PnL/未完成 settlement 完整恢复闸门 | ⚠️ 门禁已实现；恢复链未实现（依赖 MT-P3-04）— **仍 OPEN** |
+| `SRV-003` | P1 | 后台对账恢复一致但未进入复核分支时，可能无法从 `Reconciling` 回 `Ready` | OPEN |
+| `SRV-004` | P1 | recovery 有 actions 但 `applied=0` 时可能跳过恢复后复核 | NEEDS-VERIFICATION |
+| `SRV-005` | P1 | 预留额度重建缺明确结果/额度校验 | NEEDS-VERIFICATION |
+| `SRV-006` | P1 | Secret 文件已配置但读取失败时静默回退环境变量 | OPEN |
+| `SRV-007` | P1 | Poller 启用但注册表读取失败时以空 Token 列表继续 | OPEN |
+| `SRV-008` | P2 | Secret 文件读取错误原因被 `.ok()` 丢弃 | OPEN |
+| `SRV-009` | P2 | 启动恢复只记录动作数量，缺逐项结果 | OPEN |
+| `SRV-010` | P2 | Poller 健康状态未形成统一 Ready 恢复条件 | NEEDS-VERIFICATION |
+
+### 5. E. 跨文件依赖（源文件 §E）
+
+1. `SR-001` ↔ `SVC-02`：Repository COMMIT ambiguity 与 Service `AlreadyApplied` **必须一起修复**。
+2. `FR-001/003/004` ↔ WAL replay / Fill Projection：防止漏记或重复累计。
+3. `FR-002/008` ↔ `SVC-01/02`：Preview/Commit 快照与 Service commit 处理必须闭环。
+4. `SR-002` ↔ `FR-007/008`：DB 精度与 FillLedger 数值策略必须一致。
+5. `SRV-001/002` ↔ POC-3：生产 DB 与完整恢复是 READY 前置；生产 `settlement_id` 未解决前仍 `LIVE NO-GO`。
+6. `SRV-003/004/005/010` ↔ `TradingGate`：后台恢复、预留重建与 Ready 收敛统一验收。
+
+### 6. F. 修复批次（源文件 §F，**未授权执行**）
+
+| 批次 | 范围 |
+|---|---|
+| Batch 1（P0） | `SR-001/002`、`FR-001/002`、`SVC-01/02`、`SRV-001/002` |
+| Batch 2（P1） | `SR-003~010`、`FR-003~009`、`SVC-03/04`、`SRV-003~007` |
+| Batch 3（P2） | `SR-011~013`、`FR-010~012`、`SRV-008~010` |
+
+### 7. `MT-P3-RV-*` ↔ 文件级明细映射
+
+| 任务级（§二-K） | 文件级明细（本节） |
+|---|---|
+| `RV-001` | `SR-001`、`SVC-02` |
+| `RV-002` | `FR-001`、`FR-003`、`FR-004`、`SR-003` |
+| `RV-003` | `FR-002`、`FR-007`、`FR-008` |
+| `RV-004` | `SRV-001`、`SRV-002` |
+| `RV-005` | `SVC-01`、`SVC-02` |
+| `RV-006` | `SR-003 ~ SR-010` |
+| `RV-007` | `SR-002`、`FR-006`、`FR-007`、`FR-008` |
+| `RV-008` | `FR-005`、`FR-009`、`FR-011`、`FR-012` |
+| `RV-009` | `SRV-003`、`SRV-004`、`SRV-005`、`SRV-010` |
+| `RV-010` | `SRV-006`、`SRV-007` |
+| `RV-011` | 明细单未单列（见 MT-P3-03 报告未完成项、`SRV-002`） |
+| **未映射** | `SVC-03`、`SVC-04`（`RV` 汇总未单列，须并入修复批次） |
+| P2 汇总 | `SR-011~013`、`FR-010`、`SRV-008/009` |
+
+### 8. 本轮结论
+
+- 本节**只登记**；39 项均**未修复**（`OPEN` / `NEEDS-VERIFICATION`），**未关闭**任何 Finding，未修改代码。
+- 审查新增暴露的 P0：`SR-002`（精度）、`FR-001`（order 聚合重复累计）、`SVC-01/02`（内存 commit 错误被吞）、`SRV-001`（生产可能带病 READY）。
+- 关闭条件（源文件 §G）：每项须记录 commit、修改文件、测试名称与**真实输出**、数据库/重启/并发证据、独立复审结果；不得仅凭实施报告或单测数量关闭 P0；测试因环境初始化失败未执行成功**不得**记为通过。
+- `LIVE NO-GO` 不变；`P0-RISK-001 = PARTIAL`；`P0-RISK-004` 未 `VERIFIED/CLOSED`。
+
+### 9. Batch 1 修复登记（2026-10-30，实施者自证）
+
+> 依据：`OPENCODE_INSTRUCTIONS_P3_FOUR_FILE_REMEDIATION.md` §3；仅 Batch 1。
+> 报告：`docs/PHASE3_MT-P3-03_BATCH1_REMEDIATION_2026-10-30.md`。
+> 状态为**实施者声明**；**不得**据此 `VERIFIED`/`CLOSED`。
+
+| Finding | 修复要点 | 状态 |
+|---|---|---|
+| `SR-001` | COMMIT 错误 → `Ambiguous`；COMMIT 前失败保持确定分类；服务层逐状态处理 | FIXED-PENDING-REVIEW |
+| `SVC-01` / `SVC-02` | 所有 `Accounted` 内存 commit 失败 → Halt + `LedgerCommit` | FIXED-PENDING-REVIEW |
+| `FR-001` | 拒绝空 `trade_id`；`Duplicate`/`Conflict`；订单聚合不重复累计 | FIXED-PENDING-REVIEW |
+| `FR-003` | 移除 claim→record 两步；WAL 重放单次原子入账 | FIXED-PENDING-REVIEW |
+| `FR-004` | 单 `RwLock<LedgerInner>` 覆盖 fills/orders/seen | FIXED-PENDING-REVIEW |
+| `FR-002` | Preview 稳定快照 + 摘要；Commit 全量校验 | FIXED-PENDING-REVIEW |
+| `FR-008` | 稳定排序累加 + bit 摘要；无 epsilon | FIXED-PENDING-REVIEW |
+| `SRV-001` | `TRADING_ENV` 显式化；production 缺 DB/仓储/Halt 不可读 → 启动失败 | FIXED-PENDING-REVIEW |
+| `SRV-002` | 启动恢复**门禁**已实现；恢复链本体未实现 → production 必然 fail-closed | ⚠️ 仍 OPEN（MT-P3-04） |
+
+**证据（2026-10-30）**
+
+- `cargo test`（真实 PG 17.11）：**477 passed / 1 ignored / 0 failed**（lib 454 + bin 4 + p0 18 + doctest 1）。
+- `cargo clippy --all-targets`：exit 0；lib 21 warnings + 19 duplicates（基线，无新增）。
+- `cargo clippy --all-targets -- -D warnings`：exit 101；**仅** 21 项既有 warning，被提升为 error。
+- `cargo fmt --check`：exit 1；**72 hunk**（基线 73，净 −1，无新增；逐文件见报告 §6.1）。
+- `git diff --check`：exit 0。
+- `pytest`：环境失败（`initdb`），不记为通过。
+
+**待裁决**
+
+- `SR-002`（精度）在审查 §F 属 Batch 1，但执行指令 §3 未列 → 本次未改；需确认归属。
+- `SRV-002` 恢复链依赖 **MT-P3-04（未批准）**；在其完成前 production 不得启动（预期行为）。
+
+
+## 二-M、Round 08：六文件源码审查 Bugtracker（2026-11-07）
+
+> **审查范围**：`fill_records.rs`、`service.rs`、`executor.rs`、`settlement_repo.rs`、`startup_gate.rs`、`server.rs`。
+> **审查方式**：实际源码静态审查；**未重新运行测试**，不代表测试已通过。
+> **当前状态**：🔴 **`LIVE NO-GO`**。
+> **登记性质**：初始登记 26 项全部 `OPEN`；**Batch A（2026-11-07）** 后 7 项为 `FIXED_PENDING_REVIEW`、1 项 `BLOCKED`（见 §10），其余仍 `OPEN`；未关闭任何条目。
+> **总任务清单**：`MASTER_TASKS.md` **§7.11**。
+> **统计**：P0 **3** / P1 **15** / P2 **8** = **26**。
+
+### 1. 状态定义
+
+| 状态 | 含义 |
+|---|---|
+| `OPEN` | 已确认问题，尚未修复 |
+| `IN_PROGRESS` | 正在整改 |
+| `FIXED_PENDING_REVIEW` | 实施者报告已修复，待独立审查 |
+| `VERIFIED` | 源码、测试及验收证据全部通过 |
+| `BLOCKED` | 被外部依赖或环境阻塞 |
+| `DEFERRED` | 经批准延后 |
+
+> **不得**仅凭实施者报告将状态改为 `VERIFIED`。
+
+### 2. P0 — 上线阻断（3 项，均 `OPEN`）
+
+#### P0-01 — `AlreadyApplied` 未验证成交集合身份
+
+- **Status**：`FIXED_PENDING_REVIEW`（Batch A / 2026-11-07）｜**Priority**：P0｜**Files**：`settlement_repo.rs`、`service.rs`
+- **现象**：`AlreadyApplied` 主要比较 Settlement canonical fields / PnL，未完整验证本次请求与 DB 成交集合。
+- **风险**：不同 fills 集合可能被识别为同一结算，导致 DB 与内存状态不一致。
+- **修复要求**：
+  - 建立稳定 Fill Set Digest；
+  - 覆盖 `trade_id`、`order_id`、`side`、token、price、size、fee、`filled_at`；
+  - `AlreadyApplied` 完整比较持久化成交集合；
+  - 不一致 → `Conflict` / Halt；
+  - 不得提交内存 Preview。
+- **测试**：不同 `trade_id`、相同 PnL；同集合重试；DB 缺失成交；DB 多出成交；成交字段不一致。
+- **验收证据**：`[ ]` 源码 diff｜`[ ]` 定向测试｜`[ ]` 并发/重放测试｜`[ ]` 独立复审
+
+#### P0-02 — Server 未证明接入 FillWal
+
+- **Status**：`IN_PROGRESS`（Batch B：装配/replay/挂载/门禁已实现；completeness reconciliation 与进程级启动测试未完成）｜**Priority**：P0｜**Files**：`server.rs`、`service.rs`、`startup_gate.rs`
+- **现象**：Service 默认 `fill_wal=None`；Server 启动路径未证明完成 WAL 创建、replay、reconciliation 与挂载。
+- **风险**：进程崩溃时可能丢失已处理但未持久化的成交事实。
+- **修复要求**：Server 创建 FillWal → replay + validation → completeness reconciliation → `Service::set_fill_wal()` → 恢复完成后才允许 READY。
+- **测试**：真实 Server 装配；WAL 初始化失败；replay 失败；数据损坏；reconciliation 失败；未挂载 WAL 时阻止生产成交处理。
+- **验收证据**：`[ ]` Server 装配 diff｜`[ ]` 启动集成测试｜`[ ]` 故障注入测试｜`[ ]` 独立复审
+
+#### P0-03 — 生产 `settlement_id` 来源未证明
+
+- **Status**：`BLOCKED`（无生产事件源/样本可证明稳定唯一 `settlement_id`；见 Batch C 报告 §3）｜**Priority**：P0｜**Files**：`service.rs` + 生产事件源
+- **现象**：Service 缺少 `settlement_id` 时会 fail-closed，但未证明生产事件源提供稳定、唯一、可重放 ID。
+- **修复要求**：确认字段来源；明确唯一性范围；同一事件重放 ID 稳定；不同结算周期 ID 不同；提供真实事件样本。
+- **测试**：同一事件重放；进程重启后重放；不同结算周期；缺失 ID。
+- **验收证据**：`[ ]` 生产事件样本｜`[ ]` ID 生成规则｜`[ ]` 重放测试｜`[ ]` 独立复审
+
+### 3. P1 — 必须整改（15 项，均 `OPEN`）
+
+| ID | 文件 | 问题 | 整改 | Status |
+|---|---|---|---|---|
+| `P1-01` | `fill_records.rs`、`service.rs` | FillLedger 与 WAL 的成交字段来源不一致 | 统一规范化 `FillFact` | FIXED_PENDING_REVIEW |
+| `P1-02` | `fill_records.rs`、`service.rs`、`settlement_repo.rs` | 手续费固定为 0 | 明确权威来源、maker/taker 口径、缺失处理 | **BLOCKED**（无生产样本/权威口径） |
+| `P1-03` | `settlement_repo.rs` | `mark_retryable` 未检查 affected rows | 检查 UPDATE 行数 | FIXED_PENDING_REVIEW |
+| `P1-04` | `settlement_repo.rs` | `halt_persisted` 写失败仅记录日志 | 返回持久化结果，区分内存 Halt 与 durable Halt | FIXED_PENDING_REVIEW |
+| `P1-05` | `startup_gate.rs` | Startup Gate 未强制必需步骤 | required steps 内置，缺失按 `Unavailable` | FIXED_PENDING_REVIEW |
+| `P1-06` | `fill_records.rs` | `known_trade_matches` 忽略 `filled_at` | 统一 Duplicate 判定字段 | FIXED_PENDING_REVIEW |
+| `P1-07` | `fill_records.rs`、`service.rs`、`settlement_repo.rs` | 成交字段校验不足 | finite、正数、side、订单聚合一致性检查 | FIXED_PENDING_REVIEW（`compute_pnl` 未知 side 见 `P2-05`） |
+| `P1-08` | `settlement_repo.rs` | `accounting_effects` 已存在时关联校验不足 | 完整校验 Settlement 行及 `accounting_effect_id` 关联 | FIXED_PENDING_REVIEW |
+| `P1-09` | `settlement_repo.rs` | 重复 `trade_id` 字段比较不足 | 补齐 `limit_price`、`filled_at`、`fee_rate_bps` 等比较 | FIXED_PENDING_REVIEW |
+| `P1-10` | `settlement_repo.rs` | `clear_halt` 恢复条件不足 | 恢复条件、授权和审计 | FIXED_PENDING_REVIEW |
+| `P1-11` | `server.rs` | Secret 文件读取失败静默 fallback | 已配置但读取失败时必须失败 | FIXED_PENDING_REVIEW |
+| `P1-12` | `server.rs` | Token Registry 读取失败可能空列表启动 | Poller 启用时 Registry 失败或为空必须阻止启动 | FIXED_PENDING_REVIEW |
+| `P1-13` | `server.rs` | PostgreSQL 使用 `NoTls` | 确认部署网络；不可信网络启用 TLS 与证书校验 | **BLOCKED**（compose 无 PG 服务，拓扑未定义） |
+| `P1-14` | `settlement_repo.rs` | 数值统一六位小数可能损失精度 | 按 price / size / fee / PnL 定义字段级精度 | FIXED_PENDING_REVIEW |
+| `P1-15` | `executor.rs` | `cancel()` 可能取消已成交 Fill | 仅取消未成交剩余量；已成交保持 `Filled`；全仓搜索调用方 | FIXED_PENDING_REVIEW |
+
+### 4. P2 — 次级整改（8 项，均 `OPEN`）
+
+| ID | Status | 文件 | 问题 | 修复要求 |
+|---|---|---|---|---|
+| `P2-01` | FIXED_PENDING_REVIEW | `settlement_repo.rs` | `u64 as i64` | `try_from` |
+| `P2-02` | FIXED_PENDING_REVIEW | `settlement_repo.rs` | `mark_failed` 未检查行数 | 检查 affected rows |
+| `P2-03` | FIXED_PENDING_REVIEW | `settlement_repo.rs` | `requested_size`/`status` 语义 | 核对投影 |
+| `P2-04` | FIXED_PENDING_REVIEW | `settlement_repo.rs` | `exchange_order_id` 核对不足 | 完整核对 |
+| `P2-05` | FIXED_PENDING_REVIEW | `fill_records.rs` | 未知 side 返回 0 PnL | 显式错误 |
+| `P2-06` | FIXED_PENDING_REVIEW | `fill_records.rs` | WAL replay 部分失败 | 明确失败语义 |
+| `P2-07` | FIXED_PENDING_REVIEW | `fill_records.rs` | `apply_recovery` 返回数量 | 逐项结果 |
+| `P2-08` | FIXED_PENDING_REVIEW | `executor.rs` | warmup 返回结果被忽略 | 明确门禁策略 |
+
+### 5. 审查中已见的 Batch 1 源码改动（**不等于独立验证通过**）
+
+- FillLedger 多状态共用写锁；
+- 空 `trade_id` 拒绝；
+- 相同 `trade_id` 同内容 `Duplicate`；
+- 不同内容 `Conflict`；
+- Preview 只读；
+- Preview / Commit 校验成交快照身份；
+- PostgreSQL 单事务写 effect、settlement、fills；
+- COMMIT 错误按 `Ambiguous` 处理并查询状态；
+- Service 内存提交失败后 Halt；
+- 缺少 `settlement_id` 时拒绝结算；
+- `TRADING_ENV` 未设置默认 Production；
+- Production 缺 DB / Repo / Halt 可读性时阻止启动；
+- WAL / Fill Projection / PnL / Settlement Recovery 未实现时拒绝 READY。
+
+> 以上为**静态观察**，不作为任何条目的关闭依据。
+
+### 6. 当前恢复门禁
+
+以下步骤仍为 `Unavailable`：
+
+- `fill_wal_replay`
+- `fill_projection_recovery`
+- `runtime_pnl_recovery`
+- `settlement_recovery`
+
+**结论**：Production 应拒绝 READY；**不得**将 `Unavailable` 人为改为 `Ok`。
+
+### 7. 与既有 ID 的近似映射（不改变各自状态）
+
+| 本节 | 既有条目 |
+|---|---|
+| `P0-01` | 新增（Batch 1 `FR-002`/`FR-008` 仅覆盖内存侧，**不等同**）；关联 `RV-001`/`RV-006` |
+| `P0-02` | `SRV-002` 的真实实现（门禁已有，接线未做） |
+| `P0-03` | `OBS-FILL-07` / POC-3 |
+| `P1-02` | `OBS-FILL-04` |
+| `P1-03` | `SR-007` |
+| `P1-06` | Batch 1 引入的 `known_trade_matches` 取舍 |
+| `P1-07` | `FR-006`/`FR-007` |
+| `P1-08` | `SR-005` |
+| `P1-09` | `SR-009` |
+| `P1-10` | `SR-010` |
+| `P1-11` | `SRV-006` |
+| `P1-12` | `SRV-007` |
+| `P1-14` | `SR-002` |
+| `P2-01` | `SR-011` |
+| `P2-02` | `SR-008` |
+| `P2-05` | `FR-006` |
+| `P2-07` | `SRV-009` |
+
+> 映射仅为定位参考；两套编号分别计数，互不替代。
+
+### 8. 验收证据记录模板（每个 Bug 修复后填写）
+
+| 项目 | 证据 |
+|---|---|
+| 修改文件 | |
+| Git commit | |
+| 具体 diff | |
+| 新增测试 | |
+| 定向测试 | |
+| `cargo test` | |
+| `cargo clippy --all-targets` | |
+| `cargo fmt --check` | |
+| `git diff --check` | |
+| Python `pytest` | |
+| 独立复审结论 | |
+| 最终状态 | |
+
+### 9. 上线结论
+
+当前：🔴 **`LIVE NO-GO`**。
+
+所有 P0 必须关闭并具备独立验证证据。**不能**以“编译成功”“测试数量增加”或“实施者报告 FIXED”代替账务一致性与恢复链验证。
+
+### 10. Batch A 执行记录（2026-11-07，实施者自证）
+
+> 依据：六文件整改指令 §二 Batch A。报告：`docs/PHASE3_SIX_FILE_BATCH_A_REPORT_2026-11-07.md`。
+> 状态为 `FIXED_PENDING_REVIEW`，**未** `VERIFIED`。
+
+| 项 | 证据 |
+|---|---|
+| 修改文件 | 新增 `src/fast/fill_identity.rs`；修改 `fill_records.rs`、`settlement_repo.rs`、`service.rs`、`fast/mod.rs` |
+| Git commit | **无**（未提交） |
+| 具体 diff | 工作区 `git diff` + 未跟踪 `fill_identity.rs` |
+| 新增测试 | `fill_identity` 6；`settlement_repo` +5；`fill_records` +2；`service` +1 |
+| 定向测试 | `settlement_repo` 16 passed（真实 PG）；`fill_identity` 6；`fill_records` 29 |
+| `cargo test` | **491 passed / 1 ignored**（lib 468 + bin 4 + p0 18 + doctest 1），exit 0 |
+| `cargo clippy --all-targets` | exit 0；21 lib + 19 duplicates（基线） |
+| `cargo fmt --check` | exit 1；**72 hunk**（与 Batch 1 结束态一致，无新增） |
+| `git diff --check` | exit 0 |
+| Python `pytest` | **BLOCKED**（`initdb` 环境失败，fixture ERROR） |
+| 独立复审 | ⬜ 待办 |
+
+**状态变更**
+
+| ID | 状态 | 备注 |
+|---|---|---|
+| `P0-01` | `FIXED_PENDING_REVIEW` | **实现限制**：`fills` 无 `settlement_id` 列，按 `(account, token, status='settled', settled_at)` 关联；需强 FK 时另行批准 migration |
+| `P1-01` | `FIXED_PENDING_REVIEW` | WAL 与 FillLedger 共用同一 `FillFact` |
+| `P1-02` | **`BLOCKED`** | 无真实手续费样本/权威口径；未改 fee 语义 |
+| `P1-06` | `FIXED_PENDING_REVIEW` | 预检与 `record` 统一含 `filled_at`；缺失交易所时间时复用首次值 |
+| `P1-07` | `FIXED_PENDING_REVIEW` | `compute_pnl` 未知 side 仍返回 0 → `P2-05` |
+| `P1-08` | `FIXED_PENDING_REVIEW` | settlement 行 + `accounting_effect_id` 校验 |
+| `P1-09` | `FIXED_PENDING_REVIEW` | 增加 `limit_price` / `filled_at` / `fee_rate_bps` 冲突字段 |
+| `P1-14` | `FIXED_PENDING_REVIEW` | 字段级 scale；**outcome 修正为 4dp**（`NUMERIC(6,4)`） |
+
+**未开始**：`P0-02`（completeness/进程级测试）、`P0-03`（BLOCKED）、`P1-13`（BLOCKED）。
+
+### 12. Batch C 执行记录（2026-11-07，实施者自证）
+
+> 报告：`docs/PHASE3_SIX_FILE_BATCH_C_REPORT_2026-11-07.md`。
+
+| 项 | 证据 |
+|---|---|
+| 修改文件 | `fill_records.rs`、`settlement_repo.rs`、`service.rs`、`executor.rs`、`startup_gate.rs` |
+| Git commit | **无**（未提交） |
+| 新增测试 | `fill_records` +4；`settlement_repo` +3；`startup_gate` +1；recovery 断言更新 |
+| 定向测试 | `fill_records` 33；`settlement_repo` 21（真实 PG）；`startup_gate` 15 |
+| `cargo test` | **508 passed / 1 ignored**（lib 484 + bin 5 + p0 18 + doctest 1），exit 0 |
+| `cargo clippy --all-targets` | exit 0；21 + 19 duplicates（基线，无新增） |
+| `cargo fmt --check` | exit 1；**72 hunk**（与 Batch B 一致，无新增） |
+| `git diff --check` | exit 0 |
+| Python `pytest` | **BLOCKED**（initdb 环境） |
+| 独立复审 | ⬜ 待办 |
+
+**状态变更**
+
+| ID | 状态 | 备注 |
+|---|---|---|
+| `P1-15` | FIXED_PENDING_REVIEW | `cancel()` 只取消订单剩余；已成交 fill 保持 `Filled`；终态保护 |
+| `P2-01` | FIXED_PENDING_REVIEW | `to_ts` / ts 比较使用 `try_from` |
+| `P2-03` | FIXED_PENDING_REVIEW | 投影 `requested_size/status` 语义明确；满量 → `filled` |
+| `P2-04` | FIXED_PENDING_REVIEW | 已有订单 `exchange_order_id` 一致性校验（空值可填） |
+| `P2-05` | FIXED_PENDING_REVIEW | `compute_pnl` → `Result`；未知 side 显式错误；两阶段结算 |
+| `P2-06` | FIXED_PENDING_REVIEW | 任一 WAL 存档损坏 → 整体失败（新增测试） |
+| `P2-07` | FIXED_PENDING_REVIEW | `RecoveryApplyReport` 逐项 applied/skipped/failed；server 按失败 Halt/非 READY |
+| `P2-08` | FIXED_PENDING_REVIEW | warmup 失败显式 `warn!`（可降级但可观测） |
+| `P0-03` | **BLOCKED** | 无生产 `settlement_id` 来源/样本；需上游字段与重放设计 |
+| `P1-13` | **BLOCKED** | `docker-compose` 无 PG 服务，拓扑未定义；跨网需 TLS + 依赖/证书批准 |
+
+**证据要点**
+
+- `P0-03`：`mark_settled_with_identity` 无调用方；poller 无结算数据源；`settlement_id` 仅消费端使用。
+- `P1-13`：compose 仅 `app` + `polymorph`，无 PostgreSQL；仓库无 TLS 依赖。
+
+
+### 11. Batch B 执行记录（2026-11-07，实施者自证）
+
+> 报告：`docs/PHASE3_SIX_FILE_BATCH_B_REPORT_2026-11-07.md`。
+
+| 项 | 证据 |
+|---|---|
+| 修改文件 | `settlement_repo.rs`、`startup_gate.rs`、`service.rs`、`server.rs` |
+| Git commit | **无**（未提交） |
+| 新增测试 | `startup_gate` +4；`settlement_repo` +2；`service` +5；`server` 密码 5 项 |
+| 定向测试 | `startup_gate` 14；`settlement_repo` 18（真实 PG）；`service` 全通过；bin 5 |
+| `cargo test` | **503 passed / 1 ignored**（lib 479 + bin 5 + p0 18 + doctest 1），exit 0 |
+| `cargo clippy --all-targets` | exit 0；21 + 19 duplicates（基线，无新增） |
+| `cargo fmt --check` | exit 1；**72 hunk**（与 Batch A 一致，无新增） |
+| `git diff --check` | exit 0 |
+| Python `pytest` | **BLOCKED**（initdb 环境） |
+| 独立复审 | ⬜ 待办 |
+
+**状态变更**
+
+| ID | 状态 | 备注 |
+|---|---|---|
+| `P1-03` | FIXED_PENDING_REVIEW | Missing → `NotFound`；ACCOUNTED 幂等 no-op；并发 0 行 → `NotFound` |
+| `P1-04` | FIXED_PENDING_REVIEW | `halt_persisted` 返回 `HaltDurability`（MemoryAndDurable / MemoryOnly） |
+| `P1-05` | FIXED_PENDING_REVIEW | `REQUIRED_STEPS` 内置；缺失/重复/未知/空 steps 均拒绝 |
+| `P1-10` | FIXED_PENDING_REVIEW | `clear_halt(actor, reason, recovery_confirmed)` + `system_events` 审计 + 二次清除 no-op |
+| `P1-11` | FIXED_PENDING_REVIEW | 已配置 secret 读取失败/为空 → 启动失败，仅未配置才 fallback |
+| `P1-12` | FIXED_PENDING_REVIEW | Registry 失败/空 token → 启动失败 |
+| `P2-02` | FIXED_PENDING_REVIEW | `mark_failed` 0 行 → `NotFound`；已有 effect → `Conflict` |
+| `P0-02` | **IN_PROGRESS** | WAL open/replay/恢复/挂载/require_wal/门禁已实现；**completeness reconciliation 未接线**、**进程级启动测试缺失** |
+
+**P0-02 未完成项**
+
+1. completeness reconciliation 需交易所成交查询（`RemoteTrade` + 历史完整性），启动流程无该数据源 → `fill_wal_replay` 仍 `Unavailable`，production 继续 fail-closed。
+2. `main` 依赖钱包/CLOB/凭证，无法进程级启动；现有测试覆盖 `main` 调用的同一装配函数，不等同进程级集成测试。
+3. `P0-03`、`P1-13/15`、其余 P2 未开始。
+
+
+### 13. Round 06 执行记录（2026-11-12，实施者自证）
+
+> 报告：`docs/PHASE3_ROUND06_REPORT_2026-11-12.md`；Master Task：§7.11.14。
+> 未提交；未标记 `VERIFIED`；`LIVE NO-GO` 不变。
+
+| 项 | 证据 |
+|---|---|
+| 修改文件 | `fill_identity.rs`、`fill_records.rs`、`fill_wal.rs`、`settlement_repo.rs`、`service.rs`、`startup_gate.rs`、`server.rs` |
+| Git commit | **无**（未提交） |
+| 新增/更新测试 | Digest v2（分隔符/NULL/fee_rate）、WAL 幂等与冲突、FillRecord 完整身份、空 Preview fail-closed、同 token 单 settlement、Early/Recovery Gate |
+| 定向测试 | `fill_identity` 8；`fill_records` 33；`fill_wal` 7；`settlement_repo` 20（真实 PG）；`startup_gate` 20 |
+| `cargo test` | **518 passed / 1 ignored**（lib 494 + bin 5 + p0 18 + doctest 1），exit 0 |
+| `cargo clippy --all-targets` | exit 0；21 + 19 duplicates（基线） |
+| `cargo clippy -- -D warnings` | 101；仅 21 项既有 warning |
+| `cargo fmt --check` | 1；**72 hunk**（基线，无新增） |
+| `git diff --check` | 0 |
+| Python `pytest` | **N/A**（未改 Python 契约；历史环境 BLOCKED） |
+| 独立复审 | ⬜ 待办 |
+
+**状态变更**
+
+| ID | 状态 | 备注 |
+|---|---|---|
+| `P0-01` | FIXED_PENDING_REVIEW | Digest v2（长度前缀，NULL 与 0/空串区分）；`AlreadyApplied` 通过同事务 `pnl_records` 关联成交集合；空 Preview 不再直接成功。**关联设计需复审批准** |
+| `P1-01` | FIXED_PENDING_REVIEW | `FillRecord` 保留 client/direction/fee_rate_bps；WAL 索引化幂等/冲突；服务 WAL-first |
+| `P1-05` | FIXED_PENDING_REVIEW | Early Gate 只查基础设施；Recovery Gate 保留 REQUIRED_STEPS + `halted` |
+
+**待审批 / 风险**
+
+- `pnl_records`（审计表）用于 settlement↔fill 身份关联：若审查不接受，P0-01 应回退 BLOCKED，并改为审批 `fills.settlement_id` migration。
+- 同 token 仅允许一个 `ACCOUNTED settlement_id`（新增守卫）。
+- WAL `conflicts_with` 收紧（含 limit_price/filled_at/fee_rate_bps）；历史异常重复会 fail-closed。
+- `P1-02`、`P0-02`、`P0-03`、`P1-13` 状态不变（BLOCKED / IN_PROGRESS）。
+
+### 14. Round 07 资金安全整改执行记录（2026-11-17，实施者自证）
+
+> 报告：`docs/PHASE3_ROUND07_IMPLEMENTATION_REPORT_2026-11-17.md`、`..._TEST_REPORT_...`、`..._FINANCIAL_INTEGRITY_IMPACT_...`、`..._BLOCKED_ITEMS_...`、`..._COMPLETE_GIT_DIFF_...`（均为 2026-11-17）。
+> Master Task：§7.11.15。未提交；未标记 `VERIFIED`；`LIVE NO-GO` 不变。
+> 开工前已核对分支/HEAD/工作区：`feature/trading-database` / `fe53960`，未覆盖任何未提交改动。
+
+| 项 | 证据 |
+|---|---|
+| 修改文件 | `fill_records.rs`、`settlement_repo.rs`、`fill_identity.rs`、`fill_wal.rs`、`service.rs`、`startup_gate.rs`、`server.rs` |
+| Git commit | **无**（未提交） |
+| 本轮新增测试 | ① `test_verify_matches_wal_detects_set_differences`（Ledger/WAL 集合多/少/异事实 4 分支）；② `test_recovery_report_distinguishes_conflict`（同 `trade_id` 异事实 → Failed + Halt + 不覆盖原成交） |
+| 定向测试 | `fill_identity` 8；`fill_records` 34；`fill_wal` 7；`settlement_repo` 20（真实 PG）；`startup_gate` 20；`recovery` 19（1 ignored） |
+| `cargo test` | **520 passed / 1 ignored / 0 failed**（lib 496 + bin 5 + p0 18 + doctest 1），exit 0 |
+| `cargo clippy --all-targets` | exit 0；21 + 19 duplicates（基线，无新增） |
+| `cargo clippy -- -D warnings` | 101；仅 21 项既有 warning |
+| `cargo fmt --check` | 1；**72 hunk**（与 Round 06 结束态一致，无新增） |
+| `git diff --check` | 0 |
+| Python `pytest` | **未运行**（本轮未改 Python 契约；历史环境 BLOCKED） |
+| 独立复审 | ⬜ 待办 |
+
+**本轮修复要点**
+
+1. `P0-02`：启动恢复新增 `FillLedger::verify_matches_wal(facts)` —— replay 成功不再视为恢复完整，集合摘要不一致即 Halt / production 拒绝启动。
+2. `P0-02`：`apply_recovery` 的 `MarkOrderFilled` 先用完整 `FillFact` + `known_trade_matches` 判 `Duplicate` / `Conflict`；`Conflict` → `Failed` + `halt_persisted`，不再降级为 `Skipped`。
+3. `P1-01`：`rebuild_from_wal_facts` 改为 `FillRecord::from_fact`，恢复时保留 `client_order_id` / `direction` / `fee_rate_bps`（该缺陷由新增测试首次运行捕获）。
+
+**状态变更**
+
+| ID | 状态 | 备注 |
+|---|---|---|
+| `P0-01` | FIXED_PENDING_REVIEW | 维持 Round 06 结论；方案 A（`pnl_records` 关联）已经用户批准，仍待独立复审 |
+| `P0-02` | **IN_PROGRESS** | 新增 WAL↔Ledger 集合核对与恢复冲突语义；**交易所 completeness reconciliation、真实进程 kill 注入仍 BLOCKED** |
+| `P0-03` | **BLOCKED** | 无生产 `settlement_id` 字段/样本/生产者；生产端无 `mark_settled*` 调用方 |
+| `P1-01` | FIXED_PENDING_REVIEW | 新增恢复路径身份一致性；WAL-first；严格 `conflicts_with` |
+| `P1-02` | **BLOCKED** | `fee=0` 未验证；无手续费权威口径与样本 |
+| `P1-05` | FIXED_PENDING_REVIEW | Early/Recovery Gate 拆分；`halted` 阻断 READY |
+
+**待审批 / 风险**
+
+- `pnl_records` 承载 settlement↔fill 身份（方案 A）：若复审不接受，`P0-01` 回退 `BLOCKED` 并申请 `fills.settlement_id` migration。
+- 同 token 单 `ACCOUNTED settlement_id` 为新增业务约束，需业务确认（重新挂牌/争议改判场景）。
+- WAL 冲突口径收紧：历史“同 `trade_id` 异时间/异价格”数据会在 replay 时 fail-closed。
+- `P0-02` 的“WAL 自洽”**不等于**“与交易所一致”；`service.rs` 的 broadcast `Lagged` 丢事件仅依赖订单/持仓对账，不能还原逐笔成交。

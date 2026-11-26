@@ -43,3 +43,12 @@ B2 / P1-009 Unknown Order Reconciliation。
 
 ## 10. 批准结果
 **已批准方案 A**（2026-10-04）：维持冻结语义「不支持跨重启」；实施 in-doubt 对账候选 + 匹配优先级 + TTL 不释放 + 进程内幂等；「Durable state survives restart」测试标 `DEFERRED`；**不新增持久化文件**。B2 恢复实施。
+
+---
+
+## 11. Fill 事实源与 Settlement D1 持久化补充裁决（2026-10-21 修订；不改变 OrderStore 方案 A）
+
+- **范围**：仅适用于 **Fill 事实源（MT-P3-01）**、**Settlement D1 事务（MT-P3-03）** 与 **启动风险恢复（MT-P3-04）**；`OrderStore` 普通订单状态机与 in-doubt 语义继续遵守方案 A。
+- **Fill 事实源（B + A + C）**：采用 **本地耐久 Fill WAL（append + fsync）+ PostgreSQL `fills` 幂等 UPSERT 投影 + 交易所成交对账**。成交必须先 `append_fill`（含 `sync_all`）成功，才允许进入内存 `FillLedger` / `RiskEngine` / `OrderStore`；`fsync` 失败不得视为耐久接收，必须触发 `TradingGate::halt`（fail-closed）。
+- **暂不新增独立 Settlement spool（Round 06 裁决 11）**：撤销此前关于独立 Settlement spool 的临时草案；`apply_settlement` 严格同步等待 PG D1 durable `COMMIT`，重试队列统一复用 PG `settlements(PENDING/RETRYABLE)` + `idx_settlements_open`。若 PG 不可达导致无法写入 `RETRYABLE`，立即 `TradingGate::halt`（fail-closed）并依赖可靠摄取源重放，不声称 PG 中已落库 `RETRYABLE`。
+- **能力边界**：Fill WAL 仅恢复已成功接收并 `fsync` 的成交，不宣称能恢复从未接收到的交易所成交；必须通过 `(account_id, token_id)` 水位与交易所分页成交对账识别摄取缺口，存在缺口或历史未知时禁止普通放行。
