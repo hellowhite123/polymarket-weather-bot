@@ -83,6 +83,13 @@
 - **生效条件**: 双 sid 并发测试在真实 PG 通过 + 审计方复审通过后，R7-REV-001 方可 VERIFIED；LIVE 判定不因本决策单独改变。
 - **Approved**: Human 裁决（2026-11-26，最终裁决）+ GPT 技术方案背书
 
+### DEC-0011 — migration 0005：orders 唯一键加 account_id（Human 批准，预检+演练先行）
+
+- **Decision**: Human（伯森先生，2026-11-26 夜）批准 migration 0005：`uq_orders_platform_client` → `uq_orders_platform_account_client (platform, account_id, client_order_id)`；两处 `ON CONFLICT` 同步三列化；多账户测试补齐。**生产执行门禁**：生产库重复预检（同测试库 SQL）必须在生产迁移前运行并清零。
+- **预检与回滚演练（审计方在测试库执行，2026-11-26 夜，先于实施）**：现有重复 0、跨账户冲突 0、空/NULL 0；单事务内 `DROP CONSTRAINT + CREATE UNIQUE INDEX(3列)` 原子换约束成功；新索引放行跨账户同 client_order_id、拒绝同账户重复（23505）；ROLLBACK 后旧约束恢复、零残留。**模式已验证，OpenCode 按此实施**（详见 `docs/PHASE3_ROUND08_TASKS_2026-11-26.md` §7）。
+- **Rejected**: 直接改 0001 约束（已应用迁移冻结）；只加索引不 drop 旧约束（两个唯一约束并存会让 ON CONFLICT 二义）。
+- **Approved**: Human 批准（2026-11-26 夜）+ 审计方演练证据
+
 ---
 
 ## 二、技术约定（已生效，待正式批准归档）

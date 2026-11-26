@@ -67,11 +67,11 @@
 - 证据：OpenCode T-04 观察 + 审计方全量复跑 1 次未复现（535 passed）
 - 解除条件：独立定位任务——完整 PG error 记录（SQLSTATE）、复现器、死锁日志；可能落在 R7-REV-008 同一改造窗口
 
-### R7-REV-010｜P2｜OPEN
+### R7-REV-010｜P2｜OPEN（0005 已获 Human 批准 DEC-0011，预检+演练完成，待实施）
 
-- **orders 唯一键 (platform, client_order_id) 不含 account_id；多账户同 client_order_id 挂错订单；orders 无多账户测试**
-- 证据：直读 0001:182、fill_projection.rs:194；测试清单核对
-- 解除条件：暴露性测试 + （批准后）migration 0005 唯一键改 (platform, account_id, client_order_id)
+- **orders 唯一键 (platform, client_order_id) 不含 account_id；多账户同 client_order_id 挂错订单**
+- 证据：直读 0001:182 + T-08 调查（git grep 确认仅 2 处 ON CONFLICT：fill_projection.rs:198 / settlement_repo.rs:1118）；测试库跨账户错挂实证
+- ~~解除条件：暴露性测试 + （批准后）migration 0005~~ **✅ 已批准（DEC-0011，2026-11-26 夜）：审计方测试库预检（重复 0/跨账户冲突 0/空 0）+ 回滚演练全绿（原子换约束/跨账户放行/同账户 23505/ROLLBACK 恢复）；实施指令见 ROUND08_TASKS §7；实施后复审**
 
 ### R7-REV-011｜P2｜OPEN（治理）
 

@@ -153,3 +153,49 @@ T-01 / T-02 收尾 / T-04 三者互不依赖，可并行分支实施；T-08 随�
 | R7-REV-008（投影校验补 4 字段） | 排在 T-04 之后（同一文件，避免冲突）；本指令暂不启动 |
 
 — 编制：旺财（WorkBuddy），2026-11-26
+
+---
+
+# §7 追加指令：migration 0005（R7-REV-010，2026-11-26 夜，DEC-0011 已解锁）
+
+**批准**：Human 批准 migration 0005（T-08 调查已交付）。预检与回滚演练由审计方在测试库完成（见下），实施归 OpenCode。
+
+## 7.1 审计方预检与演练结论（测试库 127.0.0.1:55433，只读 + 单事务 ROLLBACK）
+
+| 项 | 结果 |
+|---|---|
+| (platform, client_order_id) 重复组 | **0**（47 行 orders） |
+| 跨账户同 client_order_id 冲突组 | **0** |
+| NULL / 空 client_order_id | 0 / 0 |
+| 现有唯一约束 | `uq_orders_platform_client UNIQUE (platform, client_order_id)` 确认 |
+| 事务内 `DROP CONSTRAINT` + `CREATE UNIQUE INDEX`（3 列） | **成功，原子换约束** |
+| 新索引放行跨账户同 client_order_id | ✅（A=64/B=65 两行并存） |
+| 新索引拒绝同账户重复（SQLSTATE 23505，约束名正确） | ✅ |
+| ROLLBACK 后旧约束恢复、演练数据零残留 | ✅ |
+
+**注**：以上为测试库结论；生产库执行前仍须跑同一预检（生产连接就绪后）。
+
+## 7.2 OpenCode 实施要求
+
+1. `db/migrations/0005_orders_account_unique.up.sql`（模式按已验证演练）：
+   ```sql
+   BEGIN;
+   ALTER TABLE orders DROP CONSTRAINT uq_orders_platform_client;
+   CREATE UNIQUE INDEX uq_orders_platform_account_client
+       ON orders (platform, account_id, client_order_id);
+   INSERT INTO schema_migrations (version, name, checksum)
+   VALUES (5, 'orders_account_unique', 'sha256:see-db/migrations/CHECKSUMS.txt');
+   COMMIT;
+   ```
+   down.sql 反向（DROP INDEX + 重建原 CONSTRAINT + 删 v5）。0001 的 D-4 注释（"client_order_id 全局唯一"）**不可改**（已应用迁移冻结），在 0005 头注释中声明其已过时。
+2. **两处 `ON CONFLICT` 同步改三列目标**：`fill_projection.rs:198`、`settlement_repo.rs:1118`（先 git grep 复核只有这两处）。
+3. **多账户测试**（真实 PG）：同 client_order_id 跨两账户投影/结算 → 各挂各单互不冲突；同账户重复 → 幂等不挂错。Python `test_trading_schema.py` 补 orders 多账户用例。
+4. `pg_test_support.rs` 与 Python `UP_MIGRATIONS` 加入 0005；`test_migration_checksums.py` 9/9。
+5. 回滚演练（测试库）：应用 0005 → 验证新约束行为 → 执行 down.sql → 验证旧约束恢复——作为交付证据写入报告。
+6. **禁止**：修改/合并不同账户历史订单；改已应用迁移；ON CONFLICT 语义静默放宽。
+
+## 7.3 验收
+
+- [ ] 0005 up/down + CHECKSUMS 9/9；两 UPSERT 点三列化；多账户用例通过；回滚演练证据
+- [ ] 全量 `cargo test` 绿；fmt 80 基线新增 0；`git diff --check` 干净
+- [ ] 完成后 R7-REV-010 `OPEN → FIXED_PENDING_REVIEW`，交审计方复审（复审含独立复跑 + 生产预检 SQL 复核）
