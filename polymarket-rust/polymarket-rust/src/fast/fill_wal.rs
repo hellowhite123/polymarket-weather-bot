@@ -600,6 +600,18 @@ impl FillWal {
             .sync_all()
             .map_err(|e| WalAppendError::FsyncFailed(format!("轮转前 fsync 失败: {e}")))?;
 
+        // R7-REV-004 / T-03：没有持久化投影水位时，禁止覆盖最旧归档。
+        // 槽位饱和意味着下一次 rename 会删除 .max_archives 中的事实；
+        // 在无法证明该归档已投影前必须 fail-closed（停新单），而不是静默丢失。
+        let oldest = archive_path(&self.path, self.max_archives);
+        if oldest.exists() {
+            return Err(WalAppendError::Io(format!(
+                "WAL 归档饱和（{} 个）且无法证明已投影，拒绝轮转以避免覆盖未投影成交事实: {}",
+                self.max_archives,
+                oldest.display()
+            )));
+        }
+
         for idx in (1..self.max_archives).rev() {
             let src = archive_path(&self.path, idx);
             let dst = archive_path(&self.path, idx + 1);
@@ -908,6 +920,69 @@ mod tests {
 
         let removed = wal.cleanup_projected_archives(6).unwrap();
         assert!(removed >= 1);
+    }
+
+    /// R7-REV-004 / T-03：归档饱和且无法证明已投影时，轮转必须 fail-closed，
+    /// 不得覆盖最旧归档（否则未投影成交事实被静默删除）。
+    #[test]
+    fn test_wal_rotation_refuses_to_overwrite_unprojected_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fills.wal");
+        // max_bytes 下界为 512；max_archives=2，写满后第 3 次轮转会覆盖 .2。
+        let wal = FillWal::open_with_options(&path, 512, 2, SyncPolicy::Os).unwrap();
+
+        let mut written = 0usize;
+        while !archive_path(&path, 2).exists() {
+            written += 1;
+            assert!(written < 100, "未能进入归档饱和状态");
+            wal.append_fill(&sample_fact(&format!("t-{written}"), 0.5, 10.0))
+                .unwrap_or_else(|e| panic!("饱和前写入不应失败: {e:?}"));
+        }
+
+        // 饱和后：既有事实完整（含最旧 t-1），下一次 append 必须拒绝。
+        let rep = wal.replay_all().unwrap();
+        assert_eq!(rep.facts.len(), written);
+        let trades: Vec<&str> = rep.facts.iter().map(|f| f.trade_id.as_str()).collect();
+        assert_eq!(trades.first().copied(), Some("t-1"), "最旧事实不得被覆盖");
+
+        // 饱和后：继续写入，直到下一次需要轮转时必须被拒绝。
+        let mut ok_count = written;
+        let overflow = loop {
+            ok_count += 1;
+            assert!(ok_count < 200, "未能触发饱和轮转失败");
+            match wal.append_fill(&sample_fact(&format!("t-{ok_count}"), 0.5, 10.0)) {
+                Ok(_) => {}
+                Err(e) => break e,
+            }
+        };
+        match overflow {
+            WalAppendError::Io(msg) => assert!(
+                msg.contains("归档饱和"),
+                "必须是明确的饱和 fail-closed: {msg}"
+            ),
+            other => panic!("期望 Io(归档饱和)，实际: {other:?}"),
+        }
+
+        // 失败后既有事实仍完整（含最旧 t-1），且没有多写一条。
+        let rep2 = wal.replay_all().unwrap();
+        assert_eq!(
+            rep2.facts.len(),
+            ok_count - 1,
+            "轮转失败不得丢失既有事实，也不得写入失败记录"
+        );
+        let trades: Vec<&str> = rep2.facts.iter().map(|f| f.trade_id.as_str()).collect();
+        assert_eq!(trades.first().copied(), Some("t-1"), "最旧事实不得被覆盖");
+
+        // 只有在提供“已投影到 last_seq”的证据后，清理归档才允许释放槽位。
+        let removed = wal.cleanup_projected_archives(rep2.last_seq).unwrap();
+        assert!(removed >= 1, "已投影归档应可清理");
+        wal.append_fill(&sample_fact("t-after-cleanup", 0.5, 10.0))
+            .unwrap();
+        let after = wal.replay_all().unwrap();
+        assert!(
+            after.facts.iter().any(|f| f.trade_id == "t-after-cleanup"),
+            "释放槽位后必须能继续写入"
+        );
     }
 
     #[test]
