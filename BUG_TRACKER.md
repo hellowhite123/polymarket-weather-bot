@@ -1411,7 +1411,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 | `R7-REV-009` `CHECKSUMS.txt` 与 0001 实际哈希不符 | P2 | **FIXED_PENDING_REVIEW** | `T-05`（6/6 对拍通过；库内占位 checksum 待版本化修复） |
 | `R7-REV-010` `orders` 唯一键不含 `account_id` | P2 | **OPEN** | `T-08`（migration 0005 待批准） |
 | `R7-REV-011` 成交摄取挂在 `MARKET_EVENTS_ENABLED` 之后 | P1 | **OPEN** | `T-09` |
-| `R7-REV-012` FillProjection `format!("{v:.6}")` 精度风险 | P1 / 待验证 | **OPEN**（已核实：与 Digest 舍入规则不一致，触发依赖上游 7+ 位精度） | `T-04`（见 `docs/PHASE3_ROUND07_T04_PRECISION_VERIFICATION_2026-11-26.md`） |
+| `R7-REV-012` FillProjection `format!("{v:.6}")` 精度风险 | P1 / 待验证 | **FIXED_PENDING_REVIEW**（`num()` → `quantize`；8 类测试） | `T-04`（见 `docs/PHASE3_ROUND08_T04_IMPLEMENTATION_REPORT_2026-11-26.md`） |
 
 **既有大项复核（审计方结论，不改状态）**
 
@@ -1431,16 +1431,16 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 - 已产出：`docs/design/token_settlement_invariant.md`（T-00 证据与裁决请求）；DEC-0010 已由 Human 确认同 token 单结算不变量。
 - `T-01`（**FIXED_PENDING_REVIEW**）：advisory lock（长度前缀锁键）+ `(account_id, token_id)` 唯一索引（migration 0004）+ 违例 → `Conflict`；3 个真实 PG 并发用例（双 sid 20 轮 / 同 sid 幂等 / 跨账户同 token）。
 - `T-02`（**FIXED_PENDING_REVIEW**）：`MemoryOnly` → 进程级 fatal 信号；`server.rs` 生命周期层写 `halt_sidecar.json` 后 `exit(70)`；消费循环停止；6 项验收测试。
+- `T-04`（**FIXED_PENDING_REVIEW**）：`num()` 统一 `quantize`（DEC-0008）；8 类测试含 PG 往返；不同原始事实不合并。
 - `T-03`（**FIXED_PENDING_REVIEW**）：归档饱和 fail-closed；用例通过。
 - `T-05`（**FIXED_PENDING_REVIEW**）：checksum 修正；8/8 对拍通过（含 0004）。
 - `T-06`（**FIXED_PENDING_REVIEW**）：身份字段字符集校验；单测通过。
-- `T-04`：精度核实完成（half-even vs half-away）；DEC-0008 已解锁，**代码整改未开始**。
-- 未开始：`T-04` 实施、`T-08` 只读调查、`T-07`/`T-09`/`T-10`~`T-13`（未解锁或外部依赖）。
-- 详细报告：`docs/PHASE3_ROUND08_T01_IMPLEMENTATION_REPORT_2026-11-26.md`、`docs/PHASE3_ROUND08_T02_IMPLEMENTATION_REPORT_2026-11-26.md`。
+- 未开始：`T-08` 只读调查、`T-07`/`T-09`/`T-10`~`T-13`（未解锁或外部依赖）。
+- 详细报告：`docs/PHASE3_ROUND08_T01_IMPLEMENTATION_REPORT_2026-11-26.md`、`..._T02_...`、`..._T04_...`。
 
 **本轮静态检查与测试**
 
-- `cargo test`（真实 PG 17.11）：**531 passed / 1 ignored**，exit 0。
+- `cargo test`（真实 PG 17.11）：**535 passed / 1 ignored**，exit 0。
 - `cargo clippy --all-targets`：exit 0（lib 21 / lib-test 19 duplicates，基线无新增）。
 - `cargo fmt --check`：72 hunk（本次触碰文件 0 新增）；`git diff --check` 0。
 - `python db/tests/test_migration_checksums.py`：exit 0（8/8）。

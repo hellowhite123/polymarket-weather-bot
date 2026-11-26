@@ -15,6 +15,7 @@ use chrono::{TimeZone, Utc};
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use tokio_postgres::NoTls;
 
+use crate::fast::fill_identity::{quantize, FEE_SCALE, PRICE_SCALE, SIZE_SCALE};
 use crate::fast::fill_wal::FillFact;
 
 /// 投影结果（仅统计，不代表调用方可以删除 WAL）。
@@ -165,10 +166,13 @@ impl FillProjectionRepo {
                 });
             }
 
-            let size = num(fact.size);
-            let limit_price = num(fact.limit_price);
-            let filled_price = num(fact.filled_price);
-            let fee = num(fact.fee);
+            // R7-REV-012 / DEC-0008：与 Digest / Settlement 使用同一规范化规则
+            // （half-away-from-zero），不得再用 `{:.6}` 的 half-even。
+            let size = num(fact, fact.size, SIZE_SCALE, "size")?;
+            let limit_price = num(fact, fact.limit_price, PRICE_SCALE, "limit_price")?;
+            let filled_price = num(fact, fact.filled_price, PRICE_SCALE, "filled_price")?;
+            let fee = num(fact, fact.fee, FEE_SCALE, "fee")?;
+            // fee_rate_bps 为整数 bps，直接十进制文本即精确；DB 列 NUMERIC(10,4) 可无损存储。
             let fee_rate_bps = fact.fee_rate_bps.map(|v| v.to_string());
             let filled_at = Utc
                 .timestamp_opt(fact.filled_at as i64, 0)
@@ -359,8 +363,15 @@ impl FillProjectionRepo {
     }
 }
 
-fn num(v: f64) -> String {
-    format!("{v:.6}")
+/// DEC-0008 / T-04：投影数值规范化必须与 `FillFact` 身份（Digest）一致。
+///
+/// 复用 `fill_identity::quantize`（half-away-from-zero），并按字段选择 scale；
+/// 失败返回 `InvalidFact`，**不得**静默转 0 或截断。
+fn num(fact: &FillFact, value: f64, scale: u32, field: &str) -> Result<String, ProjectionError> {
+    quantize(value, scale, field).map_err(|reason| ProjectionError::InvalidFact {
+        trade_id: fact.trade_id.clone(),
+        reason,
+    })
 }
 
 #[cfg(test)]
@@ -603,5 +614,118 @@ mod tests {
             .unwrap();
         let filled: String = row.get(0);
         assert_eq!(filled.parse::<f64>().unwrap(), 7.0);
+    }
+
+    // ========================================================================
+    // R7-REV-012 / DEC-0008 / T-04：投影与 Digest 统一 quantize
+    // ========================================================================
+
+    /// 纯函数：`num()` 必须与 `fill_identity::quantize` 完全一致（含负数半值）。
+    #[test]
+    fn test_num_matches_digest_quantize() {
+        let f = fact("acct-t04-num", "tr-t04-num", "cli-t04-num", 0.5, 1.0);
+        for value in [0.1234565, 0.0000005, -0.1234565, 0.1234564, 1.0, 0.0] {
+            assert_eq!(
+                num(&f, value, 6, "x").unwrap(),
+                quantize(value, 6, "x").unwrap(),
+                "value={value}"
+            );
+        }
+        // 旧 half-even 会得到 0.123456 / 0.000000；DEC-0008 要求 half-away。
+        assert_eq!(num(&f, 0.1234565, 6, "x").unwrap(), "0.123457");
+        assert_eq!(num(&f, 0.0000005, 6, "x").unwrap(), "0.000001");
+        assert_eq!(num(&f, -0.1234565, 6, "x").unwrap(), "-0.123457");
+    }
+
+    /// 纯函数：非有限值与 1e12 边界必须明确失败（不得静默转 0）。
+    #[test]
+    fn test_num_rejects_non_finite_and_guard() {
+        let f = fact("acct-t04-guard", "tr-t04-guard", "cli-t04-guard", 0.5, 1.0);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e12, -1e12] {
+            assert!(num(&f, bad, 6, "x").is_err(), "必须拒绝 {bad}");
+        }
+        assert!(num(&f, 9.999_999e11, 6, "x").is_ok(), "1e12 以内必须可用");
+    }
+
+    /// 真实 PG：写入→读取的值必须等于 Digest 规范化值（六位半值边界）。
+    #[tokio::test]
+    async fn test_pg_roundtrip_matches_quantize() {
+        let Some(repo) = test_repo().await else {
+            panic!("T-04 PG 往返测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        };
+        let account = "acct-t04-roundtrip";
+        let mut f = fact(
+            account,
+            "tr-t04-roundtrip",
+            "cli-t04-rt",
+            0.1234565,
+            1.0000005,
+        );
+        f.limit_price = 0.1234565;
+        f.fee = 0.0000005;
+        repo.project(&[f.clone()]).await.unwrap();
+
+        let client = repo.pool.get().await.unwrap();
+        let row = client
+            .query_one(
+                "SELECT limit_price::text, filled_price::text, size::text, fee::text
+                   FROM fills WHERE account_id=$1 AND trade_id=$2",
+                &[&account, &"tr-t04-roundtrip"],
+            )
+            .await
+            .unwrap();
+
+        let expected = (
+            quantize(0.1234565, PRICE_SCALE, "limit_price").unwrap(),
+            quantize(0.1234565, PRICE_SCALE, "filled_price").unwrap(),
+            quantize(1.0000005, SIZE_SCALE, "size").unwrap(),
+            quantize(0.0000005, FEE_SCALE, "fee").unwrap(),
+        );
+        let actual = (
+            row.get::<_, String>(0),
+            row.get::<_, String>(1),
+            row.get::<_, String>(2),
+            row.get::<_, String>(3),
+        );
+        assert_eq!(actual, expected, "PG 往返必须与 Digest 规范化一致");
+        assert_eq!(actual.0, "0.123457");
+        assert_eq!(actual.2, "1.000001");
+        assert_eq!(actual.3, "0.000001");
+    }
+
+    /// 真实 PG：不同原始事实不得因舍入相同被合并；重复投影保持幂等。
+    #[tokio::test]
+    async fn test_pg_distinct_raw_facts_not_merged() {
+        let Some(repo) = test_repo().await else {
+            panic!("T-04 PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        };
+        let account = "acct-t04-distinct";
+        let f1 = fact(account, "tr-t04-d1", "cli-t04-d1", 0.1234565, 1.0);
+        let f2 = fact(account, "tr-t04-d2", "cli-t04-d2", 0.1234564, 1.0);
+        let report = repo.project(&[f1.clone(), f2.clone()]).await.unwrap();
+        assert_eq!(report.inserted, 2, "两笔不同事实必须各自入账");
+
+        let client = repo.pool.get().await.unwrap();
+        let rows = client
+            .query(
+                "SELECT trade_id, filled_price::text FROM fills
+                  WHERE account_id=$1 AND trade_id IN ('tr-t04-d1','tr-t04-d2')
+                  ORDER BY trade_id",
+                &[&account],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        let p1: String = rows[0].get(1);
+        let p2: String = rows[1].get(1);
+        // ORDER BY trade_id：d1=0.1234565 → 0.123457；d2=0.1234564 → 0.123456
+        assert_eq!(p1, "0.123457");
+        assert_eq!(p2, "0.123456");
+        assert_ne!(p1, p2, "不同原始事实不得被舍入合并");
+
+        // 重复投影必须幂等，不得新增或覆盖
+        let again = repo.project(&[f1, f2]).await.unwrap();
+        assert_eq!(again.inserted, 0);
+        assert_eq!(again.idempotent, 2);
     }
 }

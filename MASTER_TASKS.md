@@ -1685,7 +1685,7 @@ python -m pytest -q
 | `T-01` 同 Token 并发结算保护 | R7-REV-001 | P0 | **FIXED_PENDING_REVIEW**（DEC-0010 解锁；advisory lock + 并发测试 + migration 0004） | 见 `docs/PHASE3_ROUND08_T01_IMPLEMENTATION_REPORT_2026-11-26.md` |
 | `T-02` WAL 失败 → 持久 Halt | R7-REV-003 | P1 | **FIXED_PENDING_REVIEW**（DEC-0007：durable Halt + fatal 信号 + sidecar + 启动隔离核实） | 见 `docs/PHASE3_ROUND08_T02_IMPLEMENTATION_REPORT_2026-11-26.md` |
 | `T-03` WAL 归档安全 | R7-REV-004 | P1 | **FIXED_PENDING_REVIEW** | 饱和 fail-closed，禁止覆盖未投影归档；用例通过 |
-| `T-04` FillProjection 数值精度 | R7-REV-012（GPT 新增） | P1 / 待验证 | **OPEN**（已核实：`{:.6}` 与 `quantize` 舍入规则不一致） | 修复需先定规范化规则，不得先改精度 |
+| `T-04` FillProjection 数值精度 | R7-REV-012 | P1 / 待验证 | **FIXED_PENDING_REVIEW**（DEC-0008：`num()` 统一 `quantize`；8 类测试含 PG 往返） | 见 `docs/PHASE3_ROUND08_T04_IMPLEMENTATION_REPORT_2026-11-26.md` |
 | `T-05` Migration checksum | R7-REV-009 | P2 | **FIXED_PENDING_REVIEW** | 0001 实际哈希已修正；6/6 对拍通过 |
 | `T-06` `effect_identity` 编码 | R7-REV-005 | P2 | **FIXED_PENDING_REVIEW** | 已拒绝 `\|`/控制字符；单测通过 |
 | `T-07` FillProjection 冲突校验 | R7-REV-008 | P2 | **OPEN** | 补 4 字段（limit_price/fee_rate_bps/direction/filled_at） |
@@ -1749,3 +1749,14 @@ python -m pytest -q
 - **测试**：6 项验收（append/fsync × durable/MemoryOnly、重启 Halt、完整性不可证、全通过）+ sidecar/粘性 2 个单测；`cargo test` **531 passed / 1 ignored**；clippy exit 0；fmt 触碰文件 0 新 hunk。
 - **未解决**：OS 级 kill/重启注入（无生产二进制启动条件）、sidecar 多实例路径需部署配置。
 - **状态**：`R7-REV-003` → `FIXED_PENDING_REVIEW`（待独立复审）。
+
+#### 7.12.7 Round 08 T-04 实施记录（2026-11-26，FIXED_PENDING_REVIEW）
+
+> 报告：`docs/PHASE3_ROUND08_T04_IMPLEMENTATION_REPORT_2026-11-26.md`。未标 VERIFIED；`LIVE = NO-GO`。
+
+- **依据**：DEC-0008（Human 追认方案 A）+ Round 08 §3 + GPT §6/§7。
+- **前置核实**：scale 与 DB 列（10,6 / 20,6 / 20,6 / 10,4）完全对齐；负数 half-away；1e12 guard 严于 NUMERIC(20,6)；无需迁移；f64 损失点已列。
+- **实施**：`fill_projection::num()` 弃用 `format!("{:.6}")`，改调 `fill_identity::quantize`（price/size/fee=6）；失败 → `InvalidFact`（不静默转 0）；`fee_rate_bps` 保持整数文本。
+- **测试**：8 类（正负半值/>6dp 价与量/极小值/1e12 guard/PG 往返/Digest 一致/不同事实不合并）；`cargo test` **535 passed / 1 ignored**；clippy 21/19；fmt 触碰文件 0 新 hunk。
+- **观察**：首次全量运行时 `test_projection_concurrent_and_restart_replay_no_duplicates` 曾 1 次失败（`orders upsert 失败: db error`，代码未改），随后单独 5 次 + 全量 3 次均通过；判为既有并发竞争，待独立登记。
+- **状态**：`R7-REV-012` → `FIXED_PENDING_REVIEW`（待独立复审）。
