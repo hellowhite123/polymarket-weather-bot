@@ -199,3 +199,7 @@ T-01 / T-02 收尾 / T-04 三者互不依赖，可并行分支实施；T-08 随�
 - [ ] 0005 up/down + CHECKSUMS 9/9；两 UPSERT 点三列化；多账户用例通过；回滚演练证据
 - [ ] 全量 `cargo test` 绿；fmt 80 基线新增 0；`git diff --check` 干净
 - [ ] 完成后 R7-REV-010 `OPEN → FIXED_PENDING_REVIEW`，交审计方复审（复审含独立复跑 + 生产预检 SQL 复核）
+
+## 7.4 锁窗口评估（审计方实测，2026-11-26 夜）
+
+同构 100 万行基准：`DROP CONSTRAINT` ~0s（ACCESS EXCLUSIVE）+ `CREATE UNIQUE INDEX` 1.94s（SHARE），单事务合计锁窗口 **1.94s（读写全阻塞）**；CONCURRENTLY 对照 2.69s 不阻塞。**维持原子单事务版本**，不采用 CONCURRENTLY（不能跑在迁移事务内、中断留 INVALID 索引）。时长近似线性（约 2s/百万行）；执行选低活跃窗口，阻塞期间新单排队、释放后 flush（下单幂等键在，重试安全）。**例外**：生产 orders 超 1000 万行时须重做 CONCURRENTLY 两步编排方案。
