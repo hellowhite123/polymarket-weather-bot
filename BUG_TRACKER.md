@@ -1409,7 +1409,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 | `R7-REV-007` 交易所完整性对账未接线 | P1（实盘阻断） | **OPEN / IN_PROGRESS** | `P0-02` / `T-10` |
 | `R7-REV-008` FillProjection 冲突校验缺 4 字段 | P2 | **OPEN** | `T-07` |
 | `R7-REV-009` `CHECKSUMS.txt` 与 0001 实际哈希不符 | P2 | **FIXED_PENDING_REVIEW** | `T-05`（6/6 对拍通过；库内占位 checksum 待版本化修复） |
-| `R7-REV-010` `orders` 唯一键不含 `account_id` | P2 | **OPEN** | `T-08`（migration 0005 待批准） |
+| `R7-REV-010` `orders` 唯一键不含 `account_id` | P2 | **OPEN**（调查完成：源码 + 测试库结构证据；migration 0005 **未实施**，待 Human 批准） | `T-08`（见 `docs/PHASE3_ROUND08_T08_ORDERS_ACCOUNT_ISOLATION_2026-11-26.md`） |
 | `R7-REV-011` 成交摄取挂在 `MARKET_EVENTS_ENABLED` 之后 | P1 | **OPEN** | `T-09` |
 | `R7-REV-012` FillProjection `format!("{v:.6}")` 精度风险 | P1 / 待验证 | **FIXED_PENDING_REVIEW**（`num()` → `quantize`；8 类测试） | `T-04`（见 `docs/PHASE3_ROUND08_T04_IMPLEMENTATION_REPORT_2026-11-26.md`） |
 
@@ -1435,7 +1435,8 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 - `T-03`（**FIXED_PENDING_REVIEW**）：归档饱和 fail-closed；用例通过。
 - `T-05`（**FIXED_PENDING_REVIEW**）：checksum 修正；8/8 对拍通过（含 0004）。
 - `T-06`（**FIXED_PENDING_REVIEW**）：身份字段字符集校验；单测通过。
-- 未开始：`T-08` 只读调查、`T-07`/`T-09`/`T-10`~`T-13`（未解锁或外部依赖）。
+- `T-08`（**FIXED_PENDING_REVIEW**）：orders 账户隔离只读调查完成（源码 + 测试库证据）；0005 草案未实施，需 Human 批准。
+- 未开始：`T-07`/`T-09`/`T-10`~`T-13`（未解锁或外部依赖）。
 - 详细报告：`docs/PHASE3_ROUND08_T01_IMPLEMENTATION_REPORT_2026-11-26.md`、`..._T02_...`、`..._T04_...`。
 
 **本轮静态检查与测试**

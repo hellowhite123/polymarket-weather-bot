@@ -1689,7 +1689,7 @@ python -m pytest -q
 | `T-05` Migration checksum | R7-REV-009 | P2 | **FIXED_PENDING_REVIEW** | 0001 实际哈希已修正；6/6 对拍通过 |
 | `T-06` `effect_identity` 编码 | R7-REV-005 | P2 | **FIXED_PENDING_REVIEW** | 已拒绝 `\|`/控制字符；单测通过 |
 | `T-07` FillProjection 冲突校验 | R7-REV-008 | P2 | **OPEN** | 补 4 字段（limit_price/fee_rate_bps/direction/filled_at） |
-| `T-08` orders 账户隔离 | R7-REV-010 | P2 | **OPEN** | 唯一键 `(platform, account_id, client_order_id)`；migration 0005 需批准 |
+| `T-08` orders 账户隔离 | R7-REV-010 | P2 | **FIXED_PENDING_REVIEW**（只读调查完成；migration 0005 草案已出，**未实施**，需 Human 批准） | 见 `docs/PHASE3_ROUND08_T08_ORDERS_ACCOUNT_ISOLATION_2026-11-26.md` |
 | `T-09` 生产成交摄取门禁 | R7-REV-011 | P1 | **OPEN** | production 缺 `MARKET_EVENTS_ENABLED` 不得静默 |
 | `T-10` 交易所成交完整性对账 | R7-REV-007 | P1 / 实盘阻断 | **OPEN / IN_PROGRESS**（外部 BLOCKED） | 需只读成交流水 API 与历史窗口保证 |
 | `T-11` Settlement ID 权威来源 | P0-03 | P0 / 实盘阻断 | **BLOCKED** | 需上游字段 + 样本 + 重放语义 |
@@ -1760,3 +1760,14 @@ python -m pytest -q
 - **测试**：8 类（正负半值/>6dp 价与量/极小值/1e12 guard/PG 往返/Digest 一致/不同事实不合并）；`cargo test` **535 passed / 1 ignored**；clippy 21/19；fmt 触碰文件 0 新 hunk。
 - **观察**：首次全量运行时 `test_projection_concurrent_and_restart_replay_no_duplicates` 曾 1 次失败（`orders upsert 失败: db error`，代码未改），随后单独 5 次 + 全量 3 次均通过；判为既有并发竞争，待独立登记。
 - **状态**：`R7-REV-012` → `FIXED_PENDING_REVIEW`（待独立复审）。
+
+#### 7.12.8 Round 08 T-08 只读调查记录（2026-11-26，调查完成）
+
+> 报告：`docs/PHASE3_ROUND08_T08_ORDERS_ACCOUNT_ISOLATION_2026-11-26.md`。**零代码改动**；migration 0005 仅草案。
+
+- **证据**：源码直读 + 本地测试库只读查询（PostgreSQL 17.11）；生产库不可达，生产结论未验证。
+- **确认**：`uq_orders_platform_client` 缺 `account_id`；两处订单 UPSERT 冲突目标同为 2 列且**不校验 account**；`fills.order_id` 单列外键、无 account 一致性约束；`OrderStore` 以 client_order_id 为键（进程内单账户）。
+- **实测**：测试库 `(platform, client_order_id)` 重复 0；**跨账户 fills 1 行**（测试种子 `acct-r6-empty` → 订单 `acct-svc-happy`），证明结构允许错挂；生产该计数未知。
+- **测试缺口**：Python 有多账户 trade/settlement/positions/signal，**无 orders**；Rust 无同 `client_order_id` 跨账户用例。
+- **0005 草案**：`UNIQUE (platform, account_id, client_order_id)`；附前置检查、锁窗口评估、回滚失败预案、可选 `fills(order_id, account_id)` 复合外键建议。
+- **状态**：`R7-REV-010` 保持 **OPEN**；T-08 调查完成，migration 0005 待 Human 批准。
