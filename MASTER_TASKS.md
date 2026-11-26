@@ -1717,3 +1717,13 @@ python -m pytest -q
 - 测试：`cargo test`（真实 PG）**523 passed / 1 ignored**；clippy exit 0（基线）；fmt 72 hunk（基线）；`pytest` 未运行（缺依赖）。
 - 详细报告：`docs/PHASE3_ROUND07_REMEDIATION_REPORT_2026-11-26.md`。
 - 未标记任何 Finding 为 `VERIFIED`（`R7-REV-006` 的 `VERIFIED` 系审计方判定，非实施者）。
+
+#### 7.12.4 GPT 交叉复审与格式基线核实（2026-11-26 晚）
+
+- **Format 基线核实（独立 worktree 对照）**：Baseline commit `6c4370d` = **80 hunks**；当前工作区 = **80 hunks**；本轮新增 = **0**。历史报告"72 hunk"计数更正为 80（差异自 Round 06/07 报告期即存在）。结论：Round 07 整改未引入新格式问题，不构成阻塞理由。核实人：WorkBuddy（独立对照，方法：`git worktree add` 至 `/tmp/fmt_baseline` + `cargo fmt --check`）。
+- **Python pytest**：未运行（本机 Python 3.14 缺 pytest/psycopg2/testing.postgresql），保留为交付限制，不得以 Rust 测试结果替代；补跑前不得声称 Python 测试通过。
+- **Finding 账本（三方一致：OpenCode / WorkBuddy / GPT）**：VERIFIED 4（R7-REV-006/004/005/009）；IN_PROGRESS 1（R7-REV-003，待 DEC-0007 两层保护 + 6 项验收测试）；OPEN 6（R7-REV-001 阻塞于 T-00 业务证据 / 007 / 008 / 010 / 011 / 012）。
+- **裁决入库**：DEC-0007（T-02 两层保护：fatal shutdown 禁底层 exit + 启动层人工恢复隔离）、DEC-0008（R7-REV-012 方案 A + 前置核实清单 + 8 类测试 + PG 精度红线）、DEC-0009（T-00/T-01 维持 BLOCKED + 6 项证据清单；Q5 orders 唯一键独立推进）。三项待 Human 追认。
+- **测试口径（分列，不得混淆）**：`cargo test` 523 passed / 1 ignored（实施者报告，PG 17.11）；clippy exit 0（21/19 基线 warnings）；fmt 基线 80 = 当前 80，新增 0；checksum 对拍脚本通过；pytest 未运行；`git diff --check` 通过。
+- **下一轮顺序**：T-02 收尾（Fatal Shutdown + 启动隔离测试）→ T-04 实施（方案 A + PG 往返）→ T-08 只读调查（R7-REV-010，migration 0005 需 Human 批准）→ T-00 等上游证据，不改业务逻辑。
+- 详细复审记录：`docs/PHASE3_ROUND07_REVIEW_STATUS_UPDATE_2026-11-26.md`（GPT 复审书面结论）；审计方台账：`docs/PHASE3_ROUND07_FINDINGS.md` 第三轮复审节。
