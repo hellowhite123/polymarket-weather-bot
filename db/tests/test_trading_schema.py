@@ -31,6 +31,17 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS_DIR = PROJECT_ROOT / "db" / "migrations"
 UP_SQL = MIGRATIONS_DIR / "0001_init.up.sql"
 DOWN_SQL = MIGRATIONS_DIR / "0001_init.down.sql"
+# Phase 3 增量迁移（按职责拆分）：0002 settlement retry/gate，0003 fill projection。
+UP_MIGRATIONS = [
+    UP_SQL,
+    MIGRATIONS_DIR / "0002_m2_settlement_d1.up.sql",
+    MIGRATIONS_DIR / "0003_m3_fill_projection.up.sql",
+]
+DOWN_MIGRATIONS = [
+    MIGRATIONS_DIR / "0003_m3_fill_projection.down.sql",
+    MIGRATIONS_DIR / "0002_m2_settlement_d1.down.sql",
+    DOWN_SQL,
+]
 
 PG_VERSION = "17.11.0"
 PG_JAR_URL = (
@@ -48,6 +59,7 @@ ALL_TABLES = [
     "signals", "orders", "signal_order_links", "order_events", "fills",
     "positions", "settlements", "accounting_effects", "pnl_records",
     "risk_events", "reconciliation_runs", "system_events",
+    "settlement_gate_state",
 ]
 
 TS = "2026-10-14T12:00:00+00:00"
@@ -107,12 +119,13 @@ def pg_base():
 
 @pytest.fixture()
 def db(pg_base):
-    """每个用例：重置 public schema → 应用 0001_init.up（秒级）。"""
+    """每个用例：重置 public schema → 依次应用 0001/0002/0003（秒级）。"""
     conn = psycopg2.connect(pg_base.url())
     conn.autocommit = True
     with conn.cursor() as cur:
         cur.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
-        cur.execute(UP_SQL.read_text(encoding="utf-8"))
+        for migration in UP_MIGRATIONS:
+            cur.execute(migration.read_text(encoding="utf-8"))
     yield conn
     conn.close()
 
@@ -213,7 +226,7 @@ def seed_fill(conn, order_id, trade_id="trade-1", size=37.0, price=0.56):
 # ===========================================================================
 
 class TestMigration:
-    def test_up_creates_all_16_tables(self, db):
+    def test_up_creates_all_tables(self, db):
         for table in ALL_TABLES:
             n = scalar(db, """
                 SELECT count(*) FROM information_schema.tables
@@ -221,10 +234,74 @@ class TestMigration:
             """, (table,))
             assert n == 1, f"缺表: {table}"
 
-    def test_schema_migrations_records_version_1(self, db):
+    def test_0002_settlement_retry_and_gate_state(self, db):
+        cols = {r[0] for r in exec_sql(db, """
+            SELECT column_name FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='settlements'
+        """)}
+        assert {"attempt_count", "next_attempt_at", "last_error"} <= cols
+        assert "spool_entry_id" not in cols, "未批准的 settlement spool 字段不得存在"
+
+        # CHECK：attempt_count 不能为负
+        with pytest.raises(psycopg2.errors.CheckViolation):
+            exec_sql(db, """
+                INSERT INTO settlements (settlement_id, token_id, outcome,
+                                         settlement_ts, status, attempt_count)
+                VALUES ('stl-att', 'tok', 1.0, %s, 'PENDING', -1)
+            """, (TS,))
+        db.rollback()
+
+        # gate state：halted=true 必须有 reason + halted_at
+        with pytest.raises(psycopg2.errors.CheckViolation):
+            exec_sql(db, """
+                INSERT INTO settlement_gate_state (account_id, halted)
+                VALUES ('acct-bad', true)
+            """)
+        db.rollback()
+        exec_sql(db, """
+            INSERT INTO settlement_gate_state
+                (account_id, halted, reason, source, halted_at)
+            VALUES ('acct-ok', true, 'test', 'unit', %s)
+        """, (TS,))
+        assert scalar(db, """
+            SELECT halted FROM settlement_gate_state WHERE account_id='acct-ok'
+        """) is True
+
+    def test_0003_fills_projection_columns_and_source_check(self, db):
+        cols = {r[0] for r in exec_sql(db, """
+            SELECT column_name FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='fills'
+        """)}
+        assert {"source", "exchange_trade_ts", "fee_rate_bps"} <= cols
+
+        order_id = seed_order(db, cid="ord-proj-col")
+        with pytest.raises(psycopg2.errors.CheckViolation):
+            exec_sql(db, """
+                INSERT INTO fills (order_id, trade_id, token_id, side,
+                                   filled_price, size, filled_at, source)
+                VALUES (%s, 'tr-bad-src', 'tok', 'BUY', 0.5, 1, %s, 'bogus')
+            """, (order_id, TS))
+        db.rollback()
+
+        exec_sql(db, """
+            INSERT INTO fills (order_id, trade_id, token_id, side,
+                               filled_price, size, filled_at, source,
+                               exchange_trade_ts, fee_rate_bps)
+            VALUES (%s, 'tr-ok-src', 'tok', 'BUY', 0.5, 1, %s,
+                    'wal_projection', %s, 0)
+        """, (order_id, TS, TS))
+        assert scalar(db, """
+            SELECT source FROM fills WHERE trade_id='tr-ok-src'
+        """) == "wal_projection"
+
+    def test_schema_migrations_record_versions(self, db):
         row = exec_sql(db,
-                       "SELECT version, name FROM schema_migrations")
-        assert row == [(1, "init")]
+                       "SELECT version, name FROM schema_migrations ORDER BY version")
+        assert row == [
+            (1, "init"),
+            (2, "m2_settlement_d1"),
+            (3, "m3_fill_projection"),
+        ]
 
     def test_timestamptz_columns_have_timezone(self, db):
         """所有 *_at / *_time 列必须是 timestamptz（D-2）。"""
@@ -243,8 +320,10 @@ class TestMigration:
         try:
             with conn.cursor() as cur:
                 cur.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
-                cur.execute(UP_SQL.read_text(encoding="utf-8"))
-                cur.execute(DOWN_SQL.read_text(encoding="utf-8"))
+                for migration in UP_MIGRATIONS:
+                    cur.execute(migration.read_text(encoding="utf-8"))
+                for migration in DOWN_MIGRATIONS:
+                    cur.execute(migration.read_text(encoding="utf-8"))
             n = scalar(conn, """
                 SELECT count(*) FROM information_schema.tables
                 WHERE table_schema = 'public'
