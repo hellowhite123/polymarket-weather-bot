@@ -1780,3 +1780,11 @@ python -m pytest -q
 - 过程事件：`fatal_shutdown.rs` DACL 损坏（sandbox-cli 二次发作），用户 takeown/icacls 修复；已建议 OpenCode 加作业后新建文件可读性自检。
 - 部署前置（不阻塞 VERIFIED）：migration 0004 生产预检/锁窗口/回滚演练；exit(70) 运维预案；DEC-0008 舍入归并备案。
 - 复审记录：`docs/PHASE3_ROUND07_FINDINGS.md` Round 08 复审节。LIVE = NO-GO 维持。
+
+#### 7.12.9 DEC-0012 三轮 GPT 复审与 v4 修订（2026-11-30，审计方：WorkBuddy）
+
+- **过程**：DEC-0012（settlement_id 派生，P0-03 解除方案）经 GPT 三轮交叉复审，逐轮 `CHANGES_REQUESTED` → v2（全长哈希/规范编码/三层源）→ v3（逻辑键身份/condition 终态表）→ **v4**。
+- **三轮关键 Finding（DEC12-005，P0）**：v3 把 winner 放进逻辑唯一键 `(account, condition, winner)`，反而允许同 condition 不同 winner 并存两行。v4 修正：**逻辑身份 = `(account_id, condition_id)`**，winner 为身份建立时确定的不可变结果；同键不同 winner → Conflict + Halt。
+- **v4 其余闭环**：uint256 最大值字符串比较（非仅位数）；`ver="PMSET1"` 固定 6 字节编码 + `id_algo_version=1` 固定映射；get-or-create CTE 原子解析、禁 `ON CONFLICT DO UPDATE` 覆盖 winner；`condition_resolutions` 主键 `(chain_id, protocol, condition_id)` + 追加式 `condition_resolution_events` 证据表 + 失败语义红线（链上 RPC 不可用绝不退化为"两 API 一致即放行"）；migration 0006 expand-contract 策略（可空列→回填→预检→NOT NULL+索引；生产库预期零结算行须预检证实）。
+- **DEC12-001**（0004 索引描述）维持文档勘误结论。
+- **当前状态**：DEC-0012 v4 待 GPT 四轮复审 + Human 签署；**migration 0006 暂不授权实施**；OpenCode 实施方案已备（`docs/PHASE3_ROUND09_T11_V4_PLAN_2026-11-30.md`，签署+0006 预检演练后生效）。P0-03 保持 OPEN，LIVE = NO-GO 维持。

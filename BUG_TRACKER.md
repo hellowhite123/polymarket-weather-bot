@@ -1380,7 +1380,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 |---|---|---|
 | `P0-01` | FIXED_PENDING_REVIEW | 维持 Round 06 结论；方案 A（`pnl_records` 关联）已经用户批准，仍待独立复审 |
 | `P0-02` | **IN_PROGRESS** | 新增 WAL↔Ledger 集合核对与恢复冲突语义；**交易所 completeness reconciliation、真实进程 kill 注入仍 BLOCKED**（2026-11-30：证据包 §3 解除路径已定——data-api 分页对账 + paper+SIGKILL kill 测试，见 Round 09 T-10） |
-| `P0-03` | **OPEN**（2026-11-30 解除 BLOCKED；同日 GPT 两轮复审 `CHANGES_REQUESTED`） | DEC-0012 已修 v3（证据包 §7/§8）：逻辑键 `(account, condition, winner)` 为唯一身份（settlements 层唯一索引 + ON CONFLICT 返回既有 sid），条件级最终性表 `condition_resolutions` 拦截同 condition 改判，全长 sha256 + 精确规范化；DEC12-001 经代码实证不存在（0004 两列索引 + token 守卫 + N=20 并发测试），降级为勘误；待 GPT 三轮复审 + Human 签署 + T-11 实施（migration 0006 先预检演练） |
+| `P0-03` | **OPEN**（2026-11-30 解除 BLOCKED；同日 GPT 三轮复审 `CHANGES_REQUESTED`） | DEC-0012 已修 v4：逻辑身份 = `(account_id, condition_id)` 两列唯一索引（winner 为不可变结果，GPT DEC12-005 闭环）；uint256 精确字符串边界 + ver 固定编码；get-or-create CTE 原子解析禁 DO UPDATE；condition_resolutions 加 `(chain_id, protocol, condition_id)` 主键 + 追加式证据表 + 失败语义红线（链上不可用绝不降级放行）；migration 0006 expand-contract 策略。DEC12-001 维持勘误。待 GPT 四轮 + Human 签署 + T-11 实施（`docs/PHASE3_ROUND09_T11_V4_PLAN_2026-11-30.md`） |
 | `P1-01` | FIXED_PENDING_REVIEW | 新增恢复路径身份一致性；WAL-first；严格 `conflicts_with` |
 | `P1-02` | **BLOCKED** | `fee=0` 未验证；无手续费权威口径与样本 |
 | `P1-05` | FIXED_PENDING_REVIEW | Early/Recovery Gate 拆分；`halted` 阻断 READY |
