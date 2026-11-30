@@ -203,3 +203,25 @@ T-01 / T-02 收尾 / T-04 三者互不依赖，可并行分支实施；T-08 随�
 ## 7.4 锁窗口评估（审计方实测，2026-11-26 夜）
 
 同构 100 万行基准：`DROP CONSTRAINT` ~0s（ACCESS EXCLUSIVE）+ `CREATE UNIQUE INDEX` 1.94s（SHARE），单事务合计锁窗口 **1.94s（读写全阻塞）**；CONCURRENTLY 对照 2.69s 不阻塞。**维持原子单事务版本**，不采用 CONCURRENTLY（不能跑在迁移事务内、中断留 INVALID 索引）。时长近似线性（约 2s/百万行）；执行选低活跃窗口，阻塞期间新单排队、释放后 flush（下单幂等键在，重试安全）。**例外**：生产 orders 超 1000 万行时须重做 CONCURRENTLY 两步编排方案。
+
+---
+
+# §8 Round 09 追加指令：P0-02 / P0-03（2026-11-30，依据证据包 PHASE3_P0-02_P0-03_EVIDENCE_2026-11-30.md）
+
+## 8.1 T-11：settlement_id 生产者（P0-03，等 DEC-0012 Human 签署后启动生产写入）
+
+1. market 频道订阅增加 `market_resolved` opt-in；解析 `market`/`winning_asset_id`/时间戳；按 DEC-0012 派生 settlement_id。
+2. gamma-api 兜底轮询器：对本地未结算且 `closed&resolved` 的 market 拉取结算态，同规则派生（双源同 ID 天然幂等，先到为准）。
+3. 接线 `mark_settled_with_identity(token_id, outcome, settled_at, Some(settlement_id))` → service `apply_settlement`（现有 fail-closed 路径不动）。
+4. 测试：同事件重放 ID 稳定（100 次派生一致）；ws 重推幂等（重复 settlement 走 AlreadyApplied）；gamma 双源一致；缺失字段拒绝。
+5. **门禁**：DEC-0012 未签署前，代码可合并但 production 走派生 ID 的路径保持 feature-flag 关闭（默认 None 现状）。
+
+## 8.2 T-10：交易所完整性对账 + 进程级 kill 测试（P0-02 缺口）
+
+1. 接线 `reconcile_token_completeness`：对账器按 token 水位线（PG 持久化）增量拉 data-api `/trades`（复用 market_events 现有解析/分页），与 WAL 集合按 transaction_hash 比对；Gap/Unknown 三态沿用现有语义；Gap → 告警 + Halt 策略按现有 fail-closed 体系接线（不许自动补账）。
+2. kill 测试（paper）：脚本化 `TRADING_ENV=paper` + 本地 PG + 本地 WAL；注入 N 笔成交 → SIGKILL → 重启 → 断言：WAL replay 事实数=N、Ledger 一致、Recovery Gate 按既有语义放行 paper。
+3. 测试证据：对账差集注入用例（伪造交易所多一笔/少一笔）；kill 测试前后日志。
+
+## 8.3 通用（同 §5）
+
+分项 commit；真实 PG 测试禁静默 SKIP；fmt 80 基线新增 0；pytest 未运行声明保留；不得借 commit 关闭 Finding。

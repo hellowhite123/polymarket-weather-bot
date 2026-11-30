@@ -90,6 +90,13 @@
 - **Rejected**: 直接改 0001 约束（已应用迁移冻结）；只加索引不 drop 旧约束（两个唯一约束并存会让 ON CONFLICT 二义）。
 - **Approved**: Human 批准（2026-11-26 夜）+ 审计方演练证据
 
+### DEC-0012 — settlement_id 派生方案（草案，待 Human 签署后方可启用）
+
+- **Decision**（草案）：`settlement_id = "stl-" + sha256("PMSET1" | condition_id | winning_asset_id)[..32]`。事件源双备：CLOB market 频道 `market_resolved`（opt-in）为主，gamma-api `closed=true&resolved=true` 轮询为备；两者字段互相印证。派生 ID 与传输次数/时间无关——同事件重放、ws 重推、重启均产出同一 ID。
+- **依据**：`docs/PHASE3_P0-02_P0-03_EVIDENCE_2026-11-30.md` §2（满足当年 BLOCKED 全部四项验收要求：来源/唯一性范围/重放稳定/跨周期区分；样本一手补采登记于 §5）。
+- **风险备案**：UMA 争议改判翻转 winning_asset_id → 新 settlement_id → 0004 唯一索引对同 (account, token) 拒单 fail-closed（Halt + 人工介入）。不修改 DEC-0010；处置流程须入 Runbook。
+- **生效条件**：Human 签署 + OpenCode T-11 实施 + 审计方复审通过。签署前禁止用派生 ID 写生产。
+
 ---
 
 ## 二、技术约定（已生效，待正式批准归档）

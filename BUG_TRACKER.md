@@ -1268,7 +1268,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 | `P2-06` | FIXED_PENDING_REVIEW | 任一 WAL 存档损坏 → 整体失败（新增测试） |
 | `P2-07` | FIXED_PENDING_REVIEW | `RecoveryApplyReport` 逐项 applied/skipped/failed；server 按失败 Halt/非 READY |
 | `P2-08` | FIXED_PENDING_REVIEW | warmup 失败显式 `warn!`（可降级但可观测） |
-| `P0-03` | **BLOCKED** | 无生产 `settlement_id` 来源/样本；需上游字段与重放设计 |
+| `P0-03` | **OPEN**（证据齐备 2026-11-30；T-11 待 DEC-0012 签署后实施） | 证据包 §2：双源事件 + 派生方案满足四项验收；样本一手补采中 |
 | `P1-13` | **BLOCKED** | `docker-compose` 无 PG 服务，拓扑未定义；跨网需 TLS + 依赖/证书批准 |
 
 **证据要点**
