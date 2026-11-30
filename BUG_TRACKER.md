@@ -1380,7 +1380,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 |---|---|---|
 | `P0-01` | FIXED_PENDING_REVIEW | 维持 Round 06 结论；方案 A（`pnl_records` 关联）已经用户批准，仍待独立复审 |
 | `P0-02` | **IN_PROGRESS** | 新增 WAL↔Ledger 集合核对与恢复冲突语义；**交易所 completeness reconciliation、真实进程 kill 注入仍 BLOCKED**（2026-11-30：证据包 §3 解除路径已定——data-api 分页对账 + paper+SIGKILL kill 测试，见 Round 09 T-10） |
-| `P0-03` | **OPEN**（2026-11-30 解除 BLOCKED） | 证据包 §2：`market_resolved` 事件 + gamma 轮询双源，`stl-sha256(PMSET1\|condition_id\|winning_asset_id)[..32]` 派生满足来源/唯一性/重放/跨周期四项验收；样本一手补采中；生产写入待 DEC-0012 Human 签署 + T-11 实施 |
+| `P0-03` | **OPEN**（2026-11-30 解除 BLOCKED；同日 GPT 复审 `CHANGES_REQUESTED`） | DEC-0012 已修 v2（证据包 §7）：全长 sha256、长度前缀规范编码、三层源+链上核验、最终性状态机、分层门禁；GPT Finding DEC12-001 经代码实证不存在（0004 实为两列索引 + token 守卫查其他 sid + N=20 并发测试），降级为文档勘误；待 GPT 二轮复审 + Human 签署 + T-11 实施 |
 | `P1-01` | FIXED_PENDING_REVIEW | 新增恢复路径身份一致性；WAL-first；严格 `conflicts_with` |
 | `P1-02` | **BLOCKED** | `fee=0` 未验证；无手续费权威口径与样本 |
 | `P1-05` | FIXED_PENDING_REVIEW | Early/Recovery Gate 拆分；`halted` 阻断 READY |

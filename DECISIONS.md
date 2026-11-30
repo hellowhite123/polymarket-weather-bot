@@ -90,12 +90,17 @@
 - **Rejected**: 直接改 0001 约束（已应用迁移冻结）；只加索引不 drop 旧约束（两个唯一约束并存会让 ON CONFLICT 二义）。
 - **Approved**: Human 批准（2026-11-26 夜）+ 审计方演练证据
 
-### DEC-0012 — settlement_id 派生方案（草案，待 Human 签署后方可启用）
+### DEC-0012 — settlement_id 派生方案（v2 修订，待 GPT 二轮复审 + Human 签署）
 
-- **Decision**（草案）：`settlement_id = "stl-" + sha256("PMSET1" | condition_id | winning_asset_id)[..32]`。事件源双备：CLOB market 频道 `market_resolved`（opt-in）为主，gamma-api `closed=true&resolved=true` 轮询为备；两者字段互相印证。派生 ID 与传输次数/时间无关——同事件重放、ws 重推、重启均产出同一 ID。
-- **依据**：`docs/PHASE3_P0-02_P0-03_EVIDENCE_2026-11-30.md` §2（满足当年 BLOCKED 全部四项验收要求：来源/唯一性范围/重放稳定/跨周期区分；样本一手补采登记于 §5）。
-- **风险备案**：UMA 争议改判翻转 winning_asset_id → 新 settlement_id → 0004 唯一索引对同 (account, token) 拒单 fail-closed（Halt + 人工介入）。不修改 DEC-0010；处置流程须入 Runbook。
-- **生效条件**：Human 签署 + OpenCode T-11 实施 + 审计方复审通过。签署前禁止用派生 ID 写生产。
+- **状态**：`CHANGES_REQUESTED → v2 REVISED`（2026-11-30）。初版草案经 GPT 交叉复审后修订；**v2 未签署前禁止用派生 ID 写生产**。
+- **Decision**（v2）：`settlement_id = "stl-" + hex(sha256(canonical_payload))`（**全长 64 hex，不截断**）。`canonical_payload = "PMSET1" ‖ u32be(len) ‖ cid_norm ‖ u32be(len) ‖ wid_norm`（长度前缀、字节数、明确定节序）；字段严格规范化（condition_id 小写去 0x 校验 64 hex；winning_asset_id 十进制整数拒绝前导零），非法输入拒绝派生 fail-closed。
+- **事件源（三层）**：CLOB `market_resolved`（opt-in，实时通知）+ gamma-api（状态补漏/交叉验证）+ **链上最终状态（UMA/Conditional Tokens，权威核验）**。裁决规则：两源一致→进入最终核验；仅一源有结果→暂缓重查；冲突→Halt 该市场保留双方原始数据；长时不一致→人工。不采用先到先得。
+- **最终性状态机**：争议中/提议变化=候选，不产生结算事实；最终结果经三层核验一致才生成 Settlement；与已持久化结果冲突→Halt+人工冲正（Runbook），禁止自动第二笔、禁止改写历史 PnL。
+- **跨版本幂等**：`settlements.id_algo_version` 记录算法版本；版本升级不得制造同一事实的第二身份（token 守卫与两列唯一索引均不看 settlement_id，天然阻断）；旧 ID 永不重写；升级前做新旧映射兼容测试。
+- **勘误**：初版将 0004 索引误述为三列 `(account_id, token_id, settlement_id)`；实际为两列 `uq_accounting_effects_account_token(account_id, token_id)`（`db/migrations/0004_account_token_unique.up.sql:8-9`）+ token 守卫查其他 sid（`settlement_repo.rs:207-225`）+ 23505→Conflict（`:336-341`）+ 双 sid N=20 并发测试（`:1581-1654`）。GPT Finding DEC12-001 所述缺口经代码实证**不存在**，降级为文档勘误。
+- **依据**：`docs/PHASE3_P0-02_P0-03_EVIDENCE_2026-11-30.md` §7（v2 逐条对拍表）。
+- **分层门禁**（采纳 GPT Q6）：设计方向有条件认可 → 测试代码可写 → paper 接入待接口一手样本 → 真实 Settlement 不批准 → 生产 Feature Flag 不批准 → P0-03 不解除。一手样本补登前全部生产写路径保持关闭。
+- **生效条件**：GPT 二轮复审无实质异议 + Human 签署 + OpenCode T-11 按 v2 实施 + 审计方复审通过。
 
 ---
 
