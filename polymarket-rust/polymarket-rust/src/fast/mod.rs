@@ -41,6 +41,7 @@ pub mod pg_test_support;
 pub mod presign;
 pub mod risk_engine;
 pub mod rpc_pool;
+pub mod settlement_identity;
 pub mod settlement_repo;
 pub mod signing_cache;
 pub mod startup_gate;

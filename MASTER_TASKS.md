@@ -1788,3 +1788,14 @@ python -m pytest -q
 - **v4 其余闭环**：uint256 最大值字符串比较（非仅位数）；`ver="PMSET1"` 固定 6 字节编码 + `id_algo_version=1` 固定映射；get-or-create CTE 原子解析、禁 `ON CONFLICT DO UPDATE` 覆盖 winner；`condition_resolutions` 主键 `(chain_id, protocol, condition_id)` + 追加式 `condition_resolution_events` 证据表 + 失败语义红线（链上 RPC 不可用绝不退化为"两 API 一致即放行"）；migration 0006 expand-contract 策略（可空列→回填→预检→NOT NULL+索引；生产库预期零结算行须预检证实）。
 - **DEC12-001**（0004 索引描述）维持文档勘误结论。
 - **当前状态**：DEC-0012 v4 待 GPT 四轮复审 + Human 签署；**migration 0006 暂不授权实施**；OpenCode 实施方案已备（`docs/PHASE3_ROUND09_T11_V4_PLAN_2026-11-30.md`，签署+0006 预检演练后生效）。P0-03 保持 OPEN，LIVE = NO-GO 维持。
+
+#### 7.12.10 Round 09 T-11 设计阶段（2026-11-30，门禁内）
+
+> 指令：`docs/PHASE3_ROUND09_T11_V4_PLAN_2026-11-30.md`（PREPARED / GATED）。
+> 报告：`docs/PHASE3_ROUND09_T11_DESIGN_STAGE_2026-11-30.md`。未标 VERIFIED；LIVE = NO-GO。
+
+- **门禁**：DEC-0012 v4 仅完成 GPT 三轮复审（待四轮 + Human 签署）；migration 0006 预检/回滚演练未做 → **未解除**。
+- **已完成（允许项）**：`fast/settlement_identity.rs` 纯函数 + 10 个单测（condition/winner 规范化、uint256 边界、长度前缀载荷、已知 sha256 向量、拒绝未规范化输入）。
+- **未实施**：migration 0006、`settlements` 写入路径、`condition_resolution`、生产者、Feature Flag；`P0-03` 维持 OPEN/BLOCKED。
+- **差异待确认**：指令写 `derive_settlement_id -> String`，实现为 `-> Result` 以满足 fail-closed。
+- **测试**：`cargo test --lib settlement_identity` 10 passed；clippy 21/19；fmt 72（新文件 0 hunk）；pytest 未运行。
