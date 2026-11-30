@@ -90,17 +90,20 @@
 - **Rejected**: 直接改 0001 约束（已应用迁移冻结）；只加索引不 drop 旧约束（两个唯一约束并存会让 ON CONFLICT 二义）。
 - **Approved**: Human 批准（2026-11-26 夜）+ 审计方演练证据
 
-### DEC-0012 — settlement_id 派生方案（v2 修订，待 GPT 二轮复审 + Human 签署）
+### DEC-0012 — settlement_id 派生方案（v3 修订，待 GPT 三轮复审 + Human 签署）
 
-- **状态**：`CHANGES_REQUESTED → v2 REVISED`（2026-11-30）。初版草案经 GPT 交叉复审后修订；**v2 未签署前禁止用派生 ID 写生产**。
-- **Decision**（v2）：`settlement_id = "stl-" + hex(sha256(canonical_payload))`（**全长 64 hex，不截断**）。`canonical_payload = "PMSET1" ‖ u32be(len) ‖ cid_norm ‖ u32be(len) ‖ wid_norm`（长度前缀、字节数、明确定节序）；字段严格规范化（condition_id 小写去 0x 校验 64 hex；winning_asset_id 十进制整数拒绝前导零），非法输入拒绝派生 fail-closed。
-- **事件源（三层）**：CLOB `market_resolved`（opt-in，实时通知）+ gamma-api（状态补漏/交叉验证）+ **链上最终状态（UMA/Conditional Tokens，权威核验）**。裁决规则：两源一致→进入最终核验；仅一源有结果→暂缓重查；冲突→Halt 该市场保留双方原始数据；长时不一致→人工。不采用先到先得。
-- **最终性状态机**：争议中/提议变化=候选，不产生结算事实；最终结果经三层核验一致才生成 Settlement；与已持久化结果冲突→Halt+人工冲正（Runbook），禁止自动第二笔、禁止改写历史 PnL。
-- **跨版本幂等**：`settlements.id_algo_version` 记录算法版本；版本升级不得制造同一事实的第二身份（token 守卫与两列唯一索引均不看 settlement_id，天然阻断）；旧 ID 永不重写；升级前做新旧映射兼容测试。
-- **勘误**：初版将 0004 索引误述为三列 `(account_id, token_id, settlement_id)`；实际为两列 `uq_accounting_effects_account_token(account_id, token_id)`（`db/migrations/0004_account_token_unique.up.sql:8-9`）+ token 守卫查其他 sid（`settlement_repo.rs:207-225`）+ 23505→Conflict（`:336-341`）+ 双 sid N=20 并发测试（`:1581-1654`）。GPT Finding DEC12-001 所述缺口经代码实证**不存在**，降级为文档勘误。
-- **依据**：`docs/PHASE3_P0-02_P0-03_EVIDENCE_2026-11-30.md` §7（v2 逐条对拍表）。
-- **分层门禁**（采纳 GPT Q6）：设计方向有条件认可 → 测试代码可写 → paper 接入待接口一手样本 → 真实 Settlement 不批准 → 生产 Feature Flag 不批准 → P0-03 不解除。一手样本补登前全部生产写路径保持关闭。
-- **生效条件**：GPT 二轮复审无实质异议 + Human 签署 + OpenCode T-11 按 v2 实施 + 审计方复审通过。
+- **状态**：`v2 → v3 REVISED`（2026-11-30，GPT 二轮三项实质问题闭环）。**v3 未签署前禁止用派生 ID 写生产**。
+- **根因改造**：settlement_id 降级为派生标识；**逻辑结算键 `(account_id, condition_id, winning_asset_id)` 为唯一身份**（settlements 层唯一索引正面保证跨版本身份，不再依赖 Token 守卫兜底）。
+- **Decision**（v3 编码）：`canonical_payload = u32be(len(ver)) ‖ ver ‖ u32be(len(cid)) ‖ cid_norm ‖ u32be(len(wid)) ‖ wid_norm`；`settlement_id = "stl-" + hex(sha256(canonical_payload))`（全长 64 hex）。规范化精确规范：condition_id 去可选 `0x` 前缀、恰 64 hex（小写）；winning_asset_id 纯数字串、去前导零字符串规范化（免溢出）、≤78 位（uint256 上限）、拒绝全零；非法输入拒绝派生 fail-closed。
+- **跨版本身份（Q3 闭环）**：migration 0006 —— `settlements` 增列 `condition_id`/`winning_asset_id`/`id_algo_version`，唯一索引 `uq_settlements_account_logical(account_id, condition_id, winning_asset_id)`；写入 `ON CONFLICT DO NOTHING`、命中返回既有行 sid；算法升级只影响新逻辑键，旧行身份永不重写。验收：同逻辑键新旧算法 sid 并发/顺序写入汇聚同一行。
+- **Condition 级最终性（Q4 闭环）**：新增 `condition_resolutions(condition_id PK, winning_asset_id, finality_source, finalized_at, raw_evidence)`；三层核验（ws + gamma 一致 + 链上 UMA/Conditional Tokens 终态）通过才落行；改判（同 condition 不同 winner）→ upsert 冲突 → Halt + 人工冲正（Runbook），Settlement 写入前置校验该表行存在且 winner 一致。0004 Token 守卫保留为 accounting 层防线，不承担跨版本职责。
+- **事件源（三层）**：CLOB `market_resolved`（opt-in，实时）+ gamma-api（补漏/交叉）+ 链上最终状态（权威核验）。裁决：两源一致→进入最终核验；单源→暂缓重查；冲突→Halt 保留原始数据；长时不一致→人工；不采用先到先得。
+- **最终性状态机**：争议中/提议变化=候选，不产生结算事实；与已持久化结果冲突→Halt+人工冲正，禁止自动第二笔、禁止改写历史 PnL。
+- **勘误**：初版将 0004 索引误述为三列；实际两列 `uq_accounting_effects_account_token(account_id, token_id)`（`0004_account_token_unique.up.sql:8-9`）+ token 守卫查其他 sid（`settlement_repo.rs:207-225`）+ 23505→Conflict（`:336-341`）+ 双 sid N=20 并发测试（`:1581-1654`）。GPT Finding DEC12-001 经代码实证不存在，降级为文档勘误。
+- **依据**：`docs/PHASE3_P0-02_P0-03_EVIDENCE_2026-11-30.md` §7（v2 对拍）、§8（v3 精确规范）。
+- **分层门禁**：设计方向有条件认可 → 测试代码可写 → paper 接入待接口一手样本 → 真实 Settlement / 生产 Feature Flag / P0-03 解除均不批准。一手样本补登前生产写路径全关。
+- **实施门禁**：migration 0006 须先经审计方生产预检 + 回滚演练（同 0005 模式），且 OpenCode T-11 按 v3 实施后经审计方复审。
+- **生效条件**：GPT 三轮复审无实质异议 + Human 签署 + T-11 实施 + 审计方复审通过。
 
 ---
 
