@@ -28,7 +28,15 @@
 - **不推荐**：为 43 行测试数据设计回填映射（成本高、无价值、违反"禁推测填充"）。
 - **红线**：无论选哪条，先 `pg_dump` 备份该库；清空操作须用户显式授权。
 
-## 待办（两件，卡 T-11 门禁）
+## 处置（Human 裁决：空库重建，2026-12-02 夜已执行）
 
-1. 用户裁决上述处置（清空 or 空库重建）。
-2. 审计方在测试库执行 0006 回滚演练（同 0005 模式）。
+- **裁决**：伯森先生选「空库重建」。
+- **执行**：新建 `dbname=trading`（同集群 55433），按序应用 migration 0001–0004，验证 `schema_migrations=[1,2,3,4]`，settlements/orders/accounting_effects/fills/pnl_records **全 0 行**。旧 `postgres` 库（含 43 行测试数据）原样保留作事实备份。
+- **重建后预检**：settlements_total = **0** ✅；④⑤ 重复/多 sid = 0 ✅；无 condition_id/winner 列（待 0006 新增）。
+- **当前 0006 基线库**：`127.0.0.1:55433 dbname=trading`。
+
+## 待办（卡 T-11 门禁，剩余）
+
+1. ✅ 生产预检清零（本文件，已完成）。
+2. ⏳ 0006 回滚演练 —— 依赖 OpenCode 先交付 `0006_settlement_identity.up/down.sql`（T-11 v4.1）；交付后审计方在测试库执行 DRY + ROLLBACK 恢复核验（同 0005 模式）。
+3. ⏳ OpenCode 按 T-11 v4.1 实施 Rust 变更 → 审计方独立复审（diff + 独立复跑 + 复算）→ P0-03 方可 CLOSED。

@@ -1801,6 +1801,12 @@ python -m pytest -q
 - **DEC-0012 v4.1 APPROVED**（裁决链：WorkBuddy 初裁 → GPT 三轮设计复审+一轮方案审查全 `CHANGES_REQUESTED` 逐轮闭环 v1→v4.1 → Human 追认；按审计方建议免第四轮，残余风险由实施复审兜底）。
 - 待办：① 用户生产库跑 `db/production_precheck_0006.sql` 贴回；② 审计方 0006 回滚演练 → 解除 T-11 门禁，OpenCode 按 v4.1 实施；③ 实施后审计方复审，P0-03 方可 CLOSED。
 
+#### 7.12.12 0006 预检与空库重建（2026-12-02 夜）
+
+- 本机预检发现 43 行 `stl-*` 测试合成 settlements，无 condition/winner 语义、不可回填。Human 裁决「空库重建」。
+- 执行：新建 `127.0.0.1:55433 dbname=trading`，应用 0001–0004，全表 0 行；重建后预检 settlements_total=0 ✅。旧 postgres 库保留作备份。
+- **0006 基线库 = trading**。剩余：0006 回滚演练（待 OpenCode 交付 0006 up/down）+ OpenCode T-11 实施 + 审计方复审。
+
 #### 7.12.10 Round 09 T-11 设计阶段（2026-11-30，门禁内）
 
 > 指令：`docs/PHASE3_ROUND09_T11_V4_PLAN_2026-11-30.md`（PREPARED / GATED）。
