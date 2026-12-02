@@ -1789,6 +1789,13 @@ python -m pytest -q
 - **DEC12-001**（0004 索引描述）维持文档勘误结论。
 - **当前状态**：DEC-0012 v4 待 GPT 四轮复审 + Human 签署；**migration 0006 暂不授权实施**；OpenCode 实施方案已备（`docs/PHASE3_ROUND09_T11_V4_PLAN_2026-11-30.md`，签署+0006 预检演练后生效）。P0-03 保持 OPEN，LIVE = NO-GO 维持。
 
+#### 7.12.10 GPT 对 T-11 方案的审查与 v4.1 修订（2026-12-02，审计方：WorkBuddy）
+
+- GPT 审查 T-11 v4 方案：`CHANGES_REQUESTED`，4×P0 + 5×P1（T11-GPT-001~009）。
+- **关键采纳**：① 废弃 get-or-create CTE（READ COMMITTED 同语句快照可返回零行）→ 事务内显式 advisory lock + SELECT → INSERT 流程；② down.sql 数据保护门禁（有业务数据即拒删，不可逆边界=前向修复）；③ 追加式证据表 REVOKE UPDATE/DELETE + 触发器兜底；④ 事务边界：Settlement 单事务原子域、Halt 独立小事务持久化、COMMIT 歧义走 query_state；⑤ chain_id 改 BIGINT、版本四分法（DEC 文档版/编码版/算法版/DB 字段，固定映射）、三层证据字段规范、全量测试锚点。
+- 方案修订为 **v4.1**（同文件）；生产预检 SQL 已备 `db/production_precheck_0006.sql`（T11-GPT-005 六行报告）。
+- **待 Human 提供的两项**：DEC-0012 v4 签署；生产库跑 `production_precheck_0006.sql` 贴回结果（回滚演练由审计方在测试库执行，同 0005 模式）。
+
 #### 7.12.10 Round 09 T-11 设计阶段（2026-11-30，门禁内）
 
 > 指令：`docs/PHASE3_ROUND09_T11_V4_PLAN_2026-11-30.md`（PREPARED / GATED）。

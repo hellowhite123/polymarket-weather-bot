@@ -1,103 +1,168 @@
-# Round 09 T-11 实施指令 — settlement_id v4（DEC-0012 v4）
+# Round 09 T-11 实施指令 — settlement_id v4.1（DEC-0012 v4）
 
 - **编制**：WorkBuddy（旺财，独立审计方）
 - **执行方**：OpenCode
-- **生效前置（缺一不可）**：① DEC-0012 v4 经 GPT 四轮复审无实质异议 + Human 签署；② migration 0006 经审计方生产预检 + 回滚演练（同 0005 模式，脚本交付审计方复跑）。
-- **状态**：PREPARED / **GATED（前置未满足前禁止开工改库）**。设计阶段测试代码可写，migration 与 settlements 写入路径改动须待门禁解除。
+- **版本**：v4.1（2026-12-02，闭环 GPT 对 v4 方案的审查 T11-GPT-001~009）
+- **生效前置（缺一不可）**：① DEC-0012 v4 经 Human 签署；② migration 0006 经审计方生产预检（`db/production_precheck_0006.sql`）清零 + 回滚演练（同 0005 模式）。
+- **状态**：PREPARED / **GATED**。设计阶段测试代码可写；migration 与 settlements 写入路径改动须待门禁解除。
 
 ---
 
-## 0. 权威依据
+## 0. 权威依据与本轮变更
 
-DEC-0012 v4（`DECISIONS.md`）+ `docs/PHASE3_P0-02_P0-03_EVIDENCE_2026-11-30.md` §7/§8。本文只列实施要求，不重复设计论证。
+DEC-0012 v4（`DECISIONS.md`）。v4 → v4.1 变更点（对应 GPT Finding）：
 
-## 1. migration 0006（expand-contract，禁止跳步）
+| Finding | 变更 |
+|---|---|
+| T11-GPT-001（P0） | **废弃 get-or-create CTE**，改事务内显式锁定流程（§2.2）；CTE 在 READ COMMITTED 下同语句快照可能返回零行 |
+| T11-GPT-002（P0） | down.sql 增加**数据保护门禁**（§1.2）；不可逆边界明示 |
+| T11-GPT-003（P0） | 追加式属性落**数据库权限层**：REVOKE UPDATE/DELETE + 触发器兜底（§1.1） |
+| T11-GPT-004（P0） | 明确**事务边界与 Halt 独立持久化**（§2.4） |
+| T11-GPT-005（P1） | 历史回填只读预检 SQL 已备（`db/production_precheck_0006.sql`），预检报告为零才允许迁移 |
+| T11-GPT-006（P1） | 版本四分法写入 DECISIONS.md DEC-0012（文档版本/编码格式版本/算法版本/DB 字段，固定映射） |
+| T11-GPT-007（P1） | `chain_id` 改 **BIGINT**（不声称通用多链；scope=polygon 见 DEC-0012） |
+| T11-GPT-008（P1） | 证据字段规范扩写（§1.1 建表 + §2.3 三层证据结构） |
+| T11-GPT-009（P1） | 测试锚点全量清单（§3） |
 
-文件：`db/migrations/0006_settlement_identity.up.sql` / `.down.sql`，CHECKSUMS 更新。
+GPT 认可保留的方向不重复列举（expand-contract、两列逻辑键、Conflict+Halt、三层核验、ChainUnavailable 不退化、flag 默认 OFF、真实 PG 并发测试、非实施者判定）。
+
+## 1. migration 0006（expand-contract，禁跳步）
+
+`db/migrations/0006_settlement_identity.up.sql` / `.down.sql`，CHECKSUMS 更新。
+
+### 1.1 up.sql
 
 ```
 ① ALTER TABLE settlements ADD COLUMN condition_id TEXT,
                                 ADD COLUMN winning_asset_id TEXT,
-                                ADD COLUMN id_algo_version INTEGER;      -- 全部可空
-② 回填：UPDATE settlements SET ... FROM 既有可推导来源；
-   无法可靠映射的行必须单独列出交审计方，禁止猜测填充；
-③ 预检（同库内 DO 块断言，违反即迁移失败）：
-   - settlements 全行 condition_id/winning_asset_id/id_algo_version 非空；
+                                ADD COLUMN id_algo_version BIGINT;
+② 回填（可验证来源，禁推测；预检报告见 T11-GPT-005，全零映射缺口才可继续）；
+③ DO 块断言（违反即迁移失败）：
+   - 三列全行非空（本步后 SET NOT NULL 前先断言）；
    - 无重复 (account_id, condition_id)；无同 (account_id, condition_id) 不同 winner；
 ④ SET NOT NULL（三列）；
 ⑤ CREATE UNIQUE INDEX uq_settlements_account_condition ON settlements (account_id, condition_id);
 ⑥ CREATE TABLE condition_resolutions (
-      chain_id        SMALLINT      NOT NULL DEFAULT 137,   -- polygon
-      protocol        TEXT          NOT NULL DEFAULT 'polymarket-clob',
-      condition_id    TEXT          NOT NULL,
+      chain_id         BIGINT       NOT NULL DEFAULT 137,
+      protocol         TEXT         NOT NULL DEFAULT 'polymarket-clob',
+      condition_id     TEXT         NOT NULL,
       winning_asset_id TEXT         NOT NULL,
-      finality_source TEXT          NOT NULL,               -- 摘要
-      finalized_at    TIMESTAMPTZ   NOT NULL,
-      raw_evidence    JSONB         NOT NULL,
+      finality_source  TEXT         NOT NULL,
+      finalized_at     TIMESTAMPTZ  NOT NULL,
+      raw_evidence     JSONB        NOT NULL,
       PRIMARY KEY (chain_id, protocol, condition_id)
-  );
-  CREATE TABLE condition_resolution_events (                -- 追加式，只插不改
+   );
+   CREATE TABLE condition_resolution_events (
       seq BIGSERIAL PRIMARY KEY,
-      chain_id SMALLINT NOT NULL, protocol TEXT NOT NULL, condition_id TEXT NOT NULL,
-      event_kind TEXT NOT NULL,          -- candidate/finalized/conflict/candidate_superseded...
-      tx_hash TEXT, block_number BIGINT, block_hash TEXT, log_index INTEGER,
-      verified_at TIMESTAMPTZ NOT NULL, finality_basis TEXT,
-      clob_raw JSONB, gamma_raw JSONB, chain_raw JSONB
-  );
-⑦ 单事务包裹 ④⑤⑥；CHECKSUMS.txt 追加两条。
+      chain_id BIGINT NOT NULL, protocol TEXT NOT NULL, condition_id TEXT NOT NULL,
+      event_kind TEXT NOT NULL,               -- candidate/finalized/winner_conflict/...
+      verified_at TIMESTAMPTZ NOT NULL,
+      finality_basis TEXT,
+      -- 三层证据（原始 + 规范化结果分离，见 2.3）：
+      clob_source  TEXT, clob_raw JSONB, clob_fetched_at TIMESTAMPTZ,
+      gamma_source TEXT, gamma_raw JSONB, gamma_fetched_at TIMESTAMPTZ,
+      contract_addr TEXT, tx_hash TEXT,
+      block_number BIGINT, block_hash TEXT, log_index INT,
+      chain_verified_at TIMESTAMPTZ, finality_rule_ver TEXT,
+      normalized_result JSONB               -- 规范化核验结果（与原始分离）
+   );
+   -- 追加式保障（T11-GPT-003）：
+   REVOKE UPDATE, DELETE ON condition_resolution_events FROM app_role;
+   REVOKE UPDATE, DELETE ON condition_resolutions    FROM app_role;  -- 最终 winner 不可覆盖
+   CREATE TRIGGER events_no_mutate BEFORE UPDATE OR DELETE ON condition_resolution_events
+   FOR EACH ROW EXECUTE FUNCTION abort_mutation();  -- belt-and-braces，防权限误配
+   -- 注：candidate 事件不建外键指向 condition_resolutions（允许早于终态行存在）；
+   -- 追加式表不设 UPDATE/DELETE 业务路径；TRUNCATE 仅 owner（默认）。
+⑦ 单事务包裹 ④⑤⑥；CHECKSUMS.txt 追加。
 ```
 
-**down.sql**：逆序 DROP 索引/表/NOT NULL/列。回滚演练证据（DRY + ROLLBACK 恢复核验）随交付提交。
+> 角色名以仓库现有连接配置为准（`app_role` 为占位）；若现状单角色，migration 先 `CREATE ROLE` 并切换连接用户，或至少完成 REVOKE 并附权限核验测试。
+
+### 1.2 down.sql（数据保护门禁，T11-GPT-002）
+
+```sql
+DO $$
+DECLARE n_events BIGINT; n_res BIGINT; n_newcols BIGINT;
+BEGIN
+  SELECT count(*) INTO n_events FROM condition_resolution_events;
+  SELECT count(*) INTO n_res    FROM condition_resolutions;
+  SELECT count(*) INTO n_newcols FROM settlements
+    WHERE condition_id IS NOT NULL OR winning_asset_id IS NOT NULL OR id_algo_version IS NOT NULL;
+  IF n_events > 0 OR n_res > 0 OR n_newcols > 0 THEN
+    RAISE EXCEPTION '0006 down blocked: business data exists (events=%, resolutions=%, settlement cols=%). Migration 0006 irreversible after data written; use forward-fix.', n_events, n_res, n_newcols;
+  END IF;
+END $$;
+-- 仅当全零时执行逆序 DROP（触发器/索引/表/NOT NULL/列）
+```
+
+**不可逆边界明示**：0006 一旦产生任何 settlement 身份行 / condition 终态行 / 事件证据行，down 永久拒绝——回退策略为前向修复（新 migration 修正），不得删表。
 
 ## 2. Rust 实施
 
-### 2.1 新模块 `fast/settlement_identity.rs`（纯函数，无副作用）
+### 2.1 `fast/settlement_identity.rs`（v4 不变，纯函数）
 
-- `normalize_condition_id(&str) -> Result<String, IdentityError>`：仅 ASCII；拒绝前后空格；至多一个可选 `0x`/`0X`；去前缀后恰 64 位 hex（小写化后校验）；拒绝 Unicode。
-- `normalize_winning_asset_id(&str) -> Result<String, IdentityError>`：非空、仅 ASCII 0-9、原始 ≤128 字节、拒绝 `+`/`-`/小数/科学计数；字符串去前导零；全零拒绝；长度 <78 通过、>78 拒绝、=78 与常量 `UINT256_MAX_DEC`（见 DEC-0012 v4，逐字 hardcode + 单元测试断言其等于 2^256-1 的字符串）字典序比较。
-- `canonical_payload(ver, cid, wid) -> Vec<u8>`：`u32be(len(ver))‖ver‖u32be(len(cid))‖cid‖u32be(len(wid))‖wid`（len=UTF-8 字节数）。
-- `derive_settlement_id(cid_norm, wid_norm) -> String`：`"stl-" + hex(sha256(...))` 全长 64 hex；`const ALGO_VER_STR: &str = "PMSET1"; const ALGO_VER_INT: i32 = 1;`（映射写常量与注释）。
-- 全部错误 fail-closed：返回 Err，不产生 ID。
+规范化 + 派生 + `const ALGO_VER_STR="PMSET1" / ALGO_VER_INT=1`（版本映射见 DECISIONS.md T11-GPT-006 节）。
 
-### 2.2 `settlement_repo.rs` 改造
+### 2.2 `settlement_repo.rs` 改造 — 显式锁定流程（T11-GPT-001，废弃 CTE）
 
-- 新增 `resolve_settlement_identity(tx, account_id, cid, wid) -> Result<IdentityResolution>`：单语句 CTE
-  `INSERT ... ON CONFLICT (account_id, condition_id) DO NOTHING RETURNING settlement_id, winning_asset_id`
-  UNION ALL `SELECT settlement_id, winning_asset_id FROM settlements WHERE account_id=$1 AND condition_id=$2`；
-  返回 `Created(sid)` / `Existing{sid, winner}`。调用方在**同一事务**比对 winner：不同 → `Conflict` + 上层 Halt。
-- `SettlementCommitRequest` 增加 `condition_id`/`winning_asset_id` 字段；`commit_settlement` 事务序列改为：advisory lock → **resolve_settlement_identity**（winner 比对）→ condition_resolutions 终态校验 → 原 token 守卫/记账链不变。
-- 全仓仅本函数写 `settlements`/`accounting_effects` 的约束不破；命中 settlement_id 唯一冲突走异常路径，不得归入幂等重放。
+```
+BEGIN
+  pg_advisory_xact_lock(hashtextextended('sik:account:condition:' || $1 || ':' || $2));  -- 身份锁
+  SELECT settlement_id, winning_asset_id INTO row FROM settlements
+    WHERE account_id=$1 AND condition_id=$2;
+  IF NOT FOUND:
+      INSERT settlements(...) VALUES (...);   -- 唯一索引兜底；23505→异常路径（非幂等重放）
+      → Created(sid)
+  ELSE:
+      IF row.winning_asset_id = $3 → Existing{sid}
+      ELSE → Conflict(WinnerMismatch)          -- 调用方 Halt
+  -- 锁序固定：身份锁(本步) → 'len:account:token' 记账锁(2.4)，全仓一致防死锁
+  -- 继续：condition 终态校验 → token 守卫 → 记账链（原逻辑不变）
+COMMIT
+```
 
-### 2.3 新模块 `fast/condition_resolution.rs`
+`condition_resolutions` 终态写入用**同构锁定流程**（锁键 `'crk:chain:protocol:condition'`，SELECT → INSERT → winner 比对 → 冲突 Halt + 双份证据落 events）。唯一索引仍是最终防线，但正确性由锁 + SELECT 保证，不依赖 ON CONFLICT 语义。
 
-- `record_candidate(...)`：只写 `condition_resolution_events`（candidate），不改 condition_resolutions。
-- `finalize(tx, ...) -> Result<FinalityOutcome>`：三层核验（ws+gamma 一致 **且** 链上终态确认）通过才执行 condition_resolutions get-or-create CTE；冲突且 winner 不同 → 返回 `Conflict(WinnerMismatch{existing, incoming})`，调用方 Halt 该市场 + 双份证据落 events 表。
-- **红线**：链上核验不可用 → 返回 `ChainUnavailable`，调用方退避重试，**绝不降级为两 API 一致即放行**；禁止任何 `ON CONFLICT DO UPDATE` 覆盖 winner。
-- 失败语义按 DEC-0012 v4 修正 6 的表实现为显式枚举。
+### 2.3 `fast/condition_resolution.rs`（三层证据结构，T11-GPT-008）
 
-### 2.4 生产者（T-11 主体）
+- `record_candidate`：仅 INSERT events（candidate），clob/gamma 原始 + source 标识 + fetched_at 入列；**无终态行要求、无外键**。
+- `finalize`：
+  1. ws 与 gamma 规范化结果一致，且链上核验通过（contract_addr/tx_hash/block_number/block_hash/log_index/chain_verified_at/finality_rule_ver 齐全）；
+  2. 2.2 同构锁定流程写 condition_resolutions；winner 冲突 → 双份证据（既有行 raw_evidence + incoming 全部原始）追加 events（winner_conflict）→ 返回 Conflict；
+  3. **红线**：链上不可用 → `ChainUnavailable` 退避重试，绝不以两 API 一致放行；禁止 `ON CONFLICT DO UPDATE`。
+- 三层证据字段即 1.1 ⑥ 列；`normalized_result` 存规范化核验结果（cid_norm/wid_norm/各层结论），与 raw 分离。
 
-- settlement 生产者消费双源事件 → 规范化（2.1）→ 候选/终态状态机（2.3）→ 身份解析与结算（2.2）。Feature flag `SETTLEMENT_PRODUCER_ENABLED`（默认 off）守住生产写路径；paper 可开。
+### 2.4 事务边界与 Halt 独立持久化（T11-GPT-004）
 
-## 3. 测试要求（全部真实 PG，禁止 SKIP；交付附 pytest 声明与退出码）
+- **单 Settlement 事务原子域**：身份解析（2.2 锁定流程）→ condition 终态校验 → `'len:account:token'` 锁 + token 守卫 → `accounting_effects` / `pnl_records` 写入 → COMMIT。任一步冲突 → **整个事务回滚**（不允许半成品）。
+- **Halt 独立持久化**：Halt 记录（含 winner_conflict 证据）写入**独立小事务**（独立连接，不在 Settlement 事务内），先于 Settlement 事务 abort 提交——Settlement 回滚不影响 Halt 落库。复用既有 halt 持久化路径。
+- **证据事件**：candidate / winner_conflict 事件各自独立事务追加（追加式表）。
+- **COMMIT 歧义**：沿用既有契约——调用方 `query_state` 以稳定业务键 `(account_id, condition_id)` + `(account_id, token_id)` 查询恢复，禁止盲目重试。
+- **顺序不变**：Preview → PG COMMIT → 内存 commit → report_pnl。
+
+## 3. 测试要求（真实 PG，禁 SKIP / 禁 SQLite；附命令+退出码+原始输出）
+
+锚点全量（T11-GPT-009）：`cargo fmt --check` / `cargo clippy --all-targets` / `cargo test` / `python -m pytest -q`（未执行须明示"未执行"，禁标记通过）/ `git diff --check`，加下表行为测试：
 
 | 测试 | 断言 |
 |---|---|
-| settlement_identity 单测 | 每条规范化规则的正反例（含 78 位全 9 超限、恰好等于 UINT256_MAX 通过、前导零、`0x`/`0X`、空格、Unicode、非数字） |
-| 身份 get-or-create | 同键同 winner 重放 → 同一 sid；同键不同 winner → Conflict+Halt；跨账户同 condition 互不阻塞 |
-| 并发 | 同 (account, condition) 双 winner N=20 并发恰一成功；不同 (account, condition) 全成功；零孤儿行 |
-| 跨版本 | 同输入旧式 sid（截断 32hex）与新式 sid 写入汇聚同一行、返回既有 sid |
-| condition 终态 | 候选不产生 settlement；链上不可用不放行（注入 RPC 故障断言 `ChainUnavailable` 且无终态行）；终态后不同 winner → Halt + 双份 evidence 落 events 表且既有行不被覆盖 |
-| 三层核验 | 仅两 API 一致但链上不符 → 拒绝 |
-| migration 0006 | 预检断言通过；down 回滚演练 |
+| settlement_identity 单测 | 正反例全覆盖（78 位全 9 拒、恰=UINT256_MAX 通过、前导零、`0x`/`0X`、空格、Unicode、非数字） |
+| 身份锁定流程并发 | 同键同 winner N=20 → 单 Created 余 Existing、恰 1 行；同键双 winner N=20 → 恰一成功一 Conflict+Halt；**不存在零行返回路径**（锁后 SELECT 必命中或自插） |
+| 锁序 | 身份锁先于记账锁，多对并发无死锁（超时检测） |
+| 跨版本 | 旧式截断 sid 与新式 sid 同键写入汇聚既有行 sid |
+| 追加式权限（app_role 连接实测） | INSERT/SELECT 可；UPDATE/DELETE 被拒（permission denied）；触发器二次拦截 |
+| down 门禁 | 空表 → down 成功；造 1 行 events → down 抛异常、数据完好 |
+| 事务边界 | winner 冲突注入 → Settlement 事务零残留、无孤儿 accounting_effects/pnl_records；Halt 记录独立可查；COMMIT 歧义模拟 → query_state 恢复无重复记账 |
+| condition 终态 | 候选不产生 settlement；注入链上 RPC 故障 → ChainUnavailable、无终态行；两 API 一致但链上不符 → 拒绝；终态后异 winner → Halt + 双份 evidence 落 events、既有行未覆盖 |
+| migration 0006 | 预检断言通过 + down 正反演练 |
 | 全量回归 | cargo test 全绿 + fmt 80 hunk 基线新增 0 + CHECKSUMS 吻合 |
 
 ## 4. 禁止事项
 
-- 未过门禁先改 migration / settlements 写入路径；
-- 以测试通过代替一手样本（P0-03 解除仍需 §5 采样补登）；
+- 未过门禁先改 migration / settlements 写入路径；恢复 get-or-create CTE 作为主路径；
+- 以测试通过代替一手样本（P0-03 解除仍需采样补登）；
 - 自行将 Finding 标记 VERIFIED/CLOSED（六态机制，非实施者判定）。
 
 ## 5. 交付物
 
-diff（分项 commit，禁 `git add .`）+ 测试输出 + migration 正反演练证据 + 本指令 §3 逐条对照表。
+diff（分项 commit，禁 `git add .`）+ §3 全锚点命令/退出码/原始输出 + migration 正反演练证据 + 预检报告（T11-GPT-005 六行，须全零或已列清单）。

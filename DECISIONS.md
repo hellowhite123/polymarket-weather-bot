@@ -112,6 +112,9 @@
 - **分层门禁**：设计方向有条件认可 → 测试代码可写 → paper 接入待一手样本 → 真实 Settlement / 生产 Feature Flag / P0-03 解除均不批准。
 - **实施门禁**：migration 0006 先经审计方生产预检 + 回滚演练（同 0005 模式）；T-11 按 v4 实施，审计方独立复审。
 - **生效条件**：GPT 四轮复审无实质异议 + Human 签署 + T-11 实施 + 审计方复审通过。
+- **版本四分法（T11-GPT-006，2026-12-02 补）**：① DEC 文档版本（v4/v4.1…，论证迭代，不影响身份）；② 编码格式版本 `ver` 字符串（当前 `"PMSET1"`，6 字节 ASCII）；③ Settlement ID 算法版本（当前 `1`）；④ DB 字段 `id_algo_version`。**固定映射**：`"PMSET1"` ↔ `1`，写为代码常量 + migration 注释；DEC 文档升版**不得**改变既有 settlement_id 身份；编码格式升级（→`"PMSET2"`）才 bump ③④，且仅影响新逻辑键（§v4 修正 1 机制天然阻断旧键重派生）。
+- **chain 范围（T11-GPT-007，2026-12-02 补）**：`condition_resolutions.chain_id` 用 **BIGINT**；DEC-0012 适用范围明确为 **Polygon（chain_id=137）单链 + Polymarket CLOB 单协议**；未来多链/多协议扩展须新 migration 并升级主键语义，不得声称通用多链。
+- **实施指令**：T-11 v4.1（`docs/PHASE3_ROUND09_T11_V4_PLAN_2026-11-30.md`，2026-12-02 闭环 GPT 方案审查 T11-GPT-001~009：废弃 get-or-create CTE 改显式锁定流程、down.sql 数据保护门禁、追加式权限层 REVOKE+触发器、事务边界与 Halt 独立持久化、预检 SQL、版本四分法、chain_id BIGINT、证据字段规范、全量测试锚点）；生产预检 SQL `db/production_precheck_0006.sql`。
 
 ---
 
