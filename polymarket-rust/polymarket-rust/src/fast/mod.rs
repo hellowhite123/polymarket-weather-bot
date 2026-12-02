@@ -21,6 +21,7 @@
 //! - [`state_sync`] —— StateSync：本地账簿与链上定期对账，断线自动恢复
 //! - [`fill_records`] —— FillLedger：成交记录账簿（下单/成交/结算完整生命周期字段）
 
+pub mod condition_resolution;
 pub mod daemon;
 pub mod executor;
 pub mod fatal_shutdown;
