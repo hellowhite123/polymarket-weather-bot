@@ -2,11 +2,24 @@
 
 - **编制**：WorkBuddy（旺财，独立审计方）
 - **执行方**：OpenCode
-- **版本**：v4.1（2026-12-02，闭环 GPT 对 v4 方案的审查 T11-GPT-001~009）
-- **生效前置（缺一不可）**：① DEC-0012 v4 经 Human 签署；② migration 0006 经审计方生产预检（`db/production_precheck_0006.sql`）清零 + 回滚演练（同 0005 模式）。
-- **状态**：PREPARED / **GATED**。设计阶段测试代码可写；migration 与 settlements 写入路径改动须待门禁解除。
+- **版本**：v4.1.1（2026-12-02 夜，门禁状态刷新：签署 + 预检清零已完成）
+- **状态**：**PARTIALLY UNLOCKED** —— ① DEC-0012 v4 已 Human 追认 APPROVED；② 0006 预检已清零（空库重建 `dbname=trading`，migration 1–4，全表 0 行）。**仍卡 ③ 回滚演练（待 OpenCode 交付 0006 up/down）**，故 migration 与 settlements 写入路径改动仍不得开工；设计阶段测试代码可写。
 
 ---
+
+## 0. 当前门禁与执行序（OpenCode 按此顺序交付）
+
+| 步骤 | 内容 | 谁 | 状态 |
+|---|---|---|---|
+| G1 | DEC-0012 v4 签署 | Human | ✅ 2026-12-02 |
+| G2 | 0006 生产预检清零 | 审计方 | ✅ 空库重建（`127.0.0.1:55433 dbname=trading`） |
+| G3 | **OpenCode 交付 0005 + 0006 up/down + Rust 变更 + 测试** | OpenCode | ⏳ 本文指令 |
+| G4 | 0006 回滚演练（测试库 DRY + ROLLBACK，同 0005 模式） | 审计方 | ⏳ 待 G3 |
+| G5 | T-11 实施复审（diff + 独立复跑 + 复算） | 审计方 | ⏳ 待 G3 |
+| G6 | P0-03 CLOSED（非实施者判定） | 审计方 | ⏳ 待 G4+G5 |
+
+> ⚠️ **G3 含 0005**：`db/migrations/0005_orders_platform_account_client.up/down.sql` 当前**尚未落地**（DEC-0011 已批，指令见 Round 08 §7），须与 0006 一并交付，勿遗漏。0005 按 DEC-0011 已验证模式：`uq_orders_platform_client` → `uq_orders_platform_account_client(platform, account_id, client_order_id)`，两处 `ON CONFLICT` 三列化 + 多账户测试。
+> ⚠️ **禁开工红线**：在 G3 交付、G4 回滚演练通过前，OpenCode **不得**在 `trading` 库执行 0006，不得改动 settlements 生产写入路径；可写设计阶段测试代码（不落库）。
 
 ## 0. 权威依据与本轮变更
 
