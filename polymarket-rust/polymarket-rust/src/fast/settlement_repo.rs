@@ -20,6 +20,9 @@ use crate::fast::fill_identity::{
 };
 use crate::fast::fill_records::compute_pnl;
 use crate::fast::fill_wal::{sha256_hex, FillFact};
+use crate::fast::settlement_identity::{
+    derive_settlement_id, normalize_condition_id, normalize_winning_asset_id,
+};
 
 pub const PLATFORM: &str = "polymarket";
 
@@ -31,6 +34,9 @@ pub struct SettlementCommitRequest<'a> {
     pub outcome: f64,
     pub settlement_ts: u64,
     pub pnl_delta: f64,
+    /// DEC-0012 v4：逻辑结算身份。None = 过渡期旧调用（生产 0006 接线后必须提供）。
+    pub condition_id: Option<&'a str>,
+    pub winning_asset_id: Option<&'a str>,
     /// 待结算的逐笔成交（必须携带 `client_order_id` + `direction`）。
     pub fills: &'a [FillFact],
 }
@@ -182,6 +188,27 @@ impl SettlementRepo {
         let ts = to_ts(req.settlement_ts)?;
         let outcome = num_outcome(req.outcome)?;
         let pnl = num_pnl(req.pnl_delta)?;
+
+        // DEC-0012 v4 / T-11：提供 condition/winner 时走派生身份路径
+        // （condition 终态校验 → sik 锁 → get-or-create）；未提供则为过渡期旧路径。
+        let identity_precreated =
+            matches!((req.condition_id, req.winning_asset_id), (Some(_), Some(_)));
+        let resolved_sid = match (req.condition_id, req.winning_asset_id) {
+            (Some(cid), Some(wid)) => {
+                resolve_identity_in_tx(&tx, req.account_id, cid, wid, req.token_id, &outcome, ts)
+                    .await?
+                    .settlement_id
+            }
+            _ => req.settlement_id.to_string(),
+        };
+        // 后续所有查询/写入使用解析出的身份（shadow request）。
+        let shadow = SettlementCommitRequest {
+            settlement_id: &resolved_sid,
+            condition_id: None,
+            winning_asset_id: None,
+            ..*req
+        };
+        let req = &shadow;
         // 结算身份（effect 主键派生）；用于 AlreadyApplied 的关联校验与首次写入。
         let effect_id = effect_identity(req)?;
 
@@ -225,24 +252,28 @@ impl SettlementRepo {
         }
 
         // 1) 确保 settlement 行存在（PENDING）；已有则保持原状态。
-        tx.execute(
-            "INSERT INTO settlements (
-                 account_id, settlement_id, platform, token_id, outcome,
-                 settlement_ts, status, received_at
-             )
-             VALUES ($1, $2, $3, $4, $5::text::numeric, $6, 'PENDING', $6)
-             ON CONFLICT (account_id, settlement_id) DO NOTHING",
-            &[
-                &req.account_id,
-                &req.settlement_id,
-                &PLATFORM,
-                &req.token_id,
-                &outcome,
-                &ts,
-            ],
-        )
-        .await
-        .map_err(|e| SettlementRepoError::Db(format!("settlements upsert 失败: {e}")))?;
+        //    派生身份路径已由 resolver 在同一事务插入（含 NOT NULL 身份列），
+        //    不能再走旧式 INSERT（NULL 身份列会先触发 NOT NULL）。
+        if !identity_precreated {
+            tx.execute(
+                "INSERT INTO settlements (
+                     account_id, settlement_id, platform, token_id, outcome,
+                     settlement_ts, status, received_at
+                 )
+                 VALUES ($1, $2, $3, $4, $5::text::numeric, $6, 'PENDING', $6)
+                 ON CONFLICT (account_id, settlement_id) DO NOTHING",
+                &[
+                    &req.account_id,
+                    &req.settlement_id,
+                    &PLATFORM,
+                    &req.token_id,
+                    &outcome,
+                    &ts,
+                ],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("settlements upsert 失败: {e}")))?;
+        }
 
         // 2) 冲突检查：已存在的 effect 是否与本次 canonical 内容完全一致。
         let existing = tx
@@ -1087,6 +1118,131 @@ fn effect_identity(req: &SettlementCommitRequest<'_>) -> Result<String, Settleme
     Ok(format!("eff-{}", &sha256_hex(raw.as_bytes())[..32]))
 }
 
+/// 逻辑结算身份解析结果（DEC-0012 v4）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentityResolution {
+    pub settlement_id: String,
+    pub winning_asset_id: String,
+    pub created: bool,
+}
+
+/// 同一事务内的身份解析（显式锁定流程，禁用 CTE）：
+/// 1) condition 终态存在且 winner 一致；
+/// 2) `sik:account:condition` advisory lock；
+/// 3) SELECT 既有行 → 比对 winner；无行则派生 sid 并 INSERT（唯一索引兜底）。
+async fn resolve_identity_in_tx(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    condition_raw: &str,
+    winning_raw: &str,
+    token_id: &str,
+    outcome_text: &str,
+    ts: DateTime<Utc>,
+) -> Result<IdentityResolution, SettlementRepoError> {
+    let cid = normalize_condition_id(condition_raw)
+        .map_err(|e| SettlementRepoError::Invalid(format!("condition_id: {e}")))?;
+    let wid = normalize_winning_asset_id(winning_raw)
+        .map_err(|e| SettlementRepoError::Invalid(format!("winning_asset_id: {e}")))?;
+
+    // 1) condition 终态必须存在且 winner 一致；不得在候选阶段结算。
+    let final_row = tx
+        .query_opt(
+            "SELECT winning_asset_id FROM condition_resolutions
+              WHERE chain_id = $1 AND protocol = $2 AND condition_id = $3",
+            &[&137i64, &"polymarket-clob", &cid],
+        )
+        .await
+        .map_err(|e| SettlementRepoError::Db(format!("condition 终态查询失败: {e}")))?;
+    let Some(row) = final_row else {
+        return Err(SettlementRepoError::Conflict {
+            settlement_id: cid.clone(),
+            reason: "condition 尚未达到终态（禁止候选结算）".into(),
+        });
+    };
+    let final_wid: String = row.get(0);
+    if final_wid != wid {
+        return Err(SettlementRepoError::Conflict {
+            settlement_id: cid,
+            reason: format!("condition 终态 winner={final_wid}，本次={wid}"),
+        });
+    }
+
+    // 2) 身份锁：长度前缀编码，跨账户同 condition 互不阻塞。
+    let lock_key = format!("{}:{}:{}", account_id.len(), account_id, cid);
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+        &[&lock_key],
+    )
+    .await
+    .map_err(|e| SettlementRepoError::Db(format!("身份 advisory lock 获取失败: {e}")))?;
+
+    // 3) 显式 SELECT → 比对 / INSERT。
+    let existing = tx
+        .query_opt(
+            "SELECT settlement_id, winning_asset_id FROM settlements
+              WHERE account_id = $1 AND condition_id = $2",
+            &[&account_id, &cid],
+        )
+        .await
+        .map_err(|e| SettlementRepoError::Db(format!("身份查询失败: {e}")))?;
+    if let Some(row) = existing {
+        let sid: String = row.get(0);
+        let existing_wid: String = row.get(1);
+        if existing_wid != wid {
+            return Err(SettlementRepoError::Conflict {
+                settlement_id: sid,
+                reason: format!("同 condition 已绑定不同 winner: db={existing_wid} incoming={wid}"),
+            });
+        }
+        return Ok(IdentityResolution {
+            settlement_id: sid,
+            winning_asset_id: existing_wid,
+            created: false,
+        });
+    }
+
+    let sid = derive_settlement_id(&cid, &wid)
+        .map_err(|e| SettlementRepoError::Invalid(format!("settlement_id 派生失败: {e}")))?;
+    let insert = tx
+        .execute(
+            "INSERT INTO settlements (
+                 account_id, settlement_id, platform, token_id, outcome,
+                 settlement_ts, status, received_at,
+                 condition_id, winning_asset_id, id_algo_version
+             )
+             VALUES ($1, $2, $3, $4, $5::text::numeric, $6, 'PENDING', $6, $7, $8, $9)",
+            &[
+                &account_id,
+                &sid,
+                &PLATFORM,
+                &token_id,
+                &outcome_text,
+                &ts,
+                &cid,
+                &wid,
+                &1i64,
+            ],
+        )
+        .await;
+    if let Err(e) = insert {
+        if e.code() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION) {
+            return Err(SettlementRepoError::Conflict {
+                settlement_id: sid,
+                reason: "结算身份唯一冲突（异常路径，非幂等重放）".into(),
+            });
+        }
+        return Err(SettlementRepoError::Db(format!(
+            "settlements 身份写入失败: {e}"
+        )));
+    }
+
+    Ok(IdentityResolution {
+        settlement_id: sid,
+        winning_asset_id: wid,
+        created: true,
+    })
+}
+
 async fn ensure_fill_settled(
     tx: &Transaction<'_>,
     account_id: &str,
@@ -1423,6 +1579,8 @@ mod tests {
             outcome: 1.0,
             settlement_ts: ts,
             pnl_delta: pnl,
+            condition_id: None,
+            winning_asset_id: None,
             fills,
         }
     }
@@ -2660,5 +2818,282 @@ mod tests {
             SettlementStatus::Missing,
             "冲突必须整笔回滚"
         );
+    }
+
+    // ========================================================================
+    // DEC-0012 v4 / T-11：派生身份（condition/winner）与终态门禁
+    // ========================================================================
+
+    async fn identity_fixture() -> Option<(tokio_postgres::Client, SettlementRepo, String)> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _guard = SETUP.lock().await;
+
+        let base = dsn()?;
+        let schema = format!("t11_id_{}", SEQ.fetch_add(1, Ordering::Relaxed));
+        let (client, conn) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
+            .await
+            .ok()?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        client
+            .batch_execute(&format!(
+                "DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; SET search_path TO {schema};"
+            ))
+            .await
+            .unwrap();
+        for file in [
+            "0001_init.up.sql",
+            "0002_m2_settlement_d1.up.sql",
+            "0003_m3_fill_projection.up.sql",
+            "0004_account_token_unique.up.sql",
+            "0005_orders_platform_account_client.up.sql",
+            "0006_settlement_identity.up.sql",
+        ] {
+            let sql =
+                std::fs::read_to_string(crate::fast::pg_test_support::migrations_dir().join(file))
+                    .unwrap();
+            client.batch_execute(&sql).await.unwrap();
+        }
+        let repo = SettlementRepo::from_conn_str(
+            &format!("{base}?options=-c%20search_path%3D{schema}"),
+            4,
+        )
+        .unwrap();
+        Some((client, repo, schema))
+    }
+
+    async fn seed_finality(client: &tokio_postgres::Client, cid: &str, wid: &str) {
+        client
+            .execute(
+                "INSERT INTO condition_resolutions
+                     (chain_id, protocol, condition_id, winning_asset_id,
+                      finality_source, finalized_at, raw_evidence)
+                 VALUES (137,'polymarket-clob',$1,$2,'test',now(),'{}'::jsonb)
+                 ON CONFLICT DO NOTHING",
+                &[&cid, &wid],
+            )
+            .await
+            .unwrap();
+    }
+
+    fn identity_request<'a>(
+        account: &'a str,
+        token: &'a str,
+        cid: &'a str,
+        wid: &'a str,
+        ts: u64,
+        fills: &'a [FillFact],
+    ) -> SettlementCommitRequest<'a> {
+        SettlementCommitRequest {
+            account_id: account,
+            settlement_id: "ignored-transitional",
+            token_id: token,
+            outcome: 1.0,
+            settlement_ts: ts,
+            pnl_delta: 0.0,
+            condition_id: Some(cid),
+            winning_asset_id: Some(wid),
+            fills,
+        }
+    }
+
+    /// 终态存在 → Created/Applied；重复 → AlreadyApplied；sid 为派生值。
+    #[tokio::test]
+    async fn test_identity_created_then_existing() {
+        let Some((client, repo, schema)) = identity_fixture().await else {
+            panic!("T-11 身份测试需要真实 PostgreSQL");
+        };
+        let account = "acct-t11-idem";
+        let cid = "a".repeat(64);
+        let wid = "111";
+        let token = "tok-t11-idem";
+        let facts = vec![fact(
+            account,
+            "tr-t11-idem",
+            "cli-t11-idem",
+            token,
+            0.5,
+            10.0,
+        )];
+        seed_finality(&client, &cid, wid).await;
+
+        let ts = 1_700_010_000;
+        let req = identity_request(account, token, &cid, wid, ts, &facts);
+        assert!(matches!(
+            repo.commit_settlement(&req).await.unwrap(),
+            CommitOutcome::Applied { .. }
+        ));
+        assert!(matches!(
+            repo.commit_settlement(&req).await.unwrap(),
+            CommitOutcome::AlreadyApplied { .. }
+        ));
+
+        let derived = crate::fast::settlement_identity::derive_settlement_id(&cid, wid).unwrap();
+        let row = client
+            .query_one(
+                "SELECT settlement_id, winning_asset_id, id_algo_version,
+                        condition_id, status
+                   FROM settlements WHERE account_id=$1",
+                &[&account],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, String>(0), derived);
+        assert_eq!(row.get::<_, String>(1), wid);
+        assert_eq!(row.get::<_, i64>(2), 1);
+        assert_eq!(row.get::<_, String>(3), cid);
+        assert_eq!(row.get::<_, String>(4), "ACCOUNTED");
+
+        client
+            .batch_execute(&format!(
+                "SET search_path TO public; DROP SCHEMA IF EXISTS {schema} CASCADE;"
+            ))
+            .await
+            .unwrap();
+    }
+
+    /// 无终态不得结算；winner 不一致不得结算；均零残留。
+    #[tokio::test]
+    async fn test_identity_requires_finality_and_winner_match() {
+        let Some((client, repo, schema)) = identity_fixture().await else {
+            panic!("T-11 身份测试需要真实 PostgreSQL");
+        };
+        let account = "acct-t11-finality";
+        let cid = "b".repeat(64);
+        let token = "tok-t11-finality";
+        let facts = vec![fact(account, "tr-t11-fin", "cli-t11-fin", token, 0.5, 10.0)];
+        let ts = 1_700_010_100;
+
+        // 无终态
+        let req = identity_request(account, token, &cid, "111", ts, &facts);
+        assert!(matches!(
+            repo.commit_settlement(&req).await,
+            Err(SettlementRepoError::Conflict { .. })
+        ));
+        let n: i64 = client
+            .query_one("SELECT count(*) FROM settlements", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(n, 0, "无终态不得留下 settlements 行");
+
+        // 终态 winner=111，本次 winner=222
+        seed_finality(&client, &cid, "111").await;
+        let req2 = identity_request(account, token, &cid, "222", ts, &facts);
+        assert!(matches!(
+            repo.commit_settlement(&req2).await,
+            Err(SettlementRepoError::Conflict { .. })
+        ));
+        let n2: i64 = client
+            .query_one("SELECT count(*) FROM settlements", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(n2, 0);
+
+        client
+            .batch_execute(&format!(
+                "SET search_path TO public; DROP SCHEMA IF EXISTS {schema} CASCADE;"
+            ))
+            .await
+            .unwrap();
+    }
+
+    /// 同 (account, condition) 并发：恰一 Applied、一 AlreadyApplied，恰 1 行。
+    #[tokio::test]
+    async fn test_identity_concurrent_get_or_create() {
+        let Some((client, repo, schema)) = identity_fixture().await else {
+            panic!("T-11 身份测试需要真实 PostgreSQL");
+        };
+        let account = "acct-t11-conc";
+        let cid = "c".repeat(64);
+        let wid = "111";
+        let token = "tok-t11-conc";
+        let facts = vec![fact(
+            account,
+            "tr-t11-conc",
+            "cli-t11-conc",
+            token,
+            0.5,
+            10.0,
+        )];
+        seed_finality(&client, &cid, wid).await;
+
+        let base = dsn().unwrap();
+        let other = SettlementRepo::from_conn_str(
+            &format!("{base}?options=-c%20search_path%3D{schema}"),
+            2,
+        )
+        .unwrap();
+        let ts = 1_700_010_200;
+        let req_a = identity_request(account, token, &cid, wid, ts, &facts);
+        let req_b = identity_request(account, token, &cid, wid, ts, &facts);
+        let (a, b) = tokio::join!(
+            repo.commit_settlement(&req_a),
+            other.commit_settlement(&req_b)
+        );
+        let applied = u8::from(matches!(&a, Ok(CommitOutcome::Applied { .. })))
+            + u8::from(matches!(&b, Ok(CommitOutcome::Applied { .. })));
+        let already = u8::from(matches!(&a, Ok(CommitOutcome::AlreadyApplied { .. })))
+            + u8::from(matches!(&b, Ok(CommitOutcome::AlreadyApplied { .. })));
+        assert_eq!(applied, 1, "a={a:?} b={b:?}");
+        assert_eq!(already, 1, "a={a:?} b={b:?}");
+
+        let n: i64 = client
+            .query_one("SELECT count(*) FROM settlements", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(n, 1, "同身份只能有一行");
+
+        client
+            .batch_execute(&format!(
+                "SET search_path TO public; DROP SCHEMA IF EXISTS {schema} CASCADE;"
+            ))
+            .await
+            .unwrap();
+    }
+
+    /// 跨账户同 condition 必须各自成行（身份含 account）。
+    #[tokio::test]
+    async fn test_identity_cross_account_same_condition() {
+        let Some((client, repo, schema)) = identity_fixture().await else {
+            panic!("T-11 身份测试需要真实 PostgreSQL");
+        };
+        let cid = "d".repeat(64);
+        let wid = "111";
+        seed_finality(&client, &cid, wid).await;
+        let ts = 1_700_010_300;
+
+        for (account, token, trade) in [
+            ("acct-t11-xa", "tok-t11-xa", "tr-t11-xa"),
+            ("acct-t11-xb", "tok-t11-xb", "tr-t11-xb"),
+        ] {
+            let facts = vec![fact(account, trade, trade, token, 0.5, 10.0)];
+            let req = identity_request(account, token, &cid, wid, ts, &facts);
+            assert!(matches!(
+                repo.commit_settlement(&req).await.unwrap(),
+                CommitOutcome::Applied { .. }
+            ));
+        }
+        let n: i64 = client
+            .query_one(
+                "SELECT count(*) FROM settlements WHERE condition_id=$1",
+                &[&cid],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(n, 2, "跨账户同 condition 必须各自成行");
+
+        client
+            .batch_execute(&format!(
+                "SET search_path TO public; DROP SCHEMA IF EXISTS {schema} CASCADE;"
+            ))
+            .await
+            .unwrap();
     }
 }

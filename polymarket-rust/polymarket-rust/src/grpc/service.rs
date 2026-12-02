@@ -1011,6 +1011,8 @@ impl ExecutionServiceImpl {
             outcome,
             settlement_ts,
             pnl_delta: expected.total_pnl,
+            condition_id: None,
+            winning_asset_id: None,
             fills: &facts,
         };
 
