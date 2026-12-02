@@ -1380,7 +1380,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 |---|---|---|
 | `P0-01` | FIXED_PENDING_REVIEW | 维持 Round 06 结论；方案 A（`pnl_records` 关联）已经用户批准，仍待独立复审 |
 | `P0-02` | **IN_PROGRESS** | 新增 WAL↔Ledger 集合核对与恢复冲突语义；**交易所 completeness reconciliation、真实进程 kill 注入仍 BLOCKED**（2026-11-30：证据包 §3 解除路径已定——data-api 分页对账 + paper+SIGKILL kill 测试，见 Round 09 T-10） |
-| `P0-03` | **OPEN**（DEC-0012 v4 + T-11 方案 v4.1；GPT 方案审查 `CHANGES_REQUESTED` 已闭环） | v4.1（2026-12-02）：逻辑身份 `(account_id, condition_id)` 两列唯一索引；显式锁定流程取代 CTE（T11-GPT-001）；down.sql 数据门禁（002）；追加式 REVOKE+触发器（003）；Halt 独立持久化事务边界（004）；预检 SQL 已备 `db/production_precheck_0006.sql`（005）；版本四分法 + chain_id BIGINT（006/007）。待 Human 签署 + 生产预检贴回 + 0006 预检演练后 T-11 实施 |
+| `P0-03` | **OPEN**（**DEC-0012 v4.1 已获 Human 追认 APPROVED**，2026-12-02 夜） | 设计已签署；剩余两道门禁：① 生产库跑 `db/production_precheck_0006.sql` 贴回（预期 settlements_total=0）；② 0006 回滚演练（审计方测试库执行）→ OpenCode 按 T-11 v4.1 实施 → 审计方复审 → CLOSED。一手样本补登前生产 flag 保持 OFF |
 | `P1-01` | FIXED_PENDING_REVIEW | 新增恢复路径身份一致性；WAL-first；严格 `conflicts_with` |
 | `P1-02` | **BLOCKED** | `fee=0` 未验证；无手续费权威口径与样本 |
 | `P1-05` | FIXED_PENDING_REVIEW | Early/Recovery Gate 拆分；`halted` 阻断 READY |

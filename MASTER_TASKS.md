@@ -1796,6 +1796,11 @@ python -m pytest -q
 - 方案修订为 **v4.1**（同文件）；生产预检 SQL 已备 `db/production_precheck_0006.sql`（T11-GPT-005 六行报告）。
 - **待 Human 提供的两项**：DEC-0012 v4 签署；生产库跑 `production_precheck_0006.sql` 贴回结果（回滚演练由审计方在测试库执行，同 0005 模式）。
 
+#### 7.12.11 DEC-0012 Human 追认（2026-12-02 夜）
+
+- **DEC-0012 v4.1 APPROVED**（裁决链：WorkBuddy 初裁 → GPT 三轮设计复审+一轮方案审查全 `CHANGES_REQUESTED` 逐轮闭环 v1→v4.1 → Human 追认；按审计方建议免第四轮，残余风险由实施复审兜底）。
+- 待办：① 用户生产库跑 `db/production_precheck_0006.sql` 贴回；② 审计方 0006 回滚演练 → 解除 T-11 门禁，OpenCode 按 v4.1 实施；③ 实施后审计方复审，P0-03 方可 CLOSED。
+
 #### 7.12.10 Round 09 T-11 设计阶段（2026-11-30，门禁内）
 
 > 指令：`docs/PHASE3_ROUND09_T11_V4_PLAN_2026-11-30.md`（PREPARED / GATED）。
