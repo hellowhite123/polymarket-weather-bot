@@ -30,6 +30,7 @@ pub async fn ensure_schema(pool: &Pool) {
             "0002_m2_settlement_d1.up.sql",
             "0003_m3_fill_projection.up.sql",
             "0004_account_token_unique.up.sql",
+            "0005_orders_platform_account_client.up.sql",
         ] {
             let sql = std::fs::read_to_string(migrations_dir().join(file))
                 .unwrap_or_else(|e| panic!("read migration {file}: {e}"));

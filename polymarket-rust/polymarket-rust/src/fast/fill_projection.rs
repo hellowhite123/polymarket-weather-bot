@@ -195,7 +195,7 @@ impl FillProjectionRepo {
                          $7::text::numeric, 0, $7::text::numeric, 'received',
                          '{\"source\":\"fill_projection\"}'::jsonb
                      )
-                     ON CONFLICT (platform, client_order_id)
+                     ON CONFLICT (platform, account_id, client_order_id)
                      DO UPDATE SET updated_at = now()
                      RETURNING order_id, token_id, side, direction",
                     &[
@@ -727,5 +727,54 @@ mod tests {
         let again = repo.project(&[f1, f2]).await.unwrap();
         assert_eq!(again.inserted, 0);
         assert_eq!(again.idempotent, 2);
+    }
+
+    /// R7-REV-010 / DEC-0011：不同账户使用相同 client_order_id 必须各自成立，
+    /// 成交只能挂到本账户订单。
+    #[tokio::test]
+    async fn test_projection_same_client_order_id_across_accounts_isolated() {
+        let Some(repo) = test_repo().await else {
+            panic!("T-08 多账户测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        };
+        let account_a = "acct-t08-a";
+        let account_b = "acct-t08-b";
+        let client = "cli-t08-shared";
+
+        let fa = fact(account_a, "tr-t08-a", client, 0.5, 10.0);
+        let fb = fact(account_b, "tr-t08-b", client, 0.5, 10.0);
+        let report = repo.project(&[fa.clone(), fb.clone()]).await.unwrap();
+        assert_eq!(report.inserted, 2, "两账户各自必须插入一条 fill");
+
+        let conn = repo.pool.get().await.unwrap();
+        let orders = conn
+            .query(
+                "SELECT account_id, order_id FROM orders
+                  WHERE platform='polymarket' AND client_order_id=$1
+                  ORDER BY account_id",
+                &[&client],
+            )
+            .await
+            .unwrap();
+        assert_eq!(orders.len(), 2, "同 client_order_id 必须按账户各自成单");
+        assert_ne!(
+            orders[0].get::<_, i64>("order_id"),
+            orders[1].get::<_, i64>("order_id")
+        );
+
+        let cross: i64 = conn
+            .query_one(
+                "SELECT count(*) FROM fills f JOIN orders o ON o.order_id=f.order_id
+                  WHERE o.client_order_id=$1 AND f.account_id <> o.account_id",
+                &[&client],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(cross, 0, "成交不得跨账户挂接");
+
+        // 同账户重复投影仍幂等
+        let again = repo.project(&[fa]).await.unwrap();
+        assert_eq!(again.inserted, 0);
+        assert_eq!(again.idempotent, 1);
     }
 }

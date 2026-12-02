@@ -1115,7 +1115,7 @@ async fn ensure_fill_settled(
                  $7::text::numeric, 0, $7::text::numeric, 'received',
                  '{\"source\":\"settlement_d1\"}'::jsonb
              )
-             ON CONFLICT (platform, client_order_id)
+             ON CONFLICT (platform, account_id, client_order_id)
              DO UPDATE SET
                  exchange_order_id = CASE
                      WHEN orders.exchange_order_id = '' THEN EXCLUDED.exchange_order_id
@@ -1762,6 +1762,56 @@ mod tests {
         .await;
         assert_eq!(a_effects, 1);
         assert_eq!(b_effects, 1);
+    }
+
+    /// R7-REV-010 / DEC-0011：settlement 路径同样必须按账户隔离 client_order_id。
+    #[tokio::test]
+    async fn test_settlement_same_client_order_id_across_accounts_isolated() {
+        let Some(repo) = test_repo().await else {
+            panic!("T-08 多账户测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        };
+        let account_a = "acct-t08-stl-a";
+        let account_b = "acct-t08-stl-b";
+        let client = "cli-t08-stl-shared";
+        let token = "tok-t08-stl";
+
+        let facts_a = vec![fact(account_a, "tr-t08-stl-a", client, token, 0.5, 10.0)];
+        let facts_b = vec![fact(account_b, "tr-t08-stl-b", client, token, 0.5, 10.0)];
+        let ts = 1_700_009_000;
+        let req_a = request(account_a, "stl-t08-a", token, ts, 0.0, &facts_a);
+        let req_b = request(account_b, "stl-t08-b", token, ts, 0.0, &facts_b);
+
+        assert!(matches!(
+            repo.commit_settlement(&req_a).await,
+            Ok(CommitOutcome::Applied { .. })
+        ));
+        assert!(matches!(
+            repo.commit_settlement(&req_b).await,
+            Ok(CommitOutcome::Applied { .. })
+        ));
+
+        let client_conn = repo.pool.get().await.unwrap();
+        let orders = client_conn
+            .query(
+                "SELECT account_id FROM orders
+                  WHERE platform='polymarket' AND client_order_id=$1
+                  ORDER BY account_id",
+                &[&client],
+            )
+            .await
+            .unwrap();
+        assert_eq!(orders.len(), 2, "两账户必须各自成单");
+
+        let cross: i64 = client_conn
+            .query_one(
+                "SELECT count(*) FROM fills f JOIN orders o ON o.order_id=f.order_id
+                  WHERE o.client_order_id=$1 AND f.account_id <> o.account_id",
+                &[&client],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(cross, 0, "成交不得跨账户挂接");
     }
 
     #[tokio::test]

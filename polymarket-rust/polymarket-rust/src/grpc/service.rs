@@ -4919,22 +4919,36 @@ mod tests {
         service.fill_ledger().record(rec).expect("测试成交入账失败");
     }
 
-    fn seed_d1_fill(service: &ExecutionServiceImpl) {
+    struct SeededFill {
+        exchange: String,
+    }
+
+    fn seed_d1_fill(service: &ExecutionServiceImpl) -> SeededFill {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // 每进程唯一：exchange_order_id 在交易所范围内全局唯一，
+        // 不能在多个测试账户间复用（DEC-0011 三列键后每个账户独立成单）。
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let client = format!("cli-svc-{n}");
+        let exchange = format!("ex-svc-{n}");
+        let trade = format!("tr-svc-{n}");
+
         let mut st =
             service
                 .order_store
-                .create("cli-svc".into(), "tok-svc".into(), "BUY".into(), 10.0);
-        st.mark_submitted("ex-svc".into());
+                .create(client.clone(), "tok-svc".into(), "BUY".into(), 10.0);
+        st.mark_submitted(exchange.clone());
         service.order_store.upsert(st);
         service
             .order_store
-            .set_direction("cli-svc", "BUY_YES")
+            .set_direction(&client, "BUY_YES")
             .unwrap();
 
-        let mut rec = FillRecord::new("ex-svc".into(), "tok-svc".into(), "BUY".into(), 0.5, 10.0);
-        rec.trade_id = "tr-svc".into();
+        let mut rec = FillRecord::new(exchange.clone(), "tok-svc".into(), "BUY".into(), 0.5, 10.0);
+        rec.trade_id = trade;
         rec.mark_filled(0.5, 0.0);
         record_test_fill(service, rec);
+        SeededFill { exchange }
     }
 
     #[tokio::test]
@@ -4991,7 +5005,7 @@ mod tests {
         service.wallet_address = "acct-svc-missing-id".into();
         service.set_settlement_repo(repo.clone());
         service.trading_gate.set_state(TradingGateState::Ready);
-        seed_d1_fill(&service);
+        let _ = seed_d1_fill(&service);
 
         let err = service
             .apply_settlement("tok-svc", 1.0, now_secs())
@@ -5062,7 +5076,7 @@ mod tests {
         service.set_settlement_repo(repo.clone());
         service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig::default())));
         service.trading_gate.set_state(TradingGateState::Ready);
-        seed_d1_fill(&service);
+        let seeded = seed_d1_fill(&service);
 
         let ts = now_secs();
         let out = service
@@ -5073,7 +5087,7 @@ mod tests {
         assert!((out.pnl_delta + 5.0).abs() < 1e-9);
         assert!(!out.already_applied);
 
-        let f = service.fill_ledger().get("ex-svc").unwrap();
+        let f = service.fill_ledger().get(&seeded.exchange).unwrap();
         assert_eq!(f.status, FillStatus::Settled, "COMMIT 后内存才提交");
 
         assert_eq!(
@@ -5119,7 +5133,7 @@ mod tests {
         service.wallet_address = "acct-svc-down".into();
         service.set_settlement_repo(repo);
         service.trading_gate.set_state(TradingGateState::Ready);
-        seed_d1_fill(&service);
+        let _ = seed_d1_fill(&service);
 
         let err = service
             .apply_settlement_with_id("tok-svc", 0.0, now_secs(), Some("stl-svc-down"))
@@ -5219,7 +5233,7 @@ mod tests {
 
         let service = ExecutionServiceImpl::new_mock();
         service.trading_gate.set_state(TradingGateState::Ready);
-        seed_d1_fill(&service);
+        let seeded = seed_d1_fill(&service);
 
         let preview = service
             .fill_ledger()
@@ -5238,7 +5252,7 @@ mod tests {
         assert!(matches!(err, SettlementError::LedgerCommit(_)), "{err}");
         assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
         assert_eq!(
-            service.fill_ledger().get("ex-svc").unwrap().status,
+            service.fill_ledger().get(&seeded.exchange).unwrap().status,
             FillStatus::Filled,
             "内存提交失败不得部分修改状态"
         );
@@ -5441,7 +5455,7 @@ mod tests {
         seeder.wallet_address = account.into();
         seeder.set_settlement_repo(repo.clone());
         seeder.trading_gate.set_state(TradingGateState::Ready);
-        seed_d1_fill(&seeder);
+        let _ = seed_d1_fill(&seeder);
         seeder
             .apply_settlement_with_id("tok-svc", 0.0, ts, Some(sid))
             .await

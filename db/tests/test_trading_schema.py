@@ -38,8 +38,10 @@ UP_MIGRATIONS = [
     MIGRATIONS_DIR / "0002_m2_settlement_d1.up.sql",
     MIGRATIONS_DIR / "0003_m3_fill_projection.up.sql",
     MIGRATIONS_DIR / "0004_account_token_unique.up.sql",
+    MIGRATIONS_DIR / "0005_orders_platform_account_client.up.sql",
 ]
 DOWN_MIGRATIONS = [
+    MIGRATIONS_DIR / "0005_orders_platform_account_client.down.sql",
     MIGRATIONS_DIR / "0004_account_token_unique.down.sql",
     MIGRATIONS_DIR / "0003_m3_fill_projection.down.sql",
     MIGRATIONS_DIR / "0002_m2_settlement_d1.down.sql",
