@@ -134,6 +134,10 @@ pub enum CommitPolicy {
 pub struct SettlementRepo {
     pool: Pool,
     policy: std::sync::Mutex<CommitPolicy>,
+    /// 测试夹具：沿用请求中的 settlement_id（不派生），以便既有测试断言。
+    /// 生产构建不包含该字段（默认派生身份）。
+    #[cfg(test)]
+    force_request_settlement_id: bool,
 }
 
 impl SettlementRepo {
@@ -156,6 +160,8 @@ impl SettlementRepo {
         Ok(Self {
             pool,
             policy: std::sync::Mutex::new(CommitPolicy::Os),
+            #[cfg(test)]
+            force_request_settlement_id: false,
         })
     }
 
@@ -163,9 +169,57 @@ impl SettlementRepo {
         *self.policy.lock().unwrap() = policy;
     }
 
+    /// 测试夹具：沿用请求 sid（不派生）。
+    #[cfg(test)]
+    pub fn set_force_request_settlement_id(&mut self, force: bool) {
+        self.force_request_settlement_id = force;
+    }
+
     /// 连接池引用（供测试初始化 schema）。
     pub fn pool(&self) -> &Pool {
         &self.pool
+    }
+
+    /// 测试夹具：为派生身份预置 condition 终态（仅 cfg(test)）。
+    #[cfg(test)]
+    pub async fn seed_test_finality(
+        &self,
+        condition_id: &str,
+        winning_asset_id: &str,
+    ) -> Result<(), SettlementRepoError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+        client
+            .execute(
+                "INSERT INTO condition_resolutions
+                     (chain_id, protocol, condition_id, winning_asset_id,
+                      finality_source, finalized_at, raw_evidence)
+                 VALUES (137, 'polymarket-clob', $1, $2, 'test', now(), '{}'::jsonb)
+                 ON CONFLICT DO NOTHING",
+                &[&condition_id, &winning_asset_id],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("seed finality 失败: {e}")))?;
+        Ok(())
+    }
+
+    /// 测试夹具：预置终态后走派生身份路径。
+    #[cfg(test)]
+    pub async fn commit_settlement_seeded(
+        &self,
+        req: &SettlementCommitRequest<'_>,
+    ) -> Result<CommitOutcome, SettlementRepoError> {
+        let cid = req
+            .condition_id
+            .ok_or_else(|| SettlementRepoError::Invalid("测试请求缺少 condition_id".into()))?;
+        let wid = req
+            .winning_asset_id
+            .ok_or_else(|| SettlementRepoError::Invalid("测试请求缺少 winning_asset_id".into()))?;
+        self.seed_test_finality(cid, wid).await?;
+        self.commit_settlement(req).await
     }
 
     /// 结算 D1：同一事务写 `settlements` + `accounting_effects` + `fills`。
@@ -193,11 +247,28 @@ impl SettlementRepo {
         // （condition 终态校验 → sik 锁 → get-or-create）；未提供则为过渡期旧路径。
         let identity_precreated =
             matches!((req.condition_id, req.winning_asset_id), (Some(_), Some(_)));
+        #[cfg(test)]
+        let forced_sid = if self.force_request_settlement_id {
+            Some(req.settlement_id)
+        } else {
+            None
+        };
+        #[cfg(not(test))]
+        let forced_sid: Option<&str> = None;
         let resolved_sid = match (req.condition_id, req.winning_asset_id) {
             (Some(cid), Some(wid)) => {
-                resolve_identity_in_tx(&tx, req.account_id, cid, wid, req.token_id, &outcome, ts)
-                    .await?
-                    .settlement_id
+                resolve_identity_in_tx(
+                    &tx,
+                    req.account_id,
+                    cid,
+                    wid,
+                    req.token_id,
+                    &outcome,
+                    ts,
+                    forced_sid,
+                )
+                .await?
+                .settlement_id
             }
             _ => req.settlement_id.to_string(),
         };
@@ -1130,6 +1201,7 @@ pub struct IdentityResolution {
 /// 1) condition 终态存在且 winner 一致；
 /// 2) `sik:account:condition` advisory lock；
 /// 3) SELECT 既有行 → 比对 winner；无行则派生 sid 并 INSERT（唯一索引兜底）。
+#[allow(clippy::too_many_arguments)]
 async fn resolve_identity_in_tx(
     tx: &Transaction<'_>,
     account_id: &str,
@@ -1138,6 +1210,7 @@ async fn resolve_identity_in_tx(
     token_id: &str,
     outcome_text: &str,
     ts: DateTime<Utc>,
+    forced_sid: Option<&str>,
 ) -> Result<IdentityResolution, SettlementRepoError> {
     let cid = normalize_condition_id(condition_raw)
         .map_err(|e| SettlementRepoError::Invalid(format!("condition_id: {e}")))?;
@@ -1201,8 +1274,11 @@ async fn resolve_identity_in_tx(
         });
     }
 
-    let sid = derive_settlement_id(&cid, &wid)
-        .map_err(|e| SettlementRepoError::Invalid(format!("settlement_id 派生失败: {e}")))?;
+    let sid = match forced_sid {
+        Some(s) => s.to_string(),
+        None => derive_settlement_id(&cid, &wid)
+            .map_err(|e| SettlementRepoError::Invalid(format!("settlement_id 派生失败: {e}")))?,
+    };
     let insert = tx
         .execute(
             "INSERT INTO settlements (
@@ -1534,8 +1610,10 @@ mod tests {
 
     async fn test_repo() -> Option<SettlementRepo> {
         let dsn = dsn()?;
-        let repo = SettlementRepo::from_conn_str(&dsn, 4).ok()?;
+        let mut repo = SettlementRepo::from_conn_str(&dsn, 4).ok()?;
         ensure_schema(&repo.pool).await;
+        // 既有测试断言以请求 sid 为键；夹具沿用请求 sid（生产默认派生）。
+        repo.set_force_request_settlement_id(true);
         Some(repo)
     }
 
@@ -1564,6 +1642,11 @@ mod tests {
         }
     }
 
+    /// 测试夹具：由 sid seed 生成确定性 64-hex condition（每测试唯一）。
+    fn test_cid(seed: &str) -> String {
+        sha256_hex(seed.as_bytes())
+    }
+
     fn request<'a>(
         account: &'a str,
         sid: &'a str,
@@ -1572,6 +1655,7 @@ mod tests {
         pnl: f64,
         fills: &'a [FillFact],
     ) -> SettlementCommitRequest<'a> {
+        let cid: &'static str = Box::leak(test_cid(sid).into_boxed_str());
         SettlementCommitRequest {
             account_id: account,
             settlement_id: sid,
@@ -1579,8 +1663,8 @@ mod tests {
             outcome: 1.0,
             settlement_ts: ts,
             pnl_delta: pnl,
-            condition_id: None,
-            winning_asset_id: None,
+            condition_id: Some(cid),
+            winning_asset_id: Some("1"),
             fills,
         }
     }
@@ -1608,7 +1692,7 @@ mod tests {
         // 同一 client_order_id 的多笔 partial fill 共享同一个 exchange_order_id。
         facts[1].exchange_order_id = facts[0].exchange_order_id.clone();
         let out = repo
-            .commit_settlement(&request(
+            .commit_settlement_seeded(&request(
                 account,
                 "stl-d1-first",
                 "tok-d1",
@@ -1658,13 +1742,13 @@ mod tests {
         let facts = vec![fact(account, "tr-idem", "cli-idem", "tok-idem", 0.4, 5.0)];
         let ts = 1_700_001_200;
         let first = repo
-            .commit_settlement(&request(account, "stl-idem", "tok-idem", ts, 5.0, &facts))
+            .commit_settlement_seeded(&request(account, "stl-idem", "tok-idem", ts, 5.0, &facts))
             .await
             .unwrap();
         assert!(matches!(first, CommitOutcome::Applied { .. }));
 
         let second = repo
-            .commit_settlement(&request(account, "stl-idem", "tok-idem", ts, 5.0, &facts))
+            .commit_settlement_seeded(&request(account, "stl-idem", "tok-idem", ts, 5.0, &facts))
             .await
             .unwrap();
         assert!(matches!(second, CommitOutcome::AlreadyApplied { .. }));
@@ -1679,7 +1763,7 @@ mod tests {
 
         // 相同身份、不同 pnl → 冲突，不得覆盖
         let err = repo
-            .commit_settlement(&request(account, "stl-idem", "tok-idem", ts, 9.0, &facts))
+            .commit_settlement_seeded(&request(account, "stl-idem", "tok-idem", ts, 9.0, &facts))
             .await
             .unwrap_err();
         assert!(matches!(err, SettlementRepoError::Conflict { .. }), "{err}");
@@ -1706,15 +1790,16 @@ mod tests {
             return;
         };
         let dsn = dsn().unwrap();
-        let other = SettlementRepo::from_conn_str(&dsn, 4).unwrap();
+        let mut other = SettlementRepo::from_conn_str(&dsn, 4).unwrap();
+        other.set_force_request_settlement_id(true);
         let account = "acct-d1-conc";
         let facts = vec![fact(account, "tr-conc", "cli-conc", "tok-conc", 0.5, 4.0)];
         let ts = 1_700_001_300;
 
         let req1 = request(account, "stl-conc", "tok-conc", ts, 4.0, &facts);
         let req2 = request(account, "stl-conc", "tok-conc", ts, 4.0, &facts);
-        let r1 = repo.commit_settlement(&req1);
-        let r2 = other.commit_settlement(&req2);
+        let r1 = repo.commit_settlement_seeded(&req1);
+        let r2 = other.commit_settlement_seeded(&req2);
         let (a, b) = tokio::join!(r1, r2);
         assert!(a.is_ok(), "{a:?}");
         assert!(b.is_ok(), "{b:?}");
@@ -1741,7 +1826,8 @@ mod tests {
             panic!("T-01 并发测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         };
         let dsn = dsn().expect("TRADING_DATABASE_URL");
-        let other = SettlementRepo::from_conn_str(&dsn, 4).unwrap();
+        let mut other = SettlementRepo::from_conn_str(&dsn, 4).unwrap();
+        other.set_force_request_settlement_id(true);
 
         for round in 0..20u64 {
             let account = format!("acct-d1-race-{round}");
@@ -1769,8 +1855,8 @@ mod tests {
             let req_a = request(&account, &sid_a, &token, ts, 0.0, &facts_a);
             let req_b = request(&account, &sid_b, &token, ts, 0.0, &facts_b);
             let (ra, rb) = tokio::join!(
-                repo.commit_settlement(&req_a),
-                other.commit_settlement(&req_b)
+                repo.commit_settlement_seeded(&req_a),
+                other.commit_settlement_seeded(&req_b)
             );
 
             let a_applied = matches!(&ra, Ok(CommitOutcome::Applied { .. }));
@@ -1819,7 +1905,8 @@ mod tests {
             panic!("T-01 并发测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         };
         let dsn = dsn().expect("TRADING_DATABASE_URL");
-        let other = SettlementRepo::from_conn_str(&dsn, 4).unwrap();
+        let mut other = SettlementRepo::from_conn_str(&dsn, 4).unwrap();
+        other.set_force_request_settlement_id(true);
 
         let account = "acct-d1-same-sid";
         let token = "tok-d1-same-sid";
@@ -1835,8 +1922,8 @@ mod tests {
         let req2 = request(account, sid, token, ts, 10.0, &facts);
 
         let (a, b) = tokio::join!(
-            repo.commit_settlement(&req1),
-            other.commit_settlement(&req2)
+            repo.commit_settlement_seeded(&req1),
+            other.commit_settlement_seeded(&req2)
         );
         let applied = u8::from(matches!(&a, Ok(CommitOutcome::Applied { .. })))
             + u8::from(matches!(&b, Ok(CommitOutcome::Applied { .. })));
@@ -1868,7 +1955,8 @@ mod tests {
             panic!("T-01 并发测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         };
         let dsn = dsn().expect("TRADING_DATABASE_URL");
-        let other = SettlementRepo::from_conn_str(&dsn, 4).unwrap();
+        let mut other = SettlementRepo::from_conn_str(&dsn, 4).unwrap();
+        other.set_force_request_settlement_id(true);
 
         let account_a = "acct-d1-multi-a";
         let account_b = "acct-d1-multi-b";
@@ -1894,8 +1982,8 @@ mod tests {
         let req_b = request(account_b, "stl-multi-b", token, ts, 0.0, &facts_b);
 
         let (ra, rb) = tokio::join!(
-            repo.commit_settlement(&req_a),
-            other.commit_settlement(&req_b)
+            repo.commit_settlement_seeded(&req_a),
+            other.commit_settlement_seeded(&req_b)
         );
         assert!(
             matches!(ra, Ok(CommitOutcome::Applied { .. })),
@@ -1940,11 +2028,11 @@ mod tests {
         let req_b = request(account_b, "stl-t08-b", token, ts, 0.0, &facts_b);
 
         assert!(matches!(
-            repo.commit_settlement(&req_a).await,
+            repo.commit_settlement_seeded(&req_a).await,
             Ok(CommitOutcome::Applied { .. })
         ));
         assert!(matches!(
-            repo.commit_settlement(&req_b).await,
+            repo.commit_settlement_seeded(&req_b).await,
             Ok(CommitOutcome::Applied { .. })
         ));
 
@@ -1987,7 +2075,7 @@ mod tests {
             0.5,
             1.0,
         )];
-        repo.commit_settlement(&request(
+        repo.commit_settlement_seeded(&request(
             account,
             "stl-existing",
             "tok-other",
@@ -2007,7 +2095,7 @@ mod tests {
             1.0,
         )];
         let err = repo
-            .commit_settlement(&request(
+            .commit_settlement_seeded(&request(
                 account,
                 "stl-rb",
                 "tok-rb",
@@ -2053,7 +2141,7 @@ mod tests {
 
         repo.set_commit_policy(CommitPolicy::AmbiguousOnce);
         let err = repo
-            .commit_settlement(&request(account, "stl-ambig", "tok-ambig", ts, 3.0, &facts))
+            .commit_settlement_seeded(&request(account, "stl-ambig", "tok-ambig", ts, 3.0, &facts))
             .await
             .unwrap_err();
         assert!(matches!(err, SettlementRepoError::Ambiguous(_)), "{err}");
@@ -2068,7 +2156,7 @@ mod tests {
 
         // 重试 → 幂等，不产生第二笔 effect
         let retry = repo
-            .commit_settlement(&request(account, "stl-ambig", "tok-ambig", ts, 3.0, &facts))
+            .commit_settlement_seeded(&request(account, "stl-ambig", "tok-ambig", ts, 3.0, &facts))
             .await
             .unwrap();
         assert!(matches!(retry, CommitOutcome::AlreadyApplied { .. }));
@@ -2090,7 +2178,7 @@ mod tests {
         let f1 = vec![fact(account, "tr-day1", "cli-day1", "tok-day1", 0.5, 1.0)];
         let f2 = vec![fact(account, "tr-day2", "cli-day2", "tok-day2", 0.5, 1.0)];
         // 2026-01-01 UTC 与 2026-01-02 UTC（不同 token：每个市场仅结算一次）
-        repo.commit_settlement(&request(
+        repo.commit_settlement_seeded(&request(
             account,
             "stl-day1",
             "tok-day1",
@@ -2100,7 +2188,7 @@ mod tests {
         ))
         .await
         .unwrap();
-        repo.commit_settlement(&request(
+        repo.commit_settlement_seeded(&request(
             account,
             "stl-day2",
             "tok-day2",
@@ -2131,7 +2219,7 @@ mod tests {
             0.5,
             1.0,
         )];
-        repo.commit_settlement(&request(
+        repo.commit_settlement_seeded(&request(
             account,
             "stl-retry",
             "tok-retry",
@@ -2156,7 +2244,7 @@ mod tests {
         // 对未 ACCOUNTED 的结算执行 mark_failed → FAILED + system_events(critical)
         let mut pending = fact(account, "tr-fail", "cli-fail", "tok-fail", 0.5, 1.0);
         pending.trade_id = "tr-fail".into();
-        repo.commit_settlement(&request(
+        repo.commit_settlement_seeded(&request(
             account,
             "stl-fail",
             "tok-fail",
@@ -2294,7 +2382,7 @@ mod tests {
 
         // 已有 accounting_effect 的结算禁止标 FAILED
         let facts = vec![fact(account, "tr-af", "cli-af", "tok-af", 0.5, 1.0)];
-        repo.commit_settlement(&request(
+        repo.commit_settlement_seeded(&request(
             account,
             "stl-af",
             "tok-af",
@@ -2326,7 +2414,7 @@ mod tests {
         let mut f = fact(account, "tr-nodir", "cli-nodir", "tok-nodir", 0.5, 1.0);
         f.direction = None;
         let err = repo
-            .commit_settlement(&request(
+            .commit_settlement_seeded(&request(
                 account,
                 "stl-nodir",
                 "tok-nodir",
@@ -2363,7 +2451,7 @@ mod tests {
             1.0,
         )];
         let err = repo
-            .commit_settlement(&request(
+            .commit_settlement_seeded(&request(
                 "acct-down",
                 "stl-down",
                 "tok-down",
@@ -2388,7 +2476,7 @@ mod tests {
         // NUMERIC(10,4) 溢出 → 事务内 DB 错误（COMMIT 之前）→ 确定失败 + 回滚。
         f.fee_rate_bps = Some(1_000_000_000);
         let err = repo
-            .commit_settlement(&request(
+            .commit_settlement_seeded(&request(
                 account,
                 "stl-pre",
                 "tok-pre",
@@ -2421,12 +2509,12 @@ mod tests {
         let ts = 1_700_005_000;
         // outcome=1.0；price 0.5 × size 10 → pnl 5.0
         let base = vec![fact(account, "tr-fs-1", "cli-fs", "tok-fs", 0.5, 10.0)];
-        repo.commit_settlement(&request(account, sid, "tok-fs", ts, 5.0, &base))
+        repo.commit_settlement_seeded(&request(account, sid, "tok-fs", ts, 5.0, &base))
             .await
             .unwrap();
 
         // 相同集合重试 → AlreadyApplied
-        repo.commit_settlement(&request(account, sid, "tok-fs", ts, 5.0, &base))
+        repo.commit_settlement_seeded(&request(account, sid, "tok-fs", ts, 5.0, &base))
             .await
             .unwrap();
 
@@ -2435,7 +2523,7 @@ mod tests {
         changed[0].filled_price = 0.6;
         changed[0].size = 12.5;
         let err = repo
-            .commit_settlement(&request(account, sid, "tok-fs", ts, 5.0, &changed))
+            .commit_settlement_seeded(&request(account, sid, "tok-fs", ts, 5.0, &changed))
             .await
             .unwrap_err();
         assert!(
@@ -2447,7 +2535,7 @@ mod tests {
         let mut time_changed = base.clone();
         time_changed[0].filled_at += 1;
         let err = repo
-            .commit_settlement(&request(account, sid, "tok-fs", ts, 5.0, &time_changed))
+            .commit_settlement_seeded(&request(account, sid, "tok-fs", ts, 5.0, &time_changed))
             .await
             .unwrap_err();
         assert!(matches!(err, SettlementRepoError::Conflict { .. }), "{err}");
@@ -2456,7 +2544,7 @@ mod tests {
         let mut other_trade = base.clone();
         other_trade[0].trade_id = "tr-fs-other".into();
         let err = repo
-            .commit_settlement(&request(account, sid, "tok-fs", ts, 5.0, &other_trade))
+            .commit_settlement_seeded(&request(account, sid, "tok-fs", ts, 5.0, &other_trade))
             .await
             .unwrap_err();
         assert!(matches!(err, SettlementRepoError::Conflict { .. }), "{err}");
@@ -2473,7 +2561,7 @@ mod tests {
             .await
             .unwrap();
         let err = repo
-            .commit_settlement(&request(account, sid, "tok-fs", ts, 5.0, &base))
+            .commit_settlement_seeded(&request(account, sid, "tok-fs", ts, 5.0, &base))
             .await
             .unwrap_err();
         assert!(
@@ -2492,7 +2580,7 @@ mod tests {
         let sid = "stl-extra";
         let ts = 1_700_005_100;
         let base = vec![fact(account, "tr-ex-1", "cli-ex", "tok-ex", 0.5, 10.0)];
-        repo.commit_settlement(&request(account, sid, "tok-ex", ts, 5.0, &base))
+        repo.commit_settlement_seeded(&request(account, sid, "tok-ex", ts, 5.0, &base))
             .await
             .unwrap();
 
@@ -2536,7 +2624,7 @@ mod tests {
             .unwrap();
 
         let err = repo
-            .commit_settlement(&request(account, sid, "tok-ex", ts, 5.0, &base))
+            .commit_settlement_seeded(&request(account, sid, "tok-ex", ts, 5.0, &base))
             .await
             .unwrap_err();
         assert!(
@@ -2593,7 +2681,7 @@ mod tests {
         };
         let account = "acct-d1-orderproj";
         let facts = vec![fact(account, "tr-op", "cli-op", "tok-op", 0.5, 10.0)];
-        repo.commit_settlement(&request(
+        repo.commit_settlement_seeded(&request(
             account,
             "stl-op",
             "tok-op",
@@ -2627,7 +2715,7 @@ mod tests {
         let mut second = fact(account, "tr-op-2", "cli-op", "tok-op", 0.5, 10.0);
         second.exchange_order_id = "ex-other".into();
         let err = repo
-            .commit_settlement(&request(
+            .commit_settlement_seeded(&request(
                 account,
                 "stl-op-2",
                 "tok-op",
@@ -2653,14 +2741,14 @@ mod tests {
         let account = "acct-r6-token";
         let ts = 1_700_008_000;
         let f1 = vec![fact(account, "tr-tok-1", "cli-tok-1", "tok-r6", 0.5, 10.0)];
-        repo.commit_settlement(&request(account, "stl-r6-a", "tok-r6", ts, 5.0, &f1))
+        repo.commit_settlement_seeded(&request(account, "stl-r6-a", "tok-r6", ts, 5.0, &f1))
             .await
             .unwrap();
 
         // 同一 token、不同 settlement_id、不同 fill 集合。
         let f2 = vec![fact(account, "tr-tok-2", "cli-tok-2", "tok-r6", 0.5, 2.0)];
         let err = repo
-            .commit_settlement(&request(account, "stl-r6-b", "tok-r6", ts + 1, 1.0, &f2))
+            .commit_settlement_seeded(&request(account, "stl-r6-b", "tok-r6", ts + 1, 1.0, &f2))
             .await
             .unwrap_err();
         assert!(matches!(err, SettlementRepoError::Conflict { .. }), "{err}");
@@ -2680,7 +2768,7 @@ mod tests {
         let sid = "stl-link";
         let ts = 1_700_005_200;
         let base = vec![fact(account, "tr-link", "cli-link", "tok-link", 0.5, 10.0)];
-        repo.commit_settlement(&request(account, sid, "tok-link", ts, 5.0, &base))
+        repo.commit_settlement_seeded(&request(account, sid, "tok-link", ts, 5.0, &base))
             .await
             .unwrap();
 
@@ -2697,7 +2785,7 @@ mod tests {
             .unwrap();
 
         let err = repo
-            .commit_settlement(&request(account, sid, "tok-link", ts, 5.0, &base))
+            .commit_settlement_seeded(&request(account, sid, "tok-link", ts, 5.0, &base))
             .await
             .unwrap_err();
         assert!(
@@ -2718,7 +2806,7 @@ mod tests {
         );
         f.limit_price = 0.1234567;
         f.fee = 0.0000004;
-        repo.commit_settlement(&request(
+        repo.commit_settlement_seeded(&request(
             account,
             "stl-prec",
             "tok-prec",
@@ -2772,7 +2860,7 @@ mod tests {
             0.5,
             10.0,
         )];
-        repo.commit_settlement(&request(account, "stl-dup-a", "tok-dup-f", ts, 5.0, &base))
+        repo.commit_settlement_seeded(&request(account, "stl-dup-a", "tok-dup-f", ts, 5.0, &base))
             .await
             .unwrap();
 
@@ -2794,7 +2882,7 @@ mod tests {
         changed[0].limit_price = 0.6;
         changed[0].filled_at = 1_700_001_999;
         let err = repo
-            .commit_settlement(&request(
+            .commit_settlement_seeded(&request(
                 account,
                 "stl-dup-b",
                 "tok-dup-f",
@@ -2923,11 +3011,11 @@ mod tests {
         let ts = 1_700_010_000;
         let req = identity_request(account, token, &cid, wid, ts, &facts);
         assert!(matches!(
-            repo.commit_settlement(&req).await.unwrap(),
+            repo.commit_settlement_seeded(&req).await.unwrap(),
             CommitOutcome::Applied { .. }
         ));
         assert!(matches!(
-            repo.commit_settlement(&req).await.unwrap(),
+            repo.commit_settlement_seeded(&req).await.unwrap(),
             CommitOutcome::AlreadyApplied { .. }
         ));
 
@@ -3032,8 +3120,8 @@ mod tests {
         let req_a = identity_request(account, token, &cid, wid, ts, &facts);
         let req_b = identity_request(account, token, &cid, wid, ts, &facts);
         let (a, b) = tokio::join!(
-            repo.commit_settlement(&req_a),
-            other.commit_settlement(&req_b)
+            repo.commit_settlement_seeded(&req_a),
+            other.commit_settlement_seeded(&req_b)
         );
         let applied = u8::from(matches!(&a, Ok(CommitOutcome::Applied { .. })))
             + u8::from(matches!(&b, Ok(CommitOutcome::Applied { .. })));
@@ -3075,7 +3163,7 @@ mod tests {
             let facts = vec![fact(account, trade, trade, token, 0.5, 10.0)];
             let req = identity_request(account, token, &cid, wid, ts, &facts);
             assert!(matches!(
-                repo.commit_settlement(&req).await.unwrap(),
+                repo.commit_settlement_seeded(&req).await.unwrap(),
                 CommitOutcome::Applied { .. }
             ));
         }

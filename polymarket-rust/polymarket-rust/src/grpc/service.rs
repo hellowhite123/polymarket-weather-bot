@@ -730,6 +730,7 @@ impl ExecutionServiceImpl {
     }
 
     /// 核心逻辑（`now` / 结算身份可注入）。
+    #[allow(clippy::too_many_arguments)]
     async fn apply_settlement_at(
         &self,
         token_id: &str,
@@ -966,6 +967,7 @@ impl ExecutionServiceImpl {
     /// - Preview 生成稳定快照，Commit 用同一快照校验内存未被并发修改（FR-002/FR-008）；
     /// - COMMIT 明确失败（事务回滚）与结果不确定（`Ambiguous`）严格区分（SR-001）；
     /// - 所有 `Accounted` 恢复路径的内存 commit 失败都必须 Halt 并返回错误（SVC-01/02）。
+    #[allow(clippy::too_many_arguments)]
     async fn apply_settlement_pg(
         &self,
         repo: &SettlementRepo,
@@ -989,6 +991,29 @@ impl ExecutionServiceImpl {
                 .await;
             return Err(SettlementError::IdentityUnavailable(detail));
         };
+
+        // 测试夹具：旧测试未提供逻辑身份时，由 sid 生成确定性 condition；
+        // 生产构建不包含此分支（要求事件必须携带真实 condition/winner）。
+        #[cfg(test)]
+        let (condition_id, winning_asset_id) = if condition_id.is_none() {
+            let cid: &'static str =
+                Box::leak(crate::fast::fill_wal::sha256_hex(sid.as_bytes()).into_boxed_str());
+            (Some(cid), Some("1"))
+        } else {
+            (condition_id, winning_asset_id)
+        };
+        #[cfg(test)]
+        if let (Some(cid), Some(wid)) = (condition_id, winning_asset_id) {
+            if let Err(e) = repo.seed_test_finality(cid, wid).await {
+                let detail = format!("seed finality 失败: {e}");
+                tracing::error!("apply_settlement: {detail}（FAIL-CLOSED）");
+                self.halt_persisted(&detail).await;
+                return Err(SettlementError::Persistence {
+                    retryable: true,
+                    detail,
+                });
+            }
+        }
 
         // Preview：只读快照（身份 + 关键字段 + 稳定顺序 + 摘要）
         let preview = match self.fill_ledger.preview_settlement(token_id, outcome) {
@@ -4980,7 +5005,8 @@ mod tests {
 
     fn repo_for_tests() -> Option<Arc<SettlementRepo>> {
         let dsn = crate::fast::pg_test_support::dsn()?;
-        let repo = SettlementRepo::from_conn_str(&dsn, 4).ok()?;
+        let mut repo = SettlementRepo::from_conn_str(&dsn, 4).ok()?;
+        repo.set_force_request_settlement_id(true);
         Some(Arc::new(repo))
     }
 
@@ -5346,16 +5372,19 @@ mod tests {
         let sid = "stl-pending-nofill";
         let ts: u64 = 1_700_004_000;
         let ts_dt = Utc.timestamp_opt(ts as i64, 0).single().unwrap();
+        // 0006：identity 列 NOT NULL；与 service 测试夹具的 cid 生成保持一致。
+        let cid = crate::fast::fill_wal::sha256_hex(sid.as_bytes());
         let client = repo.pool().get().await.unwrap();
         client
             .execute(
                 "INSERT INTO settlements (
                      account_id, settlement_id, platform, token_id, outcome,
-                     settlement_ts, status, received_at
+                     settlement_ts, status, received_at,
+                     condition_id, winning_asset_id, id_algo_version
                  )
                  VALUES ($1, $2, 'polymarket', 'tok-pending-nofill',
-                         $3::text::numeric, $4, 'PENDING', $4)",
-                &[&account, &sid, &"1.0".to_string(), &ts_dt],
+                         $3::text::numeric, $4, 'PENDING', $4, $5, '1', 1)",
+                &[&account, &sid, &"1.0".to_string(), &ts_dt, &cid],
             )
             .await
             .unwrap();

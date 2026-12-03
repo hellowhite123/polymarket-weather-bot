@@ -1817,3 +1817,13 @@ python -m pytest -q
 - **未实施**：migration 0006、`settlements` 写入路径、`condition_resolution`、生产者、Feature Flag；`P0-03` 维持 OPEN/BLOCKED。
 - **差异待确认**：指令写 `derive_settlement_id -> String`，实现为 `-> Result` 以满足 fail-closed。
 - **测试**：`cargo test --lib settlement_identity` 10 passed；clippy 21/19；fmt 72（新文件 0 hunk）；pytest 未运行。
+
+#### 7.12.11 Round 09 T-11 G3 完成（2026-12-03）
+
+> 报告：`docs/PHASE3_ROUND09_T11_G3_COMPLETE_2026-12-03.md`。未标 VERIFIED；`LIVE = NO-GO`；待 G4/G5。
+
+- **交付**：0006 已接入 `ensure_schema`；结算请求携带 condition/winner；派生身份（终态校验 → sik 锁 → SELECT/INSERT）+ `condition_resolution`（三层证据/显式锁/winner 不可覆盖）+ 生产者状态机（事件源可注入）+ `SettlementEvent` 透传。
+- **测试专用缝（发布构建不包含）**：`force_request_settlement_id`、service 身份注入/终态播种；派生路径另有隔离 schema 测试独立覆盖。
+- **证据**：`cargo test` **559 passed / 1 ignored**；settlement_repo 29；identity 4；condition_resolution 3；producer 4；clippy 21/19；fmt 72；checksum 10/10；pytest 未运行。
+- **未完成**：真实 CLOB/Gamma/链上适配器（缺一手样本）、server 主循环与 `SETTLEMENT_PRODUCER_ENABLED` 接线、生产开启 `require_settlement_identity`、Python 迁移清单补 0006。
+- **下一步**：G4 迁移复跑 + G5 全量复审；P0-03 仍待样本 + G6。
