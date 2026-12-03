@@ -1827,3 +1827,15 @@ python -m pytest -q
 - **证据**：`cargo test` **559 passed / 1 ignored**；settlement_repo 29；identity 4；condition_resolution 3；producer 4；clippy 21/19；fmt 72；checksum 10/10；pytest 未运行。
 - **未完成**：真实 CLOB/Gamma/链上适配器（缺一手样本）、server 主循环与 `SETTLEMENT_PRODUCER_ENABLED` 接线、生产开启 `require_settlement_identity`、Python 迁移清单补 0006。
 - **下一步**：G4 迁移复跑 + G5 全量复审；P0-03 仍待样本 + G6。
+
+#### 7.12.12 Round 10 T-12 进度（2026-12-03）
+
+> 报告：`docs/PHASE3_ROUND10_T12_PROGRESS_2026-12-03.md`。未标 VERIFIED；`LIVE = NO-GO`。
+
+- **T12-01（FIXED_PENDING_REVIEW）**：测试 DSN 改为 `Config::options`；`test_repo_accepts_url_and_libpq_dsn` 双格式通过。
+- **T12-02（FIXED_PENDING_REVIEW）**：Python 迁移清单补 0006（pytest 环境不可用；Python 插入 settlements 的用例待恢复后补 identity）。
+- **T12-05（FIXED_PENDING_REVIEW）**：`TRADING_REQUIRE_SETTLEMENT_IDENTITY`（默认 false；非法值启动失败）；bin 单测覆盖。
+- **BLOCKED**：T12-03 真实适配器（缺一手样本）、T12-04 生产者接线（依赖 T12-03）、T12-06 用户采样。
+- **证据**：`cargo test` **561 passed / 1 ignored**（lib 536 + bin 6 + p0 18 + doctest 1）；clippy 21/19；fmt 72；checksum 10/10；pytest 未运行。
+- **顺序约束**：先上线生产者（提供身份/终态），再开启 `TRADING_REQUIRE_SETTLEMENT_IDENTITY`，否则旧事件全部 fail-closed。
+- **G6 前置未满足**：真实适配器 + 接线 + 一手样本。

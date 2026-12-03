@@ -142,9 +142,18 @@ pub struct SettlementRepo {
 
 impl SettlementRepo {
     pub fn from_conn_str(conn_str: &str, max_size: usize) -> Result<Self, String> {
-        let mut cfg: tokio_postgres::Config = conn_str
+        let cfg: tokio_postgres::Config = conn_str
             .parse()
             .map_err(|e| format!("解析 PostgreSQL 连接串失败: {e}"))?;
+        Self::from_config(cfg, max_size)
+    }
+
+    /// 由已解析的 Config 构建（测试可用 `options("-c search_path=…")`，
+    /// 同时兼容 URL 与 libpq 关键字两种 DSN 格式）。
+    pub(crate) fn from_config(
+        mut cfg: tokio_postgres::Config,
+        max_size: usize,
+    ) -> Result<Self, String> {
         cfg.connect_timeout(std::time::Duration::from_secs(5));
         let mgr = Manager::from_config(
             cfg,
@@ -2912,6 +2921,13 @@ mod tests {
     // DEC-0012 v4 / T-11：派生身份（condition/winner）与终态门禁
     // ========================================================================
 
+    /// 测试夹具：URL / libpq 关键字 DSN 均可，用 Config::options 设置 search_path。
+    fn schema_repo(base: &str, schema: &str, max_size: usize) -> SettlementRepo {
+        let mut cfg: tokio_postgres::Config = base.parse().expect("parse DSN");
+        cfg.options(format!("-c search_path={schema}"));
+        SettlementRepo::from_config(cfg, max_size).expect("build repo")
+    }
+
     async fn identity_fixture() -> Option<(tokio_postgres::Client, SettlementRepo, String)> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -2945,11 +2961,7 @@ mod tests {
                     .unwrap();
             client.batch_execute(&sql).await.unwrap();
         }
-        let repo = SettlementRepo::from_conn_str(
-            &format!("{base}?options=-c%20search_path%3D{schema}"),
-            4,
-        )
-        .unwrap();
+        let repo = schema_repo(&base, &schema, 4);
         Some((client, repo, schema))
     }
 
@@ -3111,11 +3123,7 @@ mod tests {
         seed_finality(&client, &cid, wid).await;
 
         let base = dsn().unwrap();
-        let other = SettlementRepo::from_conn_str(
-            &format!("{base}?options=-c%20search_path%3D{schema}"),
-            2,
-        )
-        .unwrap();
+        let other = schema_repo(&base, &schema, 2);
         let ts = 1_700_010_200;
         let req_a = identity_request(account, token, &cid, wid, ts, &facts);
         let req_b = identity_request(account, token, &cid, wid, ts, &facts);
@@ -3183,5 +3191,39 @@ mod tests {
             ))
             .await
             .unwrap();
+    }
+
+    /// T12-01 / T11-G5-002：URL 与 libpq 关键字两种 DSN 均可用（真实 PG）。
+    #[tokio::test]
+    async fn test_repo_accepts_url_and_libpq_dsn() {
+        let Some(url) = dsn() else {
+            panic!("T12-01 需要真实 PostgreSQL");
+        };
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        let host = cfg
+            .get_hosts()
+            .iter()
+            .map(|h| match h {
+                tokio_postgres::config::Host::Tcp(s) => s.clone(),
+            })
+            .next()
+            .expect("tcp host");
+        let port = cfg.get_ports().first().copied().unwrap_or(5432);
+        let user = cfg.get_user().unwrap_or("postgres");
+        let dbname = cfg.get_dbname().unwrap_or("postgres");
+        let libpq = format!("host={host} port={port} user={user} dbname={dbname}");
+
+        for dsn in [url, libpq] {
+            let repo = SettlementRepo::from_conn_str(&dsn, 1).unwrap();
+            let state = repo
+                .query_state("acct-t12-dsn", "no-such-settlement")
+                .await
+                .unwrap();
+            assert_eq!(
+                state,
+                SettlementStatus::Missing,
+                "DSN 格式应可连接并查询: {dsn}"
+            );
+        }
     }
 }

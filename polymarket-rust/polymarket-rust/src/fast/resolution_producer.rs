@@ -282,9 +282,8 @@ mod tests {
             let sql = std::fs::read_to_string(migrations_dir().join(file)).unwrap();
             client.batch_execute(&sql).await.unwrap();
         }
-        let cfg: tokio_postgres::Config = format!("{base}?options=-c%20search_path%3D{schema}")
-            .parse()
-            .unwrap();
+        let mut cfg: tokio_postgres::Config = base.parse().unwrap();
+        cfg.options(format!("-c search_path={schema}"));
         let mgr = deadpool_postgres::Manager::from_config(
             cfg,
             tokio_postgres::NoTls,

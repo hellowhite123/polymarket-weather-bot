@@ -114,6 +114,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         trading_gate.clone(),
     );
 
+    // T12-05：结算身份门禁（默认关闭；非法配置 fail-closed）。
+    match parse_require_settlement_identity(
+        env::var("TRADING_REQUIRE_SETTLEMENT_IDENTITY")
+            .ok()
+            .as_deref(),
+    ) {
+        Ok(true) => {
+            service.set_require_settlement_identity(true);
+            tracing::warn!(
+                "结算身份门禁已启用：缺少 condition_id/winning_asset_id 的结算事件将 fail-closed"
+            );
+        }
+        Ok(false) => {}
+        Err(e) => {
+            trading_gate.halt("invalid_settlement_identity_flag");
+            return Err(e.into());
+        }
+    }
+
     // ★ R2-P0-08 接入风控引擎：place_order 强制走 RiskEngine.pre_check
     let risk_engine = Arc::new(RiskEngine::new(RiskConfig::default()));
     service.set_risk_engine(risk_engine.clone());
@@ -813,9 +832,35 @@ fn load_wallet_password() -> Result<String, String> {
     resolve_password(file, env::var("WALLET_PASSWORD").unwrap_or_default())
 }
 
+/// T12-05：`TRADING_REQUIRE_SETTLEMENT_IDENTITY` 解析（默认 false）。
+///
+/// 接受 `1/true`（忽略大小写）与 `0/false`/空；其他值返回错误（启动失败）。
+fn parse_require_settlement_identity(raw: Option<&str>) -> Result<bool, String> {
+    match raw.map(str::trim) {
+        None | Some("") | Some("0") => Ok(false),
+        Some(v) if v.eq_ignore_ascii_case("false") => Ok(false),
+        Some(v) if v == "1" || v.eq_ignore_ascii_case("true") => Ok(true),
+        Some(v) => Err(format!(
+            "TRADING_REQUIRE_SETTLEMENT_IDENTITY 非法值: {v}（允许 0/1/true/false）"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::resolve_password;
+    use super::{parse_require_settlement_identity, resolve_password};
+
+    #[test]
+    fn require_settlement_identity_flag_semantics() {
+        assert!(!parse_require_settlement_identity(None).unwrap());
+        assert!(!parse_require_settlement_identity(Some("")).unwrap());
+        assert!(!parse_require_settlement_identity(Some("0")).unwrap());
+        assert!(!parse_require_settlement_identity(Some("FALSE")).unwrap());
+        assert!(parse_require_settlement_identity(Some("1")).unwrap());
+        assert!(parse_require_settlement_identity(Some(" True ")).unwrap());
+        assert!(parse_require_settlement_identity(Some("yes")).is_err());
+        assert!(parse_require_settlement_identity(Some("2")).is_err());
+    }
 
     #[test]
     fn secret_file_takes_priority_and_trims() {
