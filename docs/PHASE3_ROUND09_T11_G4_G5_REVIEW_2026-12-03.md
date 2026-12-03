@@ -69,7 +69,7 @@
 
 | 编号 | 严重度 | 问题 | 是否阻塞 |
 |---|---|---|---|
-| **T11-G5-001** | P1 | `settlement_identity.rs` / `condition_resolution.rs` / `resolution_producer.rs` 工作副本 **DACL 损坏**（读拒绝，`icacls` 亦拒绝），sandbox-cli 二次发作扩至 3 文件。本机 `cargo build` 无法读取；审计方以 `git worktree` 取 HEAD 副本才完成复跑。需 takeown/icacls 修复 | **阻塞 OpenCode 后续编辑与本机构建**（非代码缺陷） |
+| **T11-G5-001** | P1 | `settlement_identity.rs` / `condition_resolution.rs` / `resolution_producer.rs` 工作副本 **DACL 损坏**（读拒绝，`icacls` 亦拒绝），sandbox-cli 二次发作扩至 3 文件。本机 `cargo build` 无法读取；审计方以 `git worktree` 取 HEAD 副本才完成复跑。需 takeown/icacls 修复 | **阻塞 OpenCode 后续编辑与本机构建**（非代码缺陷）→ **已解决（2026-12-03 22:05，用户 takeown/icacls，复验 3 文件可读 + `cargo check` 从真实工作树通过 35.29s）** |
 | **T11-G5-002** | P2 | 测试 helper（resolution_producer `schema_pool` 等）以 `?options=` 拼接注入 search_path，**假设 `TRADING_DATABASE_URL` 为 URL 格式**；libpq 关键字格式下 9 个 PG 测试误报 "db error"。仅测试环境移植性，生产代码不受影响 | 否 |
 | **T11-G5-003** | P2 | `db/tests/test_trading_schema.py` 迁移清单仍为 0001–0005，未纳入 0006（CHECKSUMS.txt 已含 0006）。Python 层 schema 测试不覆盖 0006；实施方已声明 | 否（pytest 环境不可用；Rust 层已覆盖 0006） |
 
@@ -86,4 +86,4 @@
 - **G4 迁移复跑 + 回滚演练：通过**。
 - **G5 全量复审：通过**（代码与 v4.1 一致，独立复跑 559 passed，无 ON CONFLICT DO UPDATE 覆盖 winner，无死锁，测试缝均 cfg(test)）。
 - **不产生 G6**；P0-03 保持 OPEN；`LIVE = NO-GO` 不变。
-- 唯一需用户介入：**T11-G5-001 的 3 文件 DACL 修复**（takeown/icacls，阻塞 OpenCode 后续编辑与本机构建）。
+- 唯一需用户介入：**T11-G5-001 的 3 文件 DACL 修复**（takeown/icacls，阻塞 OpenCode 后续编辑与本机构建）——**已于 2026-12-03 22:05 由用户修复并复验通过，阻塞解除**。
