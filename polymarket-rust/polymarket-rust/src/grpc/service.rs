@@ -379,6 +379,9 @@ pub struct ExecutionServiceImpl {
     /// P0-02：production 下成交处理必须先有耐久 WAL；未挂载时 fail-closed。
     require_fill_wal: bool,
 
+    /// DEC-0012 v4：要求结算事件携带 condition/winner（生产启用后拒绝旧事件）。
+    require_settlement_identity: bool,
+
     /// DEC-0007 / T-02：durable Halt 写库失败时的进程级致命信号。
     fatal_shutdown: Arc<crate::fast::fatal_shutdown::FatalShutdown>,
 }
@@ -462,6 +465,7 @@ impl ExecutionServiceImpl {
             fill_wal: None,
             settlement_repo: None,
             require_fill_wal: false,
+            require_settlement_identity: false,
             fatal_shutdown: Arc::new(crate::fast::fatal_shutdown::FatalShutdown::new()),
         }
     }
@@ -565,6 +569,7 @@ impl ExecutionServiceImpl {
             fill_wal: None,
             settlement_repo: None,
             require_fill_wal: false,
+            require_settlement_identity: false,
             fatal_shutdown: Arc::new(crate::fast::fatal_shutdown::FatalShutdown::new()),
         }
     }
@@ -582,6 +587,12 @@ impl ExecutionServiceImpl {
     /// P0-02：production 下要求成交必须先写耐久 WAL；未挂载时拒绝处理并 Halt。
     pub fn set_require_fill_wal(&mut self, required: bool) {
         self.require_fill_wal = required;
+    }
+
+    /// DEC-0012：要求结算事件携带 `condition_id/winning_asset_id`。
+    /// 启用后旧事件（None）一律 fail-closed。
+    pub fn set_require_settlement_identity(&mut self, required: bool) {
+        self.require_settlement_identity = required;
     }
 
     /// DEC-0007 / T-02：durable Halt 写库失败 → 置进程级致命信号。
@@ -685,11 +696,40 @@ impl ExecutionServiceImpl {
         settlement_ts: u64,
         settlement_id: Option<&str>,
     ) -> Result<SettlementOutcome, SettlementError> {
-        self.apply_settlement_at(token_id, outcome, settlement_ts, now_secs(), settlement_id)
-            .await
+        self.apply_settlement_with_resolution(
+            token_id,
+            outcome,
+            settlement_ts,
+            settlement_id,
+            None,
+            None,
+        )
+        .await
     }
 
-    /// 核心逻辑（`now` / `settlement_id` 可注入）。
+    /// DEC-0012：携带逻辑身份（condition + winner）的入口。
+    pub async fn apply_settlement_with_resolution(
+        &self,
+        token_id: &str,
+        outcome: f64,
+        settlement_ts: u64,
+        settlement_id: Option<&str>,
+        condition_id: Option<&str>,
+        winning_asset_id: Option<&str>,
+    ) -> Result<SettlementOutcome, SettlementError> {
+        self.apply_settlement_at(
+            token_id,
+            outcome,
+            settlement_ts,
+            now_secs(),
+            settlement_id,
+            condition_id,
+            winning_asset_id,
+        )
+        .await
+    }
+
+    /// 核心逻辑（`now` / 结算身份可注入）。
     async fn apply_settlement_at(
         &self,
         token_id: &str,
@@ -697,7 +737,18 @@ impl ExecutionServiceImpl {
         settlement_ts: u64,
         now: u64,
         settlement_id: Option<&str>,
+        condition_id: Option<&str>,
+        winning_asset_id: Option<&str>,
     ) -> Result<SettlementOutcome, SettlementError> {
+        // DEC-0012：生产启用身份门禁后，旧事件（无 condition/winner）fail-closed。
+        if self.require_settlement_identity
+            && (condition_id.is_none() || winning_asset_id.is_none())
+        {
+            let detail = "缺少 condition_id/winning_asset_id（DEC-0012 身份门禁）".to_string();
+            tracing::error!("apply_settlement: {detail} token={token_id}");
+            self.halt_persisted(&detail).await;
+            return Err(SettlementError::IdentityUnavailable(detail));
+        }
         // 1. 入口 FAIL-CLOSED 校验（不改变风控状态）
         if !outcome.is_finite() || !(0.0..=1.0).contains(&outcome) {
             tracing::error!(
@@ -731,7 +782,16 @@ impl ExecutionServiceImpl {
         // 2. 已挂载 D1 Repo → PostgreSQL 事务路径（Preview → COMMIT → 内存 commit）
         if let Some(repo) = self.settlement_repo.as_ref() {
             return self
-                .apply_settlement_pg(repo, token_id, outcome, settlement_ts, now, settlement_id)
+                .apply_settlement_pg(
+                    repo,
+                    token_id,
+                    outcome,
+                    settlement_ts,
+                    now,
+                    settlement_id,
+                    condition_id,
+                    winning_asset_id,
+                )
                 .await;
         }
 
@@ -914,6 +974,8 @@ impl ExecutionServiceImpl {
         settlement_ts: u64,
         now: u64,
         settlement_id: Option<&str>,
+        condition_id: Option<&str>,
+        winning_asset_id: Option<&str>,
     ) -> Result<SettlementOutcome, SettlementError> {
         let account_id = self.settlement_account_id();
         let sid = settlement_id
@@ -1011,8 +1073,8 @@ impl ExecutionServiceImpl {
             outcome,
             settlement_ts,
             pnl_delta: expected.total_pnl,
-            condition_id: None,
-            winning_asset_id: None,
+            condition_id,
+            winning_asset_id,
             fills: &facts,
         };
 
@@ -1613,11 +1675,13 @@ pub async fn consume_trade_events(
             //（apply_settlement 内部 FAIL-CLOSED + 同 UTC 日校验 + 进程内幂等）
             Ok(MarketEvent::Settlement(evt)) => {
                 match service
-                    .apply_settlement_with_id(
+                    .apply_settlement_with_resolution(
                         &evt.token_id,
                         evt.outcome,
                         evt.settled_at,
                         evt.settlement_id.as_deref(),
+                        evt.condition_id.as_deref(),
+                        evt.winning_asset_id.as_deref(),
                     )
                     .await
                 {
@@ -2814,6 +2878,8 @@ mod tests {
             settled_at: 0,
             uma_proposal: false,
             settlement_id: None,
+            condition_id: None,
+            winning_asset_id: None,
         }));
 
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -4163,6 +4229,8 @@ mod tests {
             settled_at: crate::fast::fill_records::now_secs(),
             uma_proposal: false,
             settlement_id: None,
+            condition_id: None,
+            winning_asset_id: None,
         }))
         .unwrap();
         drop(tx);
@@ -4272,7 +4340,7 @@ mod tests {
         // 注入 now = i64::MAX → utc_day_of(now) 转换失败；
         // settlement_ts=100 通过入口校验（非 0、非未来）。
         let out = service
-            .apply_settlement_at("t-conv", 0.0, 100, i64::MAX as u64, None)
+            .apply_settlement_at("t-conv", 0.0, 100, i64::MAX as u64, None, None, None)
             .await
             .unwrap();
         let settled = out.settled_count;
@@ -4376,7 +4444,7 @@ mod tests {
         let now = MIDNIGHT_2026 - 600;
         let future_ts = MIDNIGHT_2026 + 10;
         let out = service
-            .apply_settlement_at("t-fut", 0.0, future_ts, now, None)
+            .apply_settlement_at("t-fut", 0.0, future_ts, now, None, None, None)
             .await
             .unwrap();
         let settled = out.settled_count;
@@ -4540,6 +4608,8 @@ mod tests {
             settled_at: ts,
             uma_proposal: false,
             settlement_id: None,
+            condition_id: None,
+            winning_asset_id: None,
         };
         tx.send(MarketEvent::Settlement(mk())).unwrap();
         tx.send(MarketEvent::Settlement(mk())).unwrap(); // 重复事件
@@ -4593,6 +4663,8 @@ mod tests {
                 settled_at: ts,
                 uma_proposal: false,
                 settlement_id: None,
+                condition_id: None,
+                winning_asset_id: None,
             }))
             .unwrap();
         }

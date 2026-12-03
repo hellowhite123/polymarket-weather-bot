@@ -177,6 +177,10 @@ pub struct SettlementEvent {
     /// MT-P3-03：生产级结算身份。`None` 时 D1 模式必须 fail-closed；
     /// POC-3 前不得硬编码/推导。
     pub settlement_id: Option<String>,
+    /// DEC-0012 v4：逻辑结算身份（condition + winner）。由结算事件源提供；
+    /// `None` 表示过渡期旧事件（生产启用身份门禁后拒绝）。
+    pub condition_id: Option<String>,
+    pub winning_asset_id: Option<String>,
 }
 
 // ============================================================================
@@ -734,6 +738,8 @@ impl MarketEventPoller {
             settled_at,
             uma_proposal: false,
             settlement_id,
+            condition_id: None,
+            winning_asset_id: None,
         };
         // Keep the per-token write lock across the non-blocking send and state update:
         // concurrent callers cannot publish duplicates, and a failed send never leaves
