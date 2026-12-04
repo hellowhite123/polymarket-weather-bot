@@ -30,7 +30,8 @@
 
 - `GET /trades`、`/positions`、`/activity` 等 v1 路由返回 **410 Gone**（已实测 `/trades`）。
 - v2 路由前缀 `/v2`；响应统一 `{data, pagination}`；字段改为 **snake_case**；分页用 `next_cursor`，**拒绝 `offset`**。
-- **新问题（T12-07，P1）**：`state_sync.rs` 仍调用 v1 `data-api/positions` → 生产对账会失败；必须迁移到 `/v2/positions`（解析 envelope + snake_case）。
+- **T12-07（P1 / CONFIRMED）**：`state_sync.rs` 仍调用 v1 `data-api/positions`；v1 已退役（410）。当前行为是 **`fetch_positions` 返回 `Err`**：启动路径失败、30s 路径不执行恢复/清零，**不是静默空仓**。迁移到 `/v2/positions` 需同时改 URL、envelope、snake_case、字段映射、cursor 与默认过滤。
+- 仓位完整性风险另登记为 **T12-10（P1 / PROPOSED）**，见 §9 与 `docs/PHASE3_ROUND10_T13-04_POSITIONS_COMPLETENESS_2026-12-04.md`。
 - 同一风险适用于任何 v1 `/trades` 调用点。
 
 ### 2.2 CLOB 市场详情（公开可读，无需 L2）
@@ -100,3 +101,46 @@ fee = C × feeRate × p × (1 - p)
 - 负风险（neg-risk）市场 winner 解析需多 token 聚合（样本已见 `neg_risk=true`）；
 - 公共 RPC 的 `eth_getLogs` 区块跨度限制未系统测试；
 - 采样仅覆盖少量市场，需扩样（争议、改判、分批、重放）。
+
+---
+
+## 9. T-13 修订补充（2026-12-04）
+
+### 9.1 Positions 完整性与过滤风险（T12-10，PROPOSED）
+
+详见 `docs/PHASE3_ROUND10_T13-04_POSITIONS_COMPLETENESS_2026-12-04.md`。要点：
+
+- **A（已证明）**：cursor 分页、重复 cursor / 超页 fail-closed、非 2xx → `Err`（410 不会变成空仓）。
+- **B（设计风险）**：`status` 默认 OPEN、`include_archived`、dust（<0.1 token）、archived/inactive、resolved-but-unredeemed、`asset→token_id` 映射、嵌套 `pagination.next_cursor`、本地“远端缺失→清零”缺少完整性门禁、tolerance=1.0 不适用于清零、`user` 语义（EOA vs proxy）。
+- **C（已证明缺陷）**：**无**；`T12-10` 维持 `PROPOSED`。
+
+### 9.2 Winner 的三层证据（T12-08，P1）
+
+| 层 | 内容 | 能否单独定 winner |
+|---|---|---|
+| 市场状态 | CLOB `tokens[].winner`、`/v2/tokens.final_price` | 不能（需交叉 + 链上） |
+| 索引/生命周期 | `/v2/resolutions` 的 `status`、`tx_hash`、`log_index`、`proposed/reproposed` | 不能；`price` 非 0/1 winner |
+| 链上终态 | receipt/log/block/contract/payout | 最终依据（需完整字段） |
+
+**链上核验字段清单**：`chain_id`、`transaction_hash`、`receipt`（status）、`log_index`、`event_signature`、`topics`、`payout_vector`、`block_number`、`block_hash`、`finality_status`、`reorg_check`、`verified_at`、`rule_ver`。
+
+**边界测试清单**：disputed、reproposal、neg-risk 多 outcome、resolution 缺失、winner 不唯一、CLOB 与链上冲突、RPC 失败、历史回执不可用。
+
+> `transaction_hash + log_index` 本身**不足以**证明 winner；必须能定位并解释对应日志/事件与 payout。
+
+### 9.3 RPC Archive 措辞收窄
+
+公共 RPC 仅能覆盖**近期块**；历史回执/回填需 **archive 节点**。实测：`polygon-rpc.com` 401；`1rpc` 对旧 tx 返回 `null`；`publicnode` 要求 archive token。不得表述为“公共 RPC 可完成全部历史核验”。
+
+### 9.4 手续费修订（P1-02：BLOCKED → OPEN）
+
+- 官方费率表与公式 `fee = C × rate × p × (1-p)`（仅 taker）已一手确认；
+- **舍入 = 5 位小数、最小手续费 = 0.00001 USDC**（官方 `fees.md`）；
+- 仍 OPEN：`feeSchedule.exponent` 精确语义、`base_fee=1000` ↔ `rate` 换算、`feesEnabled` 语义、BUY/SELL 扣取方式、maker rebate 入账时机；`v2/trades` 无逐笔 fee，`entry_fees_usdc` 只是归集披露。
+
+### 9.5 证据缺口与声明
+
+- 争议/改判/负风险多 outcome 的一手样本仍缺；
+- 真实 `market_resolved` WebSocket 事件未采样；
+- 历史链上回执需 archive；
+- 本文不标 `VERIFIED`；`P0-03` 仍 OPEN；`LIVE = NO-GO`。

@@ -1446,3 +1446,111 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 - `cargo fmt --check`：72 hunk（本次触碰文件 0 新增）；`git diff --check` 0。
 - `python db/tests/test_migration_checksums.py`：exit 0（8/8）。
 - `python -m pytest -q`：**未运行**（Python 3.14 环境缺 pytest/psycopg2/testing.postgresql）。
+
+### 16. Round 10 T12-06 一手采样 — 审计方独立复审登记（2026-12-04）
+
+> 复审报告：`docs/PHASE3_ROUND10_T12_FIRSTHAND_REVIEW_2026-12-04.md`；被复审：`..._T12_FIRSTHAND_2026-12-04.md`（HEAD `56d5733`）。
+> 审计方独立重跑 curl（代理 `127.0.0.1:7897`）+ 字段逐项核对 + `git show 1250970` + 源码核对。**一手证据成立；`LIVE = NO-GO` 不变；`P0-03` 不关闭。**
+
+| Finding | 等级 | 状态 | 说明 |
+|---|---|---|---|
+| `T12-07` `state_sync.rs` 仍调 v1 `/positions` → 410 Gone | **P1（生产阻断）** | **CONFIRMED**（审计方独立复现 v1 410 / v2 200） | `state_sync.rs:419` `"{}/positions?user={}"`，`data_api_host` 默认 `https://data-api.polymarket.com`（server.rs:321）；`RemotePosition` 仍 camelCase（`conditionId/avgPrice/currentValue/cashPnl`）。迁移 v2 需 URL + envelope + snake_case + 字段重映射（`asset→token_id`、`size→current_size`、`cashPnl→realized/unrealized/total_pnl`）+ cursor |
+| `T12-08` 负风险市场 `v2/resolutions.price` 非赢家源（UMA 索引编码） | **P1（实盘阻断，设计红线）** | **CONFIRMED** | 5 个 gamma 样本全为 neg_risk 输家（`outcomePrices=["0","1"]`）；`resolutions.price="0"` 非 0/1 结果。T12-03 适配器赢家只认 CLOB `winner` / v2 `final_price`；resolutions 仅取 `tx/log` 链上复核；负风险组内唯一 `final_price=1` |
+| `T12-09` P1-02 手续费口径升级 | **P2** | **CONFIRMED** | `fees.md` 一手确认公式 + 舍入（5 位小数，min 0.00001 USDC）+ 仅 taker + 费率表；报告"舍入未确认"与样本矛盾。剩余：`base_fee=1000`↔`rate` 换算、`exponent` 精确公式、逐笔 fee 需按公式计算（API 无逐笔 fee 字段） |
+
+**状态变更**
+
+| ID | 状态 | 备注 |
+|---|---|---|
+| `P0-03` | **OPEN**（不变） | 一手样本已采齐（T12-06 通过复审）；仍待 T12-03 真实适配器 + T12-04 生产者接线 + G6 复审 + Human LIVE 放行 |
+| `P1-02` | **BLOCKED → OPEN（口径已升级）** | 权威公式/舍入/费率已一手确认，可解"无权威口径"；实现前仍需 base_fee↔rate、exponent 支出样本对账 |
+| 新增 `T12-07` | **OPEN（P1）** | 见上表；v1 已退役，生产对账现会 410 失败 |
+| 新增 `T12-08` | **OPEN（P1）** | 并入 T12-03 设计红线 |
+| 新增 `T12-09` | **OPEN（P2）** | 并入 P1-02 |
+
+**既有大项复核（不改状态）**
+
+| 项 | 审计结论 |
+|---|---|
+| `T12-05` `require_settlement_identity` | 🟢 属实；默认 false、非法值 fail-closed、开启后缺身份 `halt+IdentityUnavailable`（service.rs:745）；bin 单测 8 分支 |
+| `T12-01` DSN 兼容 | 🟢 属实；`Config::options` 替代 `?options=` 字符串拼接；双格式测试 |
+| `T12-02` Python 0006 | 🟢 属实；`test_trading_schema.py` 补 0006 |
+
+### 17. GPT 审查文件（CHANGES_REQUESTED）— 审计方交叉复核（2026-12-04）
+
+> GPT 对 OpenCode T12-06 报告给出 `CHANGES_REQUESTED` 整改指令（T12-06-A~E + T12-07/T12-10）。审计方**不采信 GPT 也不采信 OpenCode**，独立交叉复核后裁决如下。`LIVE = NO-GO` 不变。
+
+#### 17.1 关键纠错 — GPT 手续费费率表错误（已独立确证）
+
+- GPT 指令 2.1 声称官方费率为 `Crypto=0.07 / Finance=0.04 / Politics=0.04 / Mentions=0.04 / Tech=0.04 / Economics·Culture·Weather=0.05`，并要求追溯 OpenCode 报告的 `0.01`、标记 `SOURCE NOT VERIFIED`。
+- **审计方实时抓取官方 `docs.polymarket.com/trading/fees.md`（快照 `docs/samples/fees_official_live_2026-12-04.md`，2026-12-04），逐项对拍：官方费率 = OpenCode 采样，14 行完全一致；GPT 声称的 11 项中 8 项错误，`0.07` 在任何官方页面均不存在，`0.04` 仅出现在永续（Perps）按 30 天量分档、非现货类别费率。**
+- **裁决**：GPT 指令 2.1 **整条剔除**；OpenCode 报告的 `0.01` 来源可确证，`SOURCE NOT VERIFIED` 标记不适用。
+
+#### 17.2 Finding 三方对齐（GPT 定级 vs 审计方定级 vs Human）
+
+| Finding | GPT 定级 | 审计方定级 | Human 终审 | 说明 |
+|---|---|---|---|---|
+| `T12-07` state_sync v1 `/positions` | P1 | **P1** | 一致 | 审计方已源码固化：`:419` v1 调用、`server.rs:321` 默认无 `/v2`、`RemotePosition` camelCase（`:37-52`） |
+| `T12-08` 负风险 winner 映射 | **P2** | **P1** | **P1（2026-12-04 拍板）** | 错误赢家→错误结算=资金损失，样本已实证 `neg_risk` price 非 0/1；并入 T12-03 设计红线 |
+| `T12-09` / P1-02 手续费 | P2 / P1 | **P2 / P1** | 一致 | 口径已升级（§16）；GPT 的费率表错、但"公式/舍入/费率已权威确认"方向正确 |
+| `T12-10` Positions 完整性 | P1（候选） | **P1（PROPOSED，情况 B）** | 维持 PROPOSED | 见 §17.3 源码事实 |
+| `P0-02` | P0 OPEN | P0 OPEN | — | 一致 |
+| `P0-03` | P0 OPEN | P0 OPEN | — | 一致 |
+
+#### 17.3 T12-10 源码事实（审计方核查，判定「情况 B」）
+
+| GPT 担忧 | 源码事实 | 判定 |
+|---|---|---|
+| 只读第一页 | `fetch_positions`（`state_sync.rs:412`）已实现 cursor 分页，`MAX_PAGINATION_PAGES=100` | 不成立 |
+| 410 误解释为空仓位 | `!status().is_success()` → `Err`（`:430-437`，fail-closed） | 不成立 |
+| cursor 未推进 / 超页 | 均有 fail-closed 保护（`:446-454`） | ✅ |
+| dust(<0.1)/archived/inactive/resolved-but-unredeemed | 源码无处理，依赖 API 端默认过滤 | ⚠️ 设计风险 |
+| 去重字段 | 用 v1 `asset`，v2 是 `token_id`，迁移必须改（`:449`） | 隐患 |
+| 链上余额校验 | 无（已知 P0-02 缺口） | 已知 |
+
+**裁决**：`T12-10` = **情况 B（设计风险，源码未证明实际影响）→ 维持 `PROPOSED`，不升级**。与 GPT 一致。
+
+#### 17.4 状态变更
+
+| ID | 状态 | 备注 |
+|---|---|---|
+| `T12-08` | **OPEN（P1）** | Human 2026-12-04 拍板 P1；GPT 原定 P2 已被审计方+Human 否决 |
+| 新增 `T12-10` | **PROPOSED（P1 候选）** | 情况 B；待 v2 迁移后以真实 dust/archived/inactive 样本证实是否实际漏仓 |
+| `P1-02` | **OPEN（P1）** | 维持；费率表已权威确证，剩余 base_fee↔rate、exponent 待支出样本 |
+| `T12-07` | **OPEN（P1）** | 维持；v1 已退役，生产对账失效 |
+
+**既有大项复核（不改状态）**：`P0-02` OPEN、`P0-03` OPEN、`LIVE = NO-GO`。
+
+### 18. Round 10 T-13 执行记录（2026-12-04，OpenCode，文档/核查）
+
+> 依据：`docs/PHASE3_ROUND10_T13_REMEDIATION_2026-12-04.md`（审计方交叉复核后下发）。
+> 本轮**未修改生产代码、未迁移 v1、未实施 Adapter/Producer**；未标 `VERIFIED`。
+
+**交付物**
+
+| # | 文件 |
+|---|---|
+| 1 | `docs/PHASE3_ROUND10_T12_FIRSTHAND_2026-12-04.md`（T13-05 修订：三层证据/链上字段/边界测试/archive 措辞/positions 风险/手续费） |
+| 2 | `docs/PHASE3_ROUND10_T13-01_DATA_API_V2_AUDIT_2026-12-04.md`（v1 全仓清单 + state_sync 调用链 + v2 迁移设计） |
+| 3 | `docs/PHASE3_ROUND10_T13-04_POSITIONS_COMPLETENESS_2026-12-04.md`（A/B/C 分析） |
+| 4 | `docs/PHASE3_ROUND10_T12-08_NEGRISK_REDLINE_2026-12-04.md`（T12-08 设计红线） |
+| 5 | `docs/PHASE3_ROUND10_T13-03_FEES_REVISION_2026-12-04.md`（费率表/公式/舍入/未验证项） |
+
+**状态（与 §16/§17 一致，不新增升级）**
+
+| ID | 状态 |
+|---|---|
+| `T12-07` | **OPEN（P1，CONFIRMED）**；v1 迁移 **NOT AUTHORIZED** |
+| `T12-08` | **OPEN（P1）**；Adapter 实施 **NOT AUTHORIZED** |
+| `T12-09` / `P1-02` | **OPEN（P2/P1）**；费率/舍入已确证，`base_fee↔rate`、`exponent`、扣取方式仍待样本 |
+| `T12-10` | **PROPOSED（P1 候选，情况 B）** |
+| `P0-02` / `P0-03` | **OPEN** |
+| Adapter / Producer / v1 迁移 / `SETTLEMENT_PRODUCER_ENABLED` | **未授权 / OFF** |
+| `LIVE` | **NO-GO** |
+
+**验证**
+
+- 本轮无代码改动 → 未运行 `cargo test` / `clippy` / `pytest`（不伪造结果）；`git diff --check` = 0。
+- 采样与复核记录见上述文档 §7 与 `docs/samples/`（原始样本保留，未删除/覆盖）。
+
+**未验证事项（保持 OPEN）**：`base_fee=1000↔rate`、`feeSchedule.exponent`、BUY/SELL 扣取、maker rebate 入账、争议/改判/负风险多 outcome 样本、历史链上回执（archive）、v2 仓位完整性实测（dust/archived/redeemable）。

@@ -1855,3 +1855,36 @@ python -m pytest -q
   - RPC：`polygon-rpc.com` 401；`1rpc.io/matic` / `publicnode` / `drpc` 可用；历史回执需 archive。
 - **未确认**：`base_fee=1000` 与 `rate` 换算、`exponent` 完整公式、舍入；负风险多 token winner 聚合。
 - **下一步**：实现 T12-03（CLOB+Gamma+v2 resolutions+tokens+链上）；同时登记并修复 T12-07。
+
+#### 7.12.14 Round 10 T12-06 — 审计方独立复审（2026-12-04）
+
+> 复审报告：`docs/PHASE3_ROUND10_T12_FIRSTHAND_REVIEW_2026-12-04.md`。**一手证据成立；`LIVE = NO-GO` 不变；`P0-03` 不关闭。**
+
+- **方法**：独立重跑 5 条 curl（v2/status 200、v1/trades 410、v1/positions 410、v2/positions 200+envelope、CLOB winner 200）+ 字段逐项核对 + `git show 1250970` + 源码核对。
+- **交叉验证一致**：同一 condition 下 CLOB `tokens[].winner`（No=true）↔ v2 `tokens[].final_price`（No=1.0），token_id 相同。
+- **`T12-07` CONFIRMED（P1，生产阻断）**：`state_sync.rs:419` v1 `/positions`（`data_api_host` 默认无 `/v2`）；`RemotePosition` 仍 camelCase。迁移需 URL + envelope + snake_case + 字段重映射 + cursor。
+- **`T12-08` CONFIRMED（P1，设计红线）**：负风险市场 `v2/resolutions.price` 是 UMA 索引编码非 0/1；T12-03 适配器赢家只认 CLOB winner / v2 final_price，resolutions 仅取 tx/log。
+- **`T12-09` CONFIRMED（P2）**：`P1-02` 由"无权威口径"升级为"有公式+舍入(5位,min 0.00001 USDC)+费率表"；剩余 base_fee↔rate、exponent 待样本对账。
+- **`T12-05` 属实**：`TRADING_REQUIRE_SETTLEMENT_IDENTITY` 默认 false、非法值 fail-closed、缺身份 `halt+IdentityUnavailable`（service.rs:745）。
+- **下一步（T-13 指令要点）**：① T12-07 优先迁移 v2 + 真实网络 smoke；② T12-08 并入 T12-03 设计红线 + 正面对照样本；③ T12-09 补 1 笔手续费样本对账。
+
+#### 7.12.15 GPT 审查文件（CHANGES_REQUESTED）交叉复核（2026-12-04）
+
+> GPT 对 T12-06 报告给出 CHANGES_REQUESTED 整改指令；审计方交叉复核，裁决见 `BUG_TRACKER.md` §17。**`LIVE = NO-GO` 不变。**
+
+- **关键纠错**：GPT 指令 2.1「修正官方费率表」**错误**——审计方实时抓取官方 `docs.polymarket.com/trading/fees.md`（快照 `docs/samples/fees_official_live_2026-12-04.md`），14 行费率与 OpenCode 采样完全一致；GPT 声称的 `Crypto=0.07 / Finance=0.04 / Politics=0.04 / Mentions=0.04 / Tech=0.04` 等 8/11 项错误，`0.07` 官方无出处。**该条整条剔除，OpenCode 的 `0.01` 来源可确证。**
+- **`T12-08` 定级**：GPT 定 P2 → 审计方 + Human **终审 P1**（2026-12-04 拍板）。错误赢家→错误结算=资金损失；并入 T12-03 设计红线。
+- **`T12-10` 新增（P1 候选，PROPOSED）**：审计方源码核查判「情况 B」——cursor 分页已实现（非只读第一页）、410 fail-closed（非误解释空仓），但 dust/archived/inactive/resolved-but-unredeemed 无处理、去重字段仍 v1 `asset`。维持 PROPOSED。
+- **state_sync 源码事实已固化**（供 OpenCode 直接引用，免重复核查）：`state_sync.rs:419` v1 `/positions`、`server.rs:321` `data_api_host` 默认无 `/v2`、`RemotePosition` camelCase（`:37-52`）、fail-closed（`:430-437`）、分页（`:417,148`）、去重字段 `asset`（`:449`）。
+- **下一步**：产出 T-13 整改指令（`docs/PHASE3_ROUND10_T13_REMEDIATION_2026-12-04.md`），剔除 GPT 错误费率指令，并入审计方源码事实。
+
+#### 7.12.16 Round 10 T-13 执行记录（2026-12-04，文档/核查）
+
+> 交付：`PHASE3_ROUND10_T12_FIRSTHAND_2026-12-04.md`（修订）、`..._T13-01_DATA_API_V2_AUDIT_...`、`..._T13-04_POSITIONS_COMPLETENESS_...`、`..._T12-08_NEGRISK_REDLINE_...`、`..._T13-03_FEES_REVISION_...`。
+> 未改生产代码；未迁移 v1；未实施 Adapter/Producer；未标 VERIFIED；`LIVE = NO-GO`。
+
+- **T12-07**：v1 `/positions` 全仓仅 1 处（`state_sync.rs:419`）；410 → `Err`（fail-closed，非静默清仓）；迁移需 URL + envelope + snake_case + 字段重映射 + `pagination.next_cursor` + 默认过滤。实施 **NOT AUTHORIZED**。
+- **T12-08**：负风险 winner 只认 CLOB `tokens[].winner` / v2 `final_price`；`resolutions.price/reproposed_price` 不得当 winner；`tx/log` 仅作链上复核；不唯一/争议 → fail-closed。Adapter **NOT AUTHORIZED**。
+- **T12-09 / P1-02**：官方费率表 + 公式 + 舍入(5dp)/min(0.00001 USDC) 已确证；剩余 `base_fee↔rate`、`exponent`、`feesEnabled`、BUY/SELL 扣取、rebate 时机待样本。
+- **T12-10**：A（分页/错误处理完整）/ B（默认过滤、dust、archived、redeemable、字段映射、清零门禁）/ C 无；维持 **PROPOSED**。
+- **验证**：无代码改动 → 未运行 cargo/pytest；`git diff --check` = 0；原始样本保留。
