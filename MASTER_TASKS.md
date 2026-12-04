@@ -1839,3 +1839,19 @@ python -m pytest -q
 - **证据**：`cargo test` **561 passed / 1 ignored**（lib 536 + bin 6 + p0 18 + doctest 1）；clippy 21/19；fmt 72；checksum 10/10；pytest 未运行。
 - **顺序约束**：先上线生产者（提供身份/终态），再开启 `TRADING_REQUIRE_SETTLEMENT_IDENTITY`，否则旧事件全部 fail-closed。
 - **G6 前置未满足**：真实适配器 + 接线 + 一手样本。
+
+#### 7.12.13 Round 10 T12-06 一手采样结果（2026-12-04）
+
+> 报告：`docs/PHASE3_ROUND10_T12_FIRSTHAND_2026-12-04.md`；样本：`docs/samples/`。
+
+- **网络**：本机 DNS 对 Polymarket 污染、直连 TLS 重置；经系统代理 `127.0.0.1:7897` 全部抓通。
+- **一手确认**：
+  - **Data API v1 已退役（410 Gone）**；v2 为 `/v2/*` + `{data,pagination}` + snake_case + cursor。
+  - **新问题 T12-07（P1）**：`state_sync` 仍用 v1 `/positions` → 生产对账会失败；需迁移 v2。
+  - CLOB `/markets/{condition}` 公开返回 `tokens[].winner`、`maker/taker_base_fee`、`condition_id`。
+  - data-api `/v2/resolutions` + `/v2/tokens` 可拼出 condition→winning token（tx/log 可链上复核）。
+  - `/v2/trades?user=` 可用且含 `condition_id/token_id/side/size/price/timestamp/tx_hash`，**无手续费字段**。
+  - 手续费公式一手确认：`fee = C × rate × p × (1-p)`，仅 taker；类别费率 0/0.01/0.05；市场参数 `feesEnabled/feeSchedule{rate,exponent,takerOnly,rebateRate}`。
+  - RPC：`polygon-rpc.com` 401；`1rpc.io/matic` / `publicnode` / `drpc` 可用；历史回执需 archive。
+- **未确认**：`base_fee=1000` 与 `rate` 换算、`exponent` 完整公式、舍入；负风险多 token winner 聚合。
+- **下一步**：实现 T12-03（CLOB+Gamma+v2 resolutions+tokens+链上）；同时登记并修复 T12-07。
