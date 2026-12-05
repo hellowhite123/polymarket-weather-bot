@@ -1554,3 +1554,99 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 - 采样与复核记录见上述文档 §7 与 `docs/samples/`（原始样本保留，未删除/覆盖）。
 
 **未验证事项（保持 OPEN）**：`base_fee=1000↔rate`、`feeSchedule.exponent`、BUY/SELL 扣取、maker rebate 入账、争议/改判/负风险多 outcome 样本、历史链上回执（archive）、v2 仓位完整性实测（dust/archived/redeemable）。
+
+### 19. GPT 补充指令两个新线索 — 审计方独立实证（2026-12-04）
+
+> GPT 复核后产出补充指令（撤销错误费率表 + 新增两个源码线索）。审计方不采信，独立实证如下。
+
+#### 19.1 线索①：分页解析器不兼容 v2 嵌套 `pagination.next_cursor`（已实证）
+
+- `parse_paginated`（`state_sync.rs:151-165`）先试 `PaginatedResponse<T>`，读**顶层** `p.next_cursor`（`:156`）。
+- `PaginatedResponse<T>`（`:117-124`）：`next_cursor` 是**顶层**字段 `#[serde(default, rename="next_cursor", alias="nextCursor")]`。
+- v2 实际响应 `next_cursor` **嵌套**在 `pagination.next_cursor`（见 `docs/samples/v2_positions.json`）。
+- `RemotePosition`（`:37-52`）字段 camelCase（`asset`/`conditionId`/`avgPrice`/`currentValue`/`cashPnl`）vs v2 snake_case（`token_id`/`condition_id`/`avg_price`/`current_value`/`total_pnl`）——**完全不匹配**。
+- **两种失败模式**：
+  1. 仅改 URL（`/positions`→`/v2/positions`）不碰 DTO → `RemotePosition` 反序列化失败 → `parse_paginated` 返回 `Err`（fail-closed，功能失效但**不静默**）；
+  2. 改了 DTO 字段映射、但**漏改分页结构** → `data` 解析成功、`next_cursor` 恒为 `None` → **静默只取第一页**（最危险：不报错但数据不全）。
+- **结论**：T12-07 迁移方案必须**同时**覆盖 DTO 字段重映射 + 分页结构（顶层→嵌套 `pagination.next_cursor`），且需对「静默截断」加 fail-closed 断言（如 `has_more=true` 但 `next_cursor=None` 时应报错）。
+
+#### 19.2 线索②：远端缺失仓位 → 本地清零链路已确凿（已实证）
+
+- `build_recovery_plan`（`state_sync.rs:1100-1107`）第 3 段：本地有、远端无的非零仓位 → 生成 `RebuildPosition { qty: 0.0, notional: 0.0 }`。
+- `apply_recovery`（`service.rs:1519-1526`）：`qty.abs() < 1e-9 && notional.abs() < 1e-9` → `rs.positions.remove(token_id)`（**删除本地仓位**）+ `re.sync_position(token_id, 0.0, 0.0)`（RiskEngine 同步清零）。
+- **生产调用链确凿**：`server.rs:332/338`（启动时 `full_reconcile_with_recovery` → `apply_recovery`）、`server.rs:532/586`（后台对账循环）。
+- **含义**：若 v2 `/v2/positions` 因 dust(<0.1)/archived/inactive/resolved-but-unredeemed 默认过滤**漏报**真实持仓，现有链路会**真实删除本地仓位**——不再是「抽象设计风险」，而是「有确凿代码路径的风险」。
+
+#### 19.3 对 T12-07 / T12-10 的影响
+
+| Finding | 影响 | 状态 |
+|---|---|---|
+| `T12-07` | 迁移方案新增硬要求：分页结构同步改造 + 静默截断 fail-closed 断言 | **OPEN（P1）不变** |
+| `T12-10` | 清零链路源码确凿（build_recovery_plan→apply_recovery→positions.remove）；**唯一缺口 = 实证 v2 默认过滤会漏报真实持仓** | **PROPOSED 不变**，但风险强度从「抽象」升为「代码确凿，待 v2 行为触发实证」 |
+
+**实证方向（送 OpenCode）**：用已知含 dust 仓位（<0.1 token）或 archived 市场仓位的账户，对拍 `/v2/positions` 返回值 vs CLOB/链上真实仓位，验证 v2 是否漏报；若漏报 → T12-10 升级为 C（已证实缺陷）。
+
+### 20. Round 10 T-13 交付 — 审计方全量复审（2026-12-04）
+
+> 复审报告：`docs/PHASE3_ROUND10_T13_REVIEW_2026-12-04.md`；被复审：OpenCode commit `c2c3974`（7 files +605/−1）。
+> **总体：🟢 全部通过，交付质量高**；5 份文档结论与审计方独立实证一致；`LIVE = NO-GO` 不变。
+
+- **git 真实性**：HEAD=`c2c3974`；审计方 4 文件（T12_FIRSTHAND_REVIEW/T13_GPT_REVIEW/T13_REMEDIATION/fees_official_live）均 `??` 未被 OpenCode 改动 ✓。
+- **关键细节独立核实**：v2 请求参数名 = `cursor`（openapi 确认）；`include_archived`/`filter_type`/`filter_amount`/`status` 参数存在（佐证 B1/B2/B4）。
+- **审计方新增确认 B9（`user` 参数语义）**：`server.rs:56` `WALLET_ADDRESS`（通常 EOA）→ `state_sync.rs:420` `user={wallet_address}`；v2 的 `user` 语义为 proxy wallet。**EOA≠proxy → 空集合 → 触发清零**。为 OpenCode 补充、审计方此前遗漏的实质风险（B 类，待部署配置实证）。
+- **复审裁决**：T12-07 P1/OPEN（迁移方案完整，NOT AUTHORIZED）；T12-08 P1/OPEN（红线准确）；T12-09/P1-02 OPEN；T12-10 PROPOSED（新增 B9）；P0-02/P0-03 OPEN；LIVE NO-GO。
+- **下一步缺口**：① T12-10 升级需「v2 漏报实测」或「EOA≠proxy 实证」；② P1-02 关闭需收费成交样本；③ 争议/改判/负风险多 outcome/WS 样本待采。
+
+### 21. GPT 审查指令两处不精确 — 审计方交叉验证（2026-12-05）
+
+> GPT 另出一份「WorkBuddy 独立审查任务」指令（T-13 文档整改验收），§E 手续费章节新增两条「已确认规则」。审计方独立抓官方文档核实，**两条均不精确**（一条币种错、一条推断当事实）。OpenCode 的 `T13-03` 文档本身正确，**不必改动**。
+
+#### 21.1 ① Maker rebate 币种：pUSD，非 USDC
+
+- GPT 写：「Maker rebate 按日以 **USDC** 支付，达到 $1 才发放」。
+- 官方 `https://docs.polymarket.com/programs/maker-rebates.md` 原文：
+  - `Earn daily pUSD rebates by providing liquidity on Polymarket`
+  - `Paid daily in pUSD: Rebates are calculated and distributed every day.`
+  - `A minimum accrued rebate of $1 pUSD is required for a payout.`
+- **判定**：按日 ✓、$1 门槛 ✓；**币种错**（官方 `pUSD`，非 `USDC`）。
+
+#### 21.2 ② BUY/SELL 扣取方式：官方无表述，推断当事实
+
+- GPT 写：「BUY 方向以 shares 收取手续费；SELL 方向以 USDC 扣取手续费」。
+- 官方 `https://docs.polymarket.com/trading/fees.md` 原文：
+  - `fee = C × feeRate × p × (1 - p)`，`C = number of shares traded`、`p = price of the shares`；
+  - `Taker fees are calculated in USDC and vary based on the share price.`
+  - **全文无任何 BUY/SELL 分方向扣取表述**。
+- 官方 `https://docs.polymarket.com/trading/place-orders.md:1191` 反而给出相反线索：
+  - `A market BUY's amount is the pre-fee USD notional.`（BUY 的 amount 是扣费前 **USD** 名义额，非 shares）。
+- **判定**：GPT 的「BUY 收 shares / SELL 收 USDC」**官方无出处**，且与 place-orders 表述矛盾 → 属**推断当事实**，应保持「待验证」。
+
+#### 21.3 裁决与影响
+
+| 项 | GPT 定性 | 审计方裁决 | OpenCode `T13-03` 现状 | 是否需要改 OpenCode |
+|---|---|---|---|---|
+| Maker rebate $1 门槛 + 按日 | 已确认（USDC） | 门槛/按日属实，**币种改 pUSD** | 「未确认」 | 否（未验证项保留） |
+| BUY/SELL 扣取方式 | 已确认（shares/USDC） | **降回待验证**，官方无出处 | 「未确认」 | 否（原本就标未验证） |
+
+- **状态不变**：`P1-02` 仍 OPEN；`BUY/SELL 扣取`、`base_fee↔rate`、`exponent`、`rebate 币种(pUSD)/时机` 仍待一手样本。
+- **OpenCode `T13-03` 维持不变**（它正确地把这两项标为「未验证」，未被 GPT 带偏）。
+- **治理记录**：GPT 两次「凭记忆/推断写已确认事实」（上次费率表 0.07/0.04，本次 pUSD→USDC + BUY/SELL 扣取）。交叉验证原则再次生效：三方任何一方结论均需独立抓官方原文复核。
+
+### 22. Round 10 T-14 采集结果（2026-12-05，OpenCode，只读）
+
+> 报告：`docs/PHASE3_ROUND10_T14_RESULTS_2026-12-05.md`；原始样本：`docs/samples/t14-*`。未改代码；未标 VERIFIED；`LIVE = NO-GO`。
+
+| 项 | 判定 | 关键证据 |
+|---|---|---|
+| A4 proxy/EOA 语义 | **已证实**机制 | 链上 `owner(0x53dd…)=0x1937…`；`/v2/positions?user=proxy` 82 行（`has_more=false`），`user=EOA` 0 行 |
+| A5 链上基准 | **已证实**已上报仓位一致；未证明全量 | 20/20 `balanceOf` 与 `current_size` 一致（v2 4dp 舍入，链上 6dp）；未枚举全量 token |
+| B2 `base_fee↔rate` | **已证实不存在** `rate×1e5` | rate 0.01/0.05/0.25 的 `mbf/tbf` 均为 1000；`fd.rate` 正确 |
+| B3 `exponent` | **已证实存在 e=2**；公式未证实 | 6 个 `crypto_fees`、rate 0.25、e=2 市场 |
+| B5 逐笔 fee | **未证实** | 无 L2 凭据（环境/`.env` 均无），未认证请求 401 |
+| C1 负风险赢家 | **已证实** | 组内唯一 Yes 赢家：CLOB winner=true ↔ final_price=1.0；`resolutions.price=1e18`（非 0/1） |
+| C2 争议/改判 | **已证实历史争议≠当前未决**；当前未决待样本 | `umaResolutionStatuses` 含 disputed，但 `was_disputed=false`、status=resolved |
+| C4 payouts | **已证实字段按类型不同** | native v2 `payouts=[1000000,0]`+`resolved_block`；v1_ctf `payouts=null` |
+
+- **状态不变**：`T12-07` OPEN(P1)、`T12-08` OPEN(P1)、`T12-09/P1-02` OPEN、`T12-10` PROPOSED；`P0-02/P0-03` OPEN。
+- **新增事实**：官方类别费率表**非穷尽**（存在 0.25/e2 的 `crypto_fees` 市场）；不得按类别表硬编码 fee。
+- **未验证**：生产 `wallet_address` 是 proxy 还是 EOA；全量链上 token 枚举；`exponent` 公式；逐笔 fee；当前未决争议样本；archive 历史回执。

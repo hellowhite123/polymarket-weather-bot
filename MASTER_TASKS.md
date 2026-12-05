@@ -1888,3 +1888,110 @@ python -m pytest -q
 - **T12-09 / P1-02**：官方费率表 + 公式 + 舍入(5dp)/min(0.00001 USDC) 已确证；剩余 `base_fee↔rate`、`exponent`、`feesEnabled`、BUY/SELL 扣取、rebate 时机待样本。
 - **T12-10**：A（分页/错误处理完整）/ B（默认过滤、dust、archived、redeemable、字段映射、清零门禁）/ C 无；维持 **PROPOSED**。
 - **验证**：无代码改动 → 未运行 cargo/pytest；`git diff --check` = 0；原始样本保留。
+
+#### 7.12.17 GPT 补充指令两个新线索 — 审计方独立实证（2026-12-04）
+
+> GPT 复核后产出补充指令（撤销错误费率表 + 新增两源码线索）。审计方独立实证，见 `BUG_TRACKER.md` §19。**`LIVE = NO-GO` 不变。**
+
+- **线索①（分页 v2 兼容）已实证**：`parse_paginated`（`state_sync.rs:156`）读**顶层** `next_cursor`；v2 的 `next_cursor` 嵌套在 `pagination.next_cursor`。`RemotePosition`（`:37-52`）camelCase vs v2 snake_case 完全不匹配。两种失败模式：仅改 URL → `Err`（fail-closed）；改 DTO 漏分页 → **静默只取第一页**（最危险）。→ T12-07 迁移须同步改分页结构 + 加「`has_more` 但 `next_cursor=None` 即报错」断言。
+- **线索②（清零链路）已实证**：`build_recovery_plan`（`state_sync.rs:1100-1107`）「本地有远端无 → `RebuildPosition{qty:0}`」→ `apply_recovery`（`service.rs:1519-1526`）`positions.remove` + RiskEngine 清零 → 生产调用点 `server.rs:332/338/532/586` 确凿。→ T12-10 风险从「抽象」升为「代码确凿，待 v2 行为触发实证」。
+- **T12-10 维持 PROPOSED**：唯一缺口 = 实证 v2 默认过滤（dust/archived/inactive/redeemable）会漏报真实持仓；漏报实证 → 升级 C。
+- **实证方向**：用含 dust(<0.1)/archived 仓位的账户对拍 `/v2/positions` vs CLOB/链上真实仓位。
+
+#### 7.12.18 Round 10 T-13 交付 — 审计方全量复审（2026-12-04）
+
+> 复审报告：`docs/PHASE3_ROUND10_T13_REVIEW_2026-12-04.md`。被复审 commit `c2c3974`。**🟢 全部通过，交付质量高；`LIVE = NO-GO` 不变。**
+
+- **git 真实性**：HEAD `c2c3974`；审计方 4 文件保持 `??` 未改动。
+- **5 份交付文档逐份通过**：T13-01（全仓清单比审计方更全，含 `market_events.rs:358`）、T13-04（A/B/C 准确，B1–B10）、T13-03（正确费率表）、T12-08（红线完整）、T12_FIRSTHAND §9。
+- **审计方新增确认 B9**：`WALLET_ADDRESS`（EOA）与 v2 `user`（proxy wallet）语义不一致 → 空集合 → 清零风险（B 类，待部署配置实证）。
+- **裁决**：T12-07/T12-08 P1/OPEN；T12-09/P1-02 OPEN；T12-10 PROPOSED（+B9）；P0-02/P0-03 OPEN；迁移/Adapter/接线均 NOT AUTHORIZED。
+- **下一步**：T12-10 升级需 v2 漏报/EOA≠proxy 实测；P1-02 需收费成交样本；争议/负风险/WS 样本待采。
+
+#### 7.12.19 GPT 审查指令两处不精确 — 交叉验证（2026-12-05）
+
+> 见 `BUG_TRACKER.md` §21。GPT 另出「T-13 文档整改验收」指令，§E 新增两条「已确认规则」，审计方独立抓官方原文核实**均不精确**。
+
+- ① Maker rebate：`$1` 门槛 + 按日**属实**，但币种官方是 **pUSD**（GPT 写 USDC）。
+- ② BUY/SELL 扣取：「BUY 收 shares / SELL 收 USDC」官方 `fees.md` **无出处**，且 `place-orders.md:1191` 给出相反线索（BUY amount = pre-fee USD notional）→ 属推断，降回「待验证」。
+- **OpenCode `T13-03` 维持不变**（正确标为「未验证」，未带偏）；`P1-02` 仍 OPEN。三方交叉验证原则再次生效。
+
+#### 7.12.20 Round 10 T-14 采集结果（2026-12-05，只读）
+
+> 报告：`docs/PHASE3_ROUND10_T14_RESULTS_2026-12-05.md`；样本：`docs/samples/t14-*`。未改代码；未标 VERIFIED；`LIVE = NO-GO`。
+
+- **A4**：proxy `0x53dd…`（owner EOA `0x1937…`）→ v2 positions 82 行 / EOA 0 行（均 `has_more=false`）→ **proxy/EOA 地址语义已实证**；生产 `WALLET_ADDRESS` 类型仍待核实。
+- **A5**：20/20 链上 `balanceOf` 与 v2 `current_size` 一致（v2 4dp、链上 6dp）；未枚举全量 token，不能证明远端缺失。
+- **B2**：rate 0.01/0.05/**0.25** 的 `mbf/tbf` 均 1000 → `base_fee=rate×1e5` **否证**；`fd.rate` 与 Gamma 一致。
+- **B3**：`exponent=2` 样本存在（6 个 `crypto_fees`、rate 0.25、e=2）；公式未证实。
+- **B5**：无 L2 凭据，逐笔 fee 字段**未证实**。
+- **C1**：唯一赢家 Todd Blanche；CLOB winner ↔ `final_price=1.0`；`resolutions.price=1e18`（禁直接当 0/1）。
+- **C2**：历史 disputed → 最终 `was_disputed=false`；当前未决/改判样本仍缺。
+- **C4**：native v2 `payouts=[1000000,0]`；v1_ctf 无 `payouts`/`settled_price`。
+
+- **状态不变**：`T12-07` P1 OPEN、`T12-08` P1 OPEN、`T12-09/P1-02` OPEN、`T12-10` PROPOSED、`P0-02/P0-03` OPEN。
+- **新增事实**：类别费率表非穷尽（0.25/e2 市场）；不得按类别表硬编码 fee。
+
+---
+
+### 7.13 下一步工作清单（2026-12-05）
+
+> 当前状态：`LIVE = NO-GO`；P0-02/P0-03 OPEN；T12-07/T12-08 P1/OPEN；P1-02 OPEN；T12-10 PROPOSED。
+> 3 个硬缺口全卡在「外部样本/实证」，非代码。治理链：OpenCode 实施 → GPT 交叉审查 → WorkBuddy 独立复审 → Human 终审。
+
+#### 7.13.1 决策项（阻塞样本采集，待 Human 拍板）
+
+| # | 事项 | 状态 |
+|---|---|---|
+| D1 | T-14 责任分工：A1/A2/A3（dust/archived/redeemable 账户）、B1/B4（收费成交+资金流水）是否由伯森先生提供真实账户 | 待拍板 |
+| D2 | C3 `market_resolved` WS 挂机：现在做 / 跳过后补 | 待拍板 |
+
+#### 7.13.2 样本采集（T-14，决策后执行）
+
+| # | 任务 | 目的 | 责任方 |
+|---|---|---|---|
+| T14-A4/A5 | EOA vs proxy 对拍 + 链上真相基准 | T12-10 漏报实证（地址错配侧） | OpenCode 独立 |
+| T14-A1/A2/A3 | dust / archived / redeemed 三方对拍 | T12-10 漏报实证（默认过滤侧） | 需伯森先生账户 |
+| T14-B2/B3/B5 | base_fee↔rate、exponent、逐笔 fee 字段来源 | P1-02 关闭 | OpenCode 独立 |
+| T14-B1/B4 | 收费成交样本 + BUY/SELL 流水 | P1-02 扣取/rebate 实证 | 需伯森先生账户 |
+| T14-C1/C2/C4 | 负风险赢家对照、争议改判、UMA payouts | T12-08 落库验收 | OpenCode 独立 |
+| T14-C3 | 真实 market_resolved WS 事件 | T12-08 实时结算源 | 挂机/伯森先生配合 |
+
+#### 7.13.3 依赖样本的实质判定（样本到位后）
+
+| # | 判定 | 触发条件 | 结果 |
+|---|---|---|---|
+| J1 | T12-10 是否升级 C | v2 漏报 或 EOA≠proxy 实证成立 | PROPOSED → OPEN(已证实缺陷) |
+| J2 | P1-02 是否可关闭 | base_fee↔rate + exponent + 扣取 + rebate 全对账 | OPEN → FIXED_PENDING_REVIEW |
+| J3 | T12-08 落库验收标准固化 | 争议/负风险/WS 样本齐 | 验收清单可执行 |
+
+#### 7.13.4 未授权实施（样本+判定闭环后，审计方另行授权）
+
+| # | 任务 | 前置 | 授权 |
+|---|---|---|---|
+| I1 | T12-07 迁移 v2（DTO+分页+过滤+完整性门禁） | J1 判定完成 | ❌ NOT AUTHORIZED |
+| I2 | T12-03 真实适配器（红线：winner 只认 CLOB/v2 final_price） | J1+J3 | ❌ NOT AUTHORIZED |
+| I3 | T12-04 生产者接线 + `SETTLEMENT_PRODUCER_ENABLED`（默认 OFF） | I2 | ❌ NOT AUTHORIZED |
+
+#### 7.13.5 治理闭环（最终）
+
+| # | 事项 | 前置 |
+|---|---|---|
+| G1 | G6 全量复审 | I1+I2+I3 完成 |
+| G2 | P0-03 关闭 | G6 通过 |
+| G3 | Human LIVE 放行 | P0-02/P0-03 关闭 + 全部 P1 清零 |
+
+#### 7.13.6 ROI 排序建议
+
+1. **D1/D2 先拍板**（不拍板，T-14 一半任务卡住）；
+2. **T14-A4/A5 + B2/B3/B5 + C1/C2/C4**——OpenCode 可独立 7 项，零成本并行启动；
+3. **需账户项（A1/A2/A3、B1/B4）**第二批，伯森先生备好即补；
+4. **WS 挂机（C3）**放最后，耗时不定、非关键路径。
+
+#### 7.13.7 T-14 落盘记录（2026-12-05）
+
+> 指令：`docs/PHASE3_ROUND10_T14_SAMPLING_2026-12-05.md`。伯森先生拍板：先跑 OpenCode 可独立项。
+
+- **已授权（第一批 8 项）**：A4/A5、B2/B3/B5、C1/C2/C4。
+- **待外部输入（不授权）**：A1/A2/A3、B1/B4（待账户）；C3（WS 挂机，待拍板）。
+- 目标：T12-10 升级证据、P1-02 关闭、T12-08 落库验收。
