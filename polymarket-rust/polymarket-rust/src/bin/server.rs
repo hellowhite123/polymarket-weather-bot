@@ -21,25 +21,48 @@ use tracing_subscriber::EnvFilter;
 
 use polymarket_rust::clob::client::ClobConfig;
 use polymarket_rust::fast::executor::FastExecutor;
+use polymarket_rust::fast::market_events::MarketEventPoller;
 use polymarket_rust::fast::risk_engine::{RiskConfig, RiskEngine};
-use polymarket_rust::grpc::{serve, ExecutionServiceImpl};
+use polymarket_rust::fast::settlement_repo::SettlementRepo;
+use polymarket_rust::fast::startup_gate::{
+    evaluate_early_startup, evaluate_startup, open_and_replay_fill_wal, recovery_steps,
+    DeploymentEnv, EarlyStartupInputs, StartupError, StartupInputs, StepStatus,
+};
+use polymarket_rust::fast::state_sync::StateSync;
+use polymarket_rust::fast::trading_gate::{TradingGate, TradingGateState};
+use polymarket_rust::grpc::service::gate_after_reconcile;
+use polymarket_rust::grpc::{consume_trade_events, serve, ExecutionServiceImpl};
 use polymarket_rust::order::OrderFlow;
 use polymarket_rust::types::Chain;
 use polymarket_rust::wallet::WalletManager;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    dotenvy::dotenv().ok();
     // 初始化日志
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse()?))
         .init();
 
+    // SRV-001：显式部署环境（默认 production，fail-closed）；不得由 DB URL 是否存在推断。
+    let deployment_env = DeploymentEnv::parse(env::var("TRADING_ENV").ok().as_deref())?;
+    tracing::info!("部署环境: {:?}", deployment_env);
+
     let addr = env::var("GRPC_ADDR").unwrap_or_else(|_| "127.0.0.1:50051".to_string());
     let keystore_path = env::var("KEYSTORE_PATH").unwrap_or_else(|_| "keystore.json".to_string());
-    let password = env::var("WALLET_PASSWORD").unwrap_or_default();
+    // P0-002 / P1-11：优先读 WALLET_PASSWORD_FILE（Docker secret）；**已配置但读取失败/为空 → 启动失败**，
+    // 只有未配置时才回退 WALLET_PASSWORD。
+    let password = load_wallet_password()?;
     let address = env::var("WALLET_ADDRESS").unwrap_or_default();
-    let clob_host = env::var("CLOB_HOST").unwrap_or_else(|_| "https://clob.polymarket.com".to_string());
-    let chain_id: u64 = env::var("CHAIN_ID").unwrap_or_else(|_| "137".to_string()).parse()?;
+    let clob_host =
+        env::var("CLOB_HOST").unwrap_or_else(|_| "https://clob.polymarket.com".to_string());
+    let chain_id: u64 = env::var("CHAIN_ID")
+        .unwrap_or_else(|_| "137".to_string())
+        .parse()?;
+    let trading_gate = Arc::new(TradingGate::new());
+    trading_gate.set_state(TradingGateState::Initializing);
+
+    tracing::info!("Trading Gate initialized: {:?}", trading_gate.state());
 
     tracing::info!("启动 gRPC 执行层服务...");
     tracing::info!("  监听地址: {}", addr);
@@ -58,7 +81,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         other => return Err(format!("Unsupported chain id: {}", other).into()),
     };
     let clob_config = ClobConfig {
-        host: clob_host,
+        host: clob_host.clone(),
         chain,
         ..Default::default()
     };
@@ -66,35 +89,816 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 创建下单流程
     let mut order_flow = OrderFlow::new(wallet_mgr.clone(), clob_config.clone());
 
-    // 初始化 API Key (如果有钱包地址和密码)
+    // 初始化 API Key（P1-001：失败 FAIL-CLOSED，闸门 halt + 退出）
     if !address.is_empty() && !password.is_empty() {
         match order_flow.init_api_key(&address, &password).await {
             Ok(_) => tracing::info!("API Key 已初始化"),
-            Err(e) => tracing::warn!("API Key 初始化失败 (稍后可重试): {}", e),
+            Err(e) => {
+                tracing::error!("API Key 初始化失败: {}", e);
+                trading_gate.halt(format!("api_key_init_failed: {e}"));
+                return Err(format!("API Key 初始化失败: {e}").into());
+            }
         }
     } else {
-        tracing::warn!("未提供 WALLET_ADDRESS/WALLET_PASSWORD, API Key 未初始化");
+        tracing::error!("未提供 WALLET_ADDRESS/WALLET_PASSWORD, API Key 未初始化");
+        trading_gate.halt("api_key_credentials_missing");
+        return Err("未提供 WALLET_ADDRESS/WALLET_PASSWORD".into());
     }
 
     // 创建执行服务
-    let mut service = ExecutionServiceImpl::new(order_flow, wallet_mgr.clone(), address, password);
+    let mut service = ExecutionServiceImpl::new(
+        order_flow,
+        wallet_mgr.clone(),
+        address.clone(),
+        password.clone(),
+        trading_gate.clone(),
+    );
+
+    // T12-05：结算身份门禁（默认关闭；非法配置 fail-closed）。
+    match parse_require_settlement_identity(
+        env::var("TRADING_REQUIRE_SETTLEMENT_IDENTITY")
+            .ok()
+            .as_deref(),
+    ) {
+        Ok(true) => {
+            service.set_require_settlement_identity(true);
+            tracing::warn!(
+                "结算身份门禁已启用：缺少 condition_id/winning_asset_id 的结算事件将 fail-closed"
+            );
+        }
+        Ok(false) => {}
+        Err(e) => {
+            trading_gate.halt("invalid_settlement_identity_flag");
+            return Err(e.into());
+        }
+    }
 
     // ★ R2-P0-08 接入风控引擎：place_order 强制走 RiskEngine.pre_check
     let risk_engine = Arc::new(RiskEngine::new(RiskConfig::default()));
-    service.set_risk_engine(risk_engine);
+    service.set_risk_engine(risk_engine.clone());
     tracing::info!("RiskEngine 已接入 place_order pre-check");
 
-    // ★ R2-P0-07 接入 FastExecutor（亚秒级执行路径）
-    match FastExecutor::new(wallet_mgr.clone(), clob_config.clone()) {
-        Ok(fe) => {
-            service.set_fast_executor(Arc::new(fe));
-            tracing::info!("FastExecutor 已接入（亚秒级执行路径）");
+    // ★ P0-02：FillWal 启动装配（open → replay → 校验 → 恢复内存 → 挂载）。
+    // production 必须有 WAL；任一步失败不得 READY。
+    let mut wal_step = StepStatus::Unavailable("TRADING_FILL_WAL_PATH 未配置".into());
+    match env::var("TRADING_FILL_WAL_PATH")
+        .ok()
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+    {
+        Some(path) => match open_and_replay_fill_wal(&path) {
+            Ok(boot) => {
+                let mut restored_ok = false;
+                match service
+                    .fill_ledger()
+                    .rebuild_from_wal_facts(&boot.report.facts)
+                {
+                    Ok(restored) => {
+                        tracing::info!(
+                            "FillWal 已恢复: path={}, facts={}, restored={restored}",
+                            path,
+                            boot.report.facts.len()
+                        );
+                        restored_ok = true;
+                    }
+                    Err(e) => {
+                        let detail = format!("FillWal replay 事实恢复失败（疑似冲突）: {e}");
+                        tracing::error!("{detail}");
+                        trading_gate.halt(detail.clone());
+                        if deployment_env.is_production() {
+                            return Err(StartupError::WalUnavailable(detail).into());
+                        }
+                    }
+                }
+                if restored_ok {
+                    // P0-02：Replay 成功 ≠ 恢复完整；必须核对 WAL 与 Ledger 集合一致。
+                    match service.fill_ledger().verify_matches_wal(&boot.report.facts) {
+                        Ok(()) => {
+                            service.set_fill_wal(boot.wal.clone());
+                            wal_step = StepStatus::Unavailable(format!(
+                                "replay 通过且 FillLedger 集合一致（{} 条事实）；\
+                                 completeness reconciliation BLOCKED（缺交易所成交数据源）",
+                                boot.report.facts.len()
+                            ));
+                        }
+                        Err(e) => {
+                            let detail = format!("WAL/FillLedger 恢复集合不一致: {e}");
+                            tracing::error!("{detail}（FAIL-CLOSED）");
+                            trading_gate.halt(detail.clone());
+                            if deployment_env.is_production() {
+                                return Err(StartupError::WalUnavailable(detail).into());
+                            }
+                            wal_step = StepStatus::Failed(detail);
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::error!("FillWal 启动失败: {e}");
+                trading_gate.halt(format!("fill_wal_bootstrap: {e}"));
+                if deployment_env.is_production() {
+                    return Err(e.into());
+                }
+            }
+        },
+        None => {
+            if deployment_env.is_production() {
+                let e = StartupError::WalUnavailable(
+                    "production 缺少 TRADING_FILL_WAL_PATH（禁止无 WAL 运行）".into(),
+                );
+                tracing::error!("{e}");
+                trading_gate.halt(format!("fill_wal_bootstrap: {e}"));
+                return Err(e.into());
+            }
+            tracing::warn!("TRADING_FILL_WAL_PATH 未配置：非 production 允许无 WAL（仅内存）");
         }
-        Err(e) => tracing::warn!("FastExecutor 初始化失败，降级为普通路径: {}", e),
+    }
+    service.set_require_fill_wal(deployment_env.is_production());
+
+    // ★ MT-P3-03/04：结算 D1 仓储。production 缺失/初始化失败/Halt 不可读 → fail-closed。
+    let db_url = env::var("TRADING_DATABASE_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty());
+    let mut repository_ready = false;
+    let mut gate_state_readable = false;
+    let _settlement_repo = match db_url.as_deref() {
+        Some(url) => match SettlementRepo::from_conn_str(url, 8) {
+            Ok(repo) => {
+                let repo = Arc::new(repo);
+                service.set_settlement_repo(repo.clone());
+                repository_ready = true;
+                tracing::info!("SettlementRepo 已接入（PG D1；POC-3 前生产结算仍 fail-closed）");
+                match repo.load_gate_state(&address.to_lowercase()).await {
+                    Ok(state) => {
+                        gate_state_readable = true;
+                        if let Some(st) = state {
+                            if st.halted {
+                                trading_gate.halt(format!(
+                                    "持久化 Halt 恢复: {} (source={})",
+                                    st.reason, st.source
+                                ));
+                                tracing::error!(
+                                    "启动检测到持久化 Halt，保持 Halted（普通对账不可恢复）: {}",
+                                    st.reason
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        trading_gate.halt(format!("读取持久化 Halt 失败（FAIL-CLOSED）: {e}"));
+                        tracing::error!("读取 settlement_gate_state 失败，FAIL-CLOSED: {e}");
+                    }
+                }
+                Some(repo)
+            }
+            Err(e) => {
+                tracing::error!("SettlementRepo 初始化失败，禁止 D1 结算: {e}");
+                None
+            }
+        },
+        None => {
+            if deployment_env.is_production() {
+                tracing::error!("production 缺少 TRADING_DATABASE_URL：禁止静默退化为内存结算");
+            } else {
+                tracing::warn!("TRADING_DATABASE_URL 未配置：结算仅内存模式（非 production）");
+            }
+            None
+        }
+    };
+
+    // P1-05：Early Gate 只检查恢复所需基础设施，不要求恢复步骤已完成。
+    if deployment_env.is_production() {
+        let early = EarlyStartupInputs {
+            env: deployment_env,
+            db_url_configured: db_url.is_some(),
+            repository_ready,
+            gate_state_readable,
+        };
+        if let Err(e) = evaluate_early_startup(&early) {
+            tracing::error!("早期启动门禁拒绝（SRV-001）: {e}");
+            trading_gate.halt(format!("startup_gate: {e}"));
+            return Err(e.into());
+        }
+    }
+
+    // ★ P0：初始化 FastExecutor，并完成 API Key / 钱包 / 网络预热。
+    let mut fe = FastExecutor::new(wallet_mgr.clone(), clob_config.clone())?;
+
+    if let Err(e) = fe.init_api_key(&address, &password).await {
+        tracing::error!("FastExecutor API Key 初始化失败: {}", e);
+        trading_gate.halt(format!("fast_executor_api_key_failed: {e}"));
+        return Err(format!("FastExecutor API Key 初始化失败: {e}").into());
+    }
+
+    // P1-002：CLOB 网络健康检查，失败 FAIL-CLOSED
+    if let Err(e) = fe.clob_client().health_check().await {
+        tracing::error!("CLOB 网络健康检查失败: {}", e);
+        trading_gate.halt(format!("clob_health_check_failed: {e}"));
+        return Err(format!("CLOB 网络健康检查失败: {e}").into());
+    }
+    tracing::info!("CLOB 网络健康检查通过");
+
+    // 获取 L2 API 凭证
+    let api_creds = fe
+        .clob_client()
+        .api_creds()
+        .ok_or("FastExecutor API Key missing")?
+        .clone();
+
+    tracing::info!("FastExecutor API Key、签名域、HTTP 连接、热钱包预热完成");
+
+    // 解锁钱包用于 StateSync L2 请求签名
+    let wallet = wallet_mgr.unlock(&address, &password)?;
+
+    // 保存 FastExecutor
+    service.set_fast_executor(Arc::new(fe));
+
+    tracing::info!("FastExecutor 已接入（亚秒级执行路径）");
+
+    // StateSync 使用同一套认证上下文
+    let state_sync = StateSync::new(
+        &clob_host,
+        "https://data-api.polymarket.com",
+        &address,
+        wallet.clone(),
+        api_creds.clone(),
+    );
+    // ★ 获取启动时本地仓位与远端活动订单快照
+    let local_positions = service.snapshot_positions().await;
+    let local_pending_orders = service.snapshot_pending_exchange_order_ids();
+
+    // ★ 4B：启动时执行一次完整远端状态对账 + 自动恢复（P0-007B）
+    let (_, _, recovery) = state_sync
+        .full_reconcile_with_recovery(&local_positions, &local_pending_orders)
+        .await
+        .map_err(|e| format!("启动 StateSync reconciliation 失败: {}", e))?;
+
+    // 应用恢复计划，修复本地状态（成交补记 / 订单终态 / 仓位重建）
+    if recovery.has_actions() {
+        let report = service.apply_recovery(&recovery).await;
+        tracing::info!(
+            "StateSync 启动恢复计划: applied={}, skipped={}, failed={}",
+            report.applied,
+            report.skipped,
+            report.failed
+        );
+        if report.failed > 0 {
+            let detail = format!("启动恢复存在 {} 项失败（FAIL-CLOSED）", report.failed);
+            tracing::error!("{detail}");
+            trading_gate.halt(detail);
+        }
+        if report.applied == 0 && report.failed == 0 {
+            tracing::warn!("启动恢复计划无实际应用项（全部 skipped），后续对账将复核");
+        }
+    }
+    if recovery.has_unresolved() {
+        tracing::error!(
+            "StateSync 启动对账存在 {} 个无法分类的消失订单，保持 FAIL-CLOSED",
+            recovery.unresolved_orders.len()
+        );
+    }
+
+    // B2 / P1-009：in-doubt（下单结果未知）订单解析 —— 与 P1-031 预留重建共用一次拉取。
+    // 绑定必须先于预留重建：绑定后订单进入 pending 集合，重建才按 exchange id 正确计额。
+    // 启动时 OrderStore 为内存空态，in_doubt 正常为空；非空走同一解析路径（测试可注入）。
+    let in_doubt = service.snapshot_in_doubt_orders();
+    let mut in_doubt_unresolved = 0usize;
+    let fetched_open_orders: Option<Vec<serde_json::Value>> = if !in_doubt.is_empty() {
+        match state_sync.fetch_open_orders().await {
+            Ok(open_orders) => Some(open_orders),
+            Err(e) => {
+                in_doubt_unresolved = in_doubt.len();
+                tracing::error!(
+                    "B2: 拉取 open orders 解析 in-doubt 失败，全部保持 unresolved（FAIL-CLOSED）: {e}"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(open_orders) = &fetched_open_orders {
+        let known = service.snapshot_pending_exchange_order_ids();
+        let resolution = state_sync.resolve_in_doubt_orders(&in_doubt, open_orders, &known);
+        in_doubt_unresolved = resolution.unresolved.len();
+        let bound = service.apply_in_doubt_resolution(&resolution);
+        if bound > 0 {
+            tracing::info!("B2: 启动 in-doubt 订单绑定远端 open order {bound} 项");
+        }
+        if in_doubt_unresolved > 0 {
+            tracing::error!(
+                "B2: 启动有 {in_doubt_unresolved} 个 in-doubt 订单无法唯一匹配，保持 unresolved（FAIL-CLOSED）"
+            );
+        }
+    }
+
+    // P1-031 / A2：重建远端仍 open 订单的预留额度（sync_position 清空 reserved 后）。
+    // A2：重建失败必须 fail-closed —— 不得在预留不一致时进入 READY。
+    let mut reserve_rebuild_ok = true;
+    let rebuild_open_orders: Option<Vec<serde_json::Value>> = match fetched_open_orders {
+        Some(o) => Some(o),
+        None => match state_sync.fetch_open_orders().await {
+            Ok(o) => Some(o),
+            Err(e) => {
+                reserve_rebuild_ok = false;
+                tracing::error!(
+                    "StateSync 重建 open 订单预留失败 —— FAIL-CLOSED，保持 TradingGate=Reconciling: {e}"
+                );
+                None
+            }
+        },
+    };
+    if let Some(open_orders) = &rebuild_open_orders {
+        service.rebuild_open_order_reserves(open_orders);
+        tracing::info!(
+            "StateSync 已按 {} 个远端 open 订单重建预留额度",
+            open_orders.len()
+        );
+    }
+
+    // 恢复后再快照并重新对账，得到权威同步结论（驱动 TradingGate）
+    let local_positions = service.snapshot_positions().await;
+    let local_pending_orders = service.snapshot_pending_exchange_order_ids();
+    let (pos_report, order_report) = state_sync
+        .full_reconcile(&local_positions, &local_pending_orders)
+        .await
+        .map_err(|e| format!("启动 StateSync 恢复后复核对账失败: {}", e))?;
+
+    tracing::info!(
+    "StateSync 启动对账完成: positions_in_sync={}, orders_in_sync={}, position_diffs={}, order_diffs={}",
+    pos_report.in_sync,
+    order_report.in_sync,
+    pos_report.diffs.len(),
+    order_report.diffs.len(),
+);
+    // ★ 只有持仓和订单都完全同步，才允许进入 READY（决策逻辑见 TradingGate::reconcile_complete，可单测）。
+    // A2：预留重建失败时**强制**不进入 READY（fail-closed）。
+    // B2：存在 unresolved（含 in-doubt 未唯一命中）→ 订单视为未同步，同样不进入 READY。
+    let unresolved_total = recovery.unresolved_orders.len() + in_doubt_unresolved;
+    let (pos_ok, ord_ok) =
+        gate_after_reconcile(pos_report.in_sync, order_report.in_sync, reserve_rebuild_ok, unresolved_total);
+    trading_gate.reconcile_complete(pos_ok, ord_ok);
+    if !reserve_rebuild_ok {
+        tracing::error!("StateSync 启动预留重建失败，TradingGate 保持 Reconciling（FAIL-CLOSED）");
+    } else if unresolved_total > 0 {
+        tracing::error!(
+            "StateSync 启动存在 {unresolved_total} 个 unresolved 订单（含 in-doubt），TradingGate 保持非 READY（FAIL-CLOSED）"
+        );
+    }
+    if trading_gate.state() == TradingGateState::Ready {
+        tracing::info!("StateSync 启动对账通过，TradingGate -> READY");
+    } else {
+        tracing::error!(
+        "StateSync 启动对账未通过，保持 TradingGate=Reconciling: positions_in_sync={}, orders_in_sync={}",
+        pos_report.in_sync,
+        order_report.in_sync,
+    );
+    }
+
+    // SRV-002：READY 前的完整恢复门禁。WAL/投影/PnL/未完成 settlement 恢复
+    // 在 MT-P3-04 完成前显式为 Unavailable；production 必须因此 fail-closed。
+    let state_sync_ok = pos_report.in_sync
+        && order_report.in_sync
+        && reserve_rebuild_ok
+        && unresolved_total == 0
+        && trading_gate.state() != TradingGateState::Halted;
+    let state_sync_detail = format!(
+        "positions_in_sync={}, orders_in_sync={}, reserve_rebuild_ok={}, unresolved={}",
+        pos_report.in_sync, order_report.in_sync, reserve_rebuild_ok, unresolved_total
+    );
+    let steps = recovery_steps(state_sync_ok, &state_sync_detail, wal_step);
+    if !deployment_env.is_production() {
+        for step in &steps {
+            if !matches!(step.status, StepStatus::Ok) {
+                tracing::warn!("非 production：启动步骤 {} 未通过/未实现", step.name);
+            }
+        }
+    }
+    let recovery = StartupInputs {
+        env: deployment_env,
+        db_url_configured: db_url.is_some(),
+        repository_ready,
+        gate_state_readable,
+        halted: trading_gate.state() == TradingGateState::Halted,
+        steps,
+    };
+    if let Err(e) = evaluate_startup(&recovery) {
+        tracing::error!("启动恢复门禁拒绝（SRV-002）: {e}");
+        trading_gate.halt(format!("startup_recovery_gate: {e}"));
+        return Err(e.into());
+    }
+
+    // P1-007：StateSync 后台周期对账（每 30s），断线/差异自动告警
+    let service = Arc::new(service);
+
+    // DEC-0007 / T-02：致命关闭的生命周期管理层。
+    // 顺序：TradingGate 已在 halt_persisted 中关闭 → 置 fatal（消费循环退出）
+    //      → best-effort sidecar → 非零退出。底层库不得自行 exit。
+    {
+        let svc = service.clone();
+        tokio::spawn(async move {
+            let event = svc.fatal_shutdown().wait().await;
+            let path = std::env::var("TRADING_HALT_SIDECAR_PATH")
+                .ok()
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or_else(|| "halt_sidecar.json".to_string());
+            if let Err(e) = polymarket_rust::fast::fatal_shutdown::write_sidecar(
+                std::path::Path::new(&path),
+                &event,
+            ) {
+                tracing::error!("FATAL: 写 sidecar 失败（继续退出）path={path}: {e}");
+            }
+            tracing::error!(
+                "FATAL: durable Halt 无法确认，停止交易并退出（code=70）trade_id={} reason={}",
+                event.trade_id,
+                event.reason
+            );
+            std::process::exit(70);
+        });
+    }
+
+    let state_sync = Arc::new(state_sync);
+    {
+        let svc = service.clone();
+        let ss = state_sync.clone();
+        let tg = trading_gate.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                tick.tick().await;
+                let local_positions = svc.snapshot_positions().await;
+                let local_orders = svc.snapshot_pending_exchange_order_ids();
+                match ss
+                    .full_reconcile_with_recovery(&local_positions, &local_orders)
+                    .await
+                {
+                    Ok((pos, ord, recovery)) => {
+                        // B2 / P1-009：in-doubt（下单结果未知）订单解析 —— 与预留重建共用一次拉取。
+                        // 绑定先于 apply_recovery / 预留重建：绑定不改变预留，重建按 pending 集合计额。
+                        let in_doubt = svc.snapshot_in_doubt_orders();
+                        let mut in_doubt_unresolved = 0usize;
+                        let mut fetched_open_orders: Option<Vec<serde_json::Value>> = None;
+                        if !in_doubt.is_empty() {
+                            match ss.fetch_open_orders().await {
+                                Ok(open_orders) => fetched_open_orders = Some(open_orders),
+                                Err(e) => {
+                                    in_doubt_unresolved = in_doubt.len();
+                                    tracing::error!(
+                                        "B2: 拉取 open orders 解析 in-doubt 失败，全部保持 unresolved（FAIL-CLOSED）: {e}"
+                                    );
+                                }
+                            }
+                        }
+                        if let Some(open_orders) = &fetched_open_orders {
+                            let known = svc.snapshot_pending_exchange_order_ids();
+                            let resolution =
+                                ss.resolve_in_doubt_orders(&in_doubt, open_orders, &known);
+                            in_doubt_unresolved = resolution.unresolved.len();
+                            let bound = svc.apply_in_doubt_resolution(&resolution);
+                            if bound > 0 {
+                                tracing::info!("B2: in-doubt 订单绑定远端 open order {bound} 项");
+                            }
+                            if in_doubt_unresolved > 0 {
+                                tracing::error!(
+                                    "B2: {in_doubt_unresolved} 个 in-doubt 订单无法唯一匹配，保持 unresolved（FAIL-CLOSED）"
+                                );
+                            }
+                        }
+
+                        // P1-032：后台对账发现差异 → 先降级 TradingGate 停新单（FAIL-CLOSED）。
+                        // reconcile_complete 不会覆盖 Halted（halt 是闩锁），差异时把 Ready→Reconciling。
+                        // B2：in-doubt 未唯一命中同样停新单（状态未知不放行新单）。
+                        if !pos.in_sync || !ord.in_sync || in_doubt_unresolved > 0 {
+                            tg.reconcile_complete(false, false);
+                            tracing::warn!(
+                                "StateSync 后台对账发现差异，TradingGate -> Reconciling（停新单）: positions_in_sync={}, orders_in_sync={}, in_doubt_unresolved={}",
+                                pos.in_sync,
+                                ord.in_sync,
+                                in_doubt_unresolved,
+                            );
+                        }
+
+                        // P0-007B：后台对账自动恢复（成交补记 / 订单终态 / 仓位重建）
+                        let mut applied = 0usize;
+                        // A2：预留重建失败标记（fail-closed，不进入 READY）
+                        let mut rebuild_failed = false;
+                        if recovery.has_actions() {
+                            let report = svc.apply_recovery(&recovery).await;
+                            applied = report.applied;
+                            tracing::info!(
+                                "StateSync 后台对账恢复: applied={}, skipped={}, failed={}",
+                                report.applied,
+                                report.skipped,
+                                report.failed
+                            );
+                            if report.failed > 0 {
+                                rebuild_failed = true;
+                                tracing::error!(
+                                    "StateSync 后台恢复存在 {} 项失败，保持 FAIL-CLOSED",
+                                    report.failed
+                                );
+                            }
+                        }
+                        if recovery.has_unresolved() {
+                            tracing::warn!(
+                                "StateSync 后台对账存在 {} 个无法分类的消失订单",
+                                recovery.unresolved_orders.len()
+                            );
+                        }
+
+                        // G4 / P1-RISK-007：若发生仓位重建（sync_position 清空了这些 token
+                        // 的 reserved），按远端 open 订单**只重建这些 token** 的预留，
+                        // 避免对未清空 token 重复累加（rebuild_reserve 为累加语义）。
+                        let rebuilt_tokens: std::collections::HashSet<String> = recovery
+                            .actions
+                            .iter()
+                            .filter_map(|a| match a {
+                                polymarket_rust::fast::state_sync::RecoveryAction::RebuildPosition {
+                                    token_id,
+                                    ..
+                                } => Some(token_id.clone()),
+                                _ => None,
+                            })
+                            .collect();
+                        if !rebuilt_tokens.is_empty() {
+                            // B2：优先复用 in-doubt 解析时拉取的 open orders（同一份远端快照）
+                            let open_orders = match fetched_open_orders.take() {
+                                Some(o) => Some(o),
+                                None => match ss.fetch_open_orders().await {
+                                    Ok(o) => Some(o),
+                                    Err(e) => {
+                                        rebuild_failed = true;
+                                        tracing::error!(
+                                            "StateSync 后台重建 open 订单预留失败 —— FAIL-CLOSED，保持 TradingGate=Reconciling: {e}"
+                                        );
+                                        None
+                                    }
+                                },
+                            };
+                            if let Some(open_orders) = &open_orders {
+                                svc.rebuild_open_order_reserves_filtered(
+                                    open_orders,
+                                    Some(&rebuilt_tokens),
+                                );
+                            }
+                        }
+
+                        // P1-032：发生过差异或恢复动作后，复核对账确认一致才回 Ready。
+                        // apply_recovery 改了本地状态，需重新快照后再对账，否则拿的是旧快照。
+                        // B2：in_doubt_unresolved>0 同样触发复核且不得回 Ready。
+                        if !pos.in_sync
+                            || !ord.in_sync
+                            || applied > 0
+                            || recovery.has_unresolved()
+                            || rebuild_failed
+                            || in_doubt_unresolved > 0
+                        {
+                            let local_positions = svc.snapshot_positions().await;
+                            let local_orders = svc.snapshot_pending_exchange_order_ids();
+                            match ss.full_reconcile(&local_positions, &local_orders).await {
+                                Ok((pos2, ord2)) => {
+                                    // A2 + B2 统一闸门决策（fail-closed，可单测）：
+                                    // 预留重建失败 → (false,false)；unresolved>0 → 订单不进 READY。
+                                    let unresolved_total = recovery.unresolved_orders.len()
+                                        + in_doubt_unresolved;
+                                    let (p_ok, o_ok) = gate_after_reconcile(
+                                        pos2.in_sync,
+                                        ord2.in_sync,
+                                        !rebuild_failed,
+                                        unresolved_total,
+                                    );
+                                    tg.reconcile_complete(p_ok, o_ok);
+                                    if rebuild_failed {
+                                        tracing::error!(
+                                            "StateSync 后台预留重建失败，TradingGate 保持 Reconciling（FAIL-CLOSED）"
+                                        );
+                                    } else if unresolved_total > 0 {
+                                        tracing::warn!(
+                                            "StateSync 后台存在 {unresolved_total} 个 unresolved 订单（含 in-doubt），TradingGate 保持非 READY"
+                                        );
+                                    }
+                                    if p_ok && o_ok {
+                                        tracing::info!(
+                                            "StateSync 后台对账复核一致，TradingGate -> Ready"
+                                        );
+                                    } else {
+                                        tracing::warn!(
+                                            "StateSync 后台对账复核仍不一致，保持 Reconciling: positions_in_sync={}, orders_in_sync={}, unresolved={}",
+                                            pos2.in_sync,
+                                            ord2.in_sync,
+                                            unresolved_total,
+                                        );
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::error!("StateSync 后台恢复后复核对账失败: {e}");
+                                    // 复核失败 FAIL-CLOSED：保持/降级 Reconciling，不擅自回 Ready
+                                    tg.reconcile_complete(false, false);
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!("StateSync 后台对账失败: {e}");
+                        // P1-032：后台对账本身失败（网络/认证），同样 FAIL-CLOSED 降级停新单，
+                        // 避免在「状态未知」时继续放行新单。
+                        tg.reconcile_complete(false, false);
+                    }
+                }
+            }
+        });
+    }
+
+    // P0-014：MarketEventPoller → ExecutionService 事件消费链接线。
+    // 默认禁用：sandbox 无外网，且需先确认「路径 A/B 记账归属」决策（见 MASTER_TASKS.md）。
+    // 启用：MARKET_EVENTS_ENABLED=1
+    if matches!(
+        env::var("MARKET_EVENTS_ENABLED").as_deref(),
+        Ok("1") | Ok("true")
+    ) {
+        // P0-EXEC-004：监控 token 列表来源（env 覆盖优先，其次 MarketDiscovery 注册表）
+        let token_ids: Vec<String> = match env::var("MARKET_EVENTS_TOKEN_IDS") {
+            Ok(csv) => csv
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            Err(_) => {
+                let registry_path = env::var("MARKET_EVENTS_REGISTRY")
+                    .unwrap_or_else(|_| "./data/market_registry.json".to_string());
+                match MarketEventPoller::load_token_ids_from_registry(&registry_path) {
+                    Ok(ids) => ids,
+                    Err(e) => {
+                        tracing::error!(
+                            "MarketEventPoller: 读取监控 token 注册表失败（禁止空列表启动）: {e}"
+                        );
+                        return Err(format!(
+                            "MarketEventPoller 已启用但注册表读取失败 ({registry_path}): {e}"
+                        )
+                        .into());
+                    }
+                }
+            }
+        };
+        if token_ids.is_empty() {
+            return Err(
+                "MarketEventPoller 已启用但监控 token 列表为空（禁止启动）".into(),
+            );
+        }
+        tracing::info!("MarketEventPoller 监控 token 数: {}", token_ids.len());
+
+        // P0-EXEC-004：挂载 L2 认证（/data/trades、/data/orders 需 HMAC 头）
+        // P0-RISK-004 / Phase 1：Poller 是**纯事件生产者**，不再持有 FillLedger。
+        // 结算事实只能经 `consume_trade_events` → `apply_settlement` 唯一入口消费。
+        let poller = Arc::new(
+            MarketEventPoller::new(&clob_host)
+                .with_l2_auth(wallet.clone(), api_creds.clone())
+                .with_owner_address(address.clone()),
+        );
+
+        // 消费循环：Trade 事件 → on_market_trade
+        {
+            let svc = service.clone();
+            let rx = poller.subscribe();
+            tokio::spawn(consume_trade_events(svc, rx));
+        }
+
+        // 轮询循环：每 2s tick 一次；轮询失败 FAIL-CLOSED 降级 TradingGate
+        {
+            let p = poller.clone();
+            let tg = trading_gate.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+                loop {
+                    tick.tick().await;
+                    let outcome = p.tick(&token_ids).await;
+                    if outcome.should_degrade() {
+                        tracing::error!(
+                            "MarketEventPoller 轮询失败 {} 次（{} tokens），FAIL-CLOSED 降级 TradingGate",
+                            outcome.poll_errors,
+                            outcome.tokens
+                        );
+                        tg.reconcile_complete(false, false);
+                    }
+                }
+            });
+        }
+
+        tracing::info!("MarketEventPoller 已接线（MARKET_EVENTS_ENABLED=1）");
     }
 
     // 启动 gRPC server
     serve(service, &addr).await?;
 
     Ok(())
+}
+
+/// 解析钱包密码（P1-11）。
+///
+/// - 文件已配置：读取失败或内容为空 **必须失败**（不得静默回退 env）；
+/// - 文件未配置：回退 `WALLET_PASSWORD`（可为空，由上层 fail-closed）。
+///
+/// 抽为纯函数便于单测（不触碰全局环境变量）。
+fn resolve_password(
+    file_content: Option<Result<String, String>>,
+    env_password: String,
+) -> Result<String, String> {
+    match file_content {
+        Some(Ok(content)) => {
+            let trimmed = content.trim();
+            if trimmed.is_empty() {
+                return Err("WALLET_PASSWORD_FILE 已配置但内容为空".into());
+            }
+            Ok(trimmed.to_string())
+        }
+        Some(Err(e)) => Err(e),
+        None => Ok(env_password.trim().to_string()),
+    }
+}
+
+/// 读取钱包密码（P0-002 / P1-11）。
+///
+/// 仅当 `WALLET_PASSWORD_FILE` **未配置**时才回退 `WALLET_PASSWORD`；
+/// 已配置但读取失败/为空 → 启动失败。
+fn load_wallet_password() -> Result<String, String> {
+    let file = env::var("WALLET_PASSWORD_FILE")
+        .ok()
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .map(|path| {
+            std::fs::read_to_string(&path)
+                .map_err(|e| format!("WALLET_PASSWORD_FILE 已配置但读取失败 ({path}): {e}"))
+        });
+    resolve_password(file, env::var("WALLET_PASSWORD").unwrap_or_default())
+}
+
+/// T12-05：`TRADING_REQUIRE_SETTLEMENT_IDENTITY` 解析（默认 false）。
+///
+/// 接受 `1/true`（忽略大小写）与 `0/false`/空；其他值返回错误（启动失败）。
+fn parse_require_settlement_identity(raw: Option<&str>) -> Result<bool, String> {
+    match raw.map(str::trim) {
+        None | Some("") | Some("0") => Ok(false),
+        Some(v) if v.eq_ignore_ascii_case("false") => Ok(false),
+        Some(v) if v == "1" || v.eq_ignore_ascii_case("true") => Ok(true),
+        Some(v) => Err(format!(
+            "TRADING_REQUIRE_SETTLEMENT_IDENTITY 非法值: {v}（允许 0/1/true/false）"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_require_settlement_identity, resolve_password};
+
+    #[test]
+    fn require_settlement_identity_flag_semantics() {
+        assert!(!parse_require_settlement_identity(None).unwrap());
+        assert!(!parse_require_settlement_identity(Some("")).unwrap());
+        assert!(!parse_require_settlement_identity(Some("0")).unwrap());
+        assert!(!parse_require_settlement_identity(Some("FALSE")).unwrap());
+        assert!(parse_require_settlement_identity(Some("1")).unwrap());
+        assert!(parse_require_settlement_identity(Some(" True ")).unwrap());
+        assert!(parse_require_settlement_identity(Some("yes")).is_err());
+        assert!(parse_require_settlement_identity(Some("2")).is_err());
+    }
+
+    #[test]
+    fn secret_file_takes_priority_and_trims() {
+        assert_eq!(
+            resolve_password(
+                Some(Ok("  supersecret\n".to_string())),
+                "env-pass".to_string()
+            )
+            .unwrap(),
+            "supersecret"
+        );
+    }
+
+    #[test]
+    fn secret_missing_falls_back_to_env() {
+        assert_eq!(
+            resolve_password(None, "env-pass".to_string()).unwrap(),
+            "env-pass"
+        );
+    }
+
+    #[test]
+    fn secret_configured_read_error_fails_without_fallback() {
+        let err = resolve_password(
+            Some(Err("permission denied".to_string())),
+            "env-pass".to_string(),
+        )
+        .unwrap_err();
+        assert!(err.contains("permission denied"), "{err}");
+    }
+
+    #[test]
+    fn secret_configured_empty_fails_without_fallback() {
+        assert!(resolve_password(Some(Ok("   \n\t".to_string())), "env-pass".to_string()).is_err());
+    }
+
+    #[test]
+    fn both_missing_returns_empty_for_upper_layer_fail_closed() {
+        assert_eq!(resolve_password(None, String::new()).unwrap(), "");
+    }
 }

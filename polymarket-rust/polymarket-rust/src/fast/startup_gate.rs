@@ -1,0 +1,663 @@
+//! 生产启动门禁（MT-P3 Batch 1 / SRV-001、SRV-002）
+//!
+//! 目标：**production 不得带病进入 READY**。
+//!
+//! - 显式部署环境（`TRADING_ENV`），不以 `TRADING_DATABASE_URL` 是否存在隐式推断；
+//! - production 下 DB 缺失、仓储不可用、持久化 Halt 不可读、任一恢复步骤
+//!   失败或未实现，均返回 [`StartupError`]，调用方**不得**继续进入 READY；
+//! - paper / test 保留内存模式，但 production 绝不静默退化。
+//!
+//! 本模块只做**决策**，不做恢复；恢复链的真实执行仍属 MT-P3-04。未实现的步骤
+//! 以 [`StepStatus::Unavailable`] 显式登记，从而使 production fail-closed，而不是
+//! 以“未检查”冒充“已恢复”。
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::fast::fill_wal::{FillWal, WalReplayReport};
+
+/// production READY 前必须具备的恢复步骤（不得缺失/重复/未知）。
+pub const REQUIRED_STEPS: [&str; 5] = [
+    "fill_wal_replay",
+    "fill_projection_recovery",
+    "runtime_pnl_recovery",
+    "settlement_recovery",
+    "state_sync",
+];
+
+/// 部署环境。默认 [`DeploymentEnv::Production`]（fail-closed）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeploymentEnv {
+    Production,
+    Paper,
+    Test,
+}
+
+impl DeploymentEnv {
+    /// 解析 `TRADING_ENV`：`production|prod`、`paper`、`test`；
+    /// 未设置 → `Production`；其它值 → 错误（不得猜测）。
+    pub fn parse(raw: Option<&str>) -> Result<Self, StartupError> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            None => Ok(Self::Production),
+            Some(v) if v.eq_ignore_ascii_case("production") || v.eq_ignore_ascii_case("prod") => {
+                Ok(Self::Production)
+            }
+            Some(v) if v.eq_ignore_ascii_case("paper") => Ok(Self::Paper),
+            Some(v) if v.eq_ignore_ascii_case("test") => Ok(Self::Test),
+            Some(other) => Err(StartupError::InvalidEnvironment(other.to_string())),
+        }
+    }
+
+    pub fn is_production(self) -> bool {
+        matches!(self, Self::Production)
+    }
+}
+
+/// 单个启动/恢复步骤的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepStatus {
+    Ok,
+    Failed(String),
+    /// 步骤尚未实现或未接线（**不等于**通过）。
+    Unavailable(String),
+}
+
+impl StepStatus {
+    fn blocker(&self, name: &'static str) -> Option<String> {
+        match self {
+            Self::Ok => None,
+            Self::Failed(e) => Some(format!("{name}: failed: {e}")),
+            Self::Unavailable(e) => Some(format!("{name}: unavailable: {e}")),
+        }
+    }
+}
+
+/// 启动恢复步骤（名称用于审计/日志）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryStep {
+    pub name: &'static str,
+    pub status: StepStatus,
+}
+
+impl RecoveryStep {
+    pub fn ok(name: &'static str) -> Self {
+        Self {
+            name,
+            status: StepStatus::Ok,
+        }
+    }
+
+    pub fn failed(name: &'static str, reason: impl Into<String>) -> Self {
+        Self {
+            name,
+            status: StepStatus::Failed(reason.into()),
+        }
+    }
+
+    pub fn unavailable(name: &'static str, reason: impl Into<String>) -> Self {
+        Self {
+            name,
+            status: StepStatus::Unavailable(reason.into()),
+        }
+    }
+}
+
+/// 启动门禁错误。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupError {
+    InvalidEnvironment(String),
+    MissingDatabaseUrl,
+    RepositoryUnavailable(String),
+    GateStateUnreadable(String),
+    WalUnavailable(String),
+    InvalidSteps { reason: String },
+    RecoveryIncomplete { blockers: Vec<String> },
+}
+
+impl fmt::Display for StartupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidEnvironment(v) => write!(
+                f,
+                "TRADING_ENV 非法: {v}（仅允许 production/paper/test；不得猜测）"
+            ),
+            Self::MissingDatabaseUrl => write!(
+                f,
+                "production 缺少 TRADING_DATABASE_URL：禁止静默退化为内存结算"
+            ),
+            Self::RepositoryUnavailable(e) => {
+                write!(f, "production 结算仓储不可用（禁止进入 READY）: {e}")
+            }
+            Self::GateStateUnreadable(e) => write!(
+                f,
+                "production 无法读取持久化 Halt 状态（禁止进入 READY）: {e}"
+            ),
+            Self::WalUnavailable(e) => {
+                write!(f, "production FillWal 不可用（禁止进入 READY）: {e}")
+            }
+            Self::InvalidSteps { reason } => {
+                write!(f, "启动恢复步骤配置非法（禁止进入 READY）: {reason}")
+            }
+            Self::RecoveryIncomplete { blockers } => {
+                write!(f, "production 启动恢复未完成（禁止进入 READY）: ")?;
+                write!(f, "{}", blockers.join(" | "))
+            }
+        }
+    }
+}
+
+impl std::error::Error for StartupError {}
+
+/// 早期门禁输入（只检查恢复所需基础设施）。
+#[derive(Debug, Clone)]
+pub struct EarlyStartupInputs {
+    pub env: DeploymentEnv,
+    pub db_url_configured: bool,
+    pub repository_ready: bool,
+    pub gate_state_readable: bool,
+}
+
+/// Early Gate（P1-05）：只验证恢复所需基础设施；**不要求**恢复步骤已完成。
+///
+/// 通过 Early Gate **不代表**允许 READY；Recovery Gate 仍必须通过。
+pub fn evaluate_early_startup(input: &EarlyStartupInputs) -> Result<(), StartupError> {
+    if !input.env.is_production() {
+        return Ok(());
+    }
+    if !input.db_url_configured {
+        return Err(StartupError::MissingDatabaseUrl);
+    }
+    if !input.repository_ready {
+        return Err(StartupError::RepositoryUnavailable(
+            "SettlementRepo 初始化失败".into(),
+        ));
+    }
+    if !input.gate_state_readable {
+        return Err(StartupError::GateStateUnreadable(
+            "settlement_gate_state 不可读（连接/schema/Halt 记录）".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// 门禁输入（Recovery Gate）。
+#[derive(Debug, Clone)]
+pub struct StartupInputs {
+    pub env: DeploymentEnv,
+    pub db_url_configured: bool,
+    pub repository_ready: bool,
+    pub gate_state_readable: bool,
+    /// 持久化 Halt 是否处于激活状态（激活时禁止 READY）。
+    pub halted: bool,
+    pub steps: Vec<RecoveryStep>,
+}
+
+/// 决策：production 必须全部满足；paper/test 不做强制。
+pub fn evaluate_startup(input: &StartupInputs) -> Result<(), StartupError> {
+    if !input.env.is_production() {
+        return Ok(());
+    }
+    if !input.db_url_configured {
+        return Err(StartupError::MissingDatabaseUrl);
+    }
+    if !input.repository_ready {
+        return Err(StartupError::RepositoryUnavailable(
+            "SettlementRepo 初始化失败".into(),
+        ));
+    }
+    if !input.gate_state_readable {
+        return Err(StartupError::GateStateUnreadable(
+            "settlement_gate_state 不可读（连接/schema/Halt 记录）".into(),
+        ));
+    }
+    // P1-05：必需步骤内置；缺失视为 Unavailable，重复/未知直接拒绝。
+    let mut blockers = validate_step_set(&input.steps)?;
+    if input.halted {
+        blockers.push("halt_active: 持久化 Halt 仍处于激活状态（禁止 READY）".into());
+    }
+    for step in &input.steps {
+        if let Some(b) = step.status.blocker(step.name) {
+            blockers.push(b);
+        }
+    }
+    if blockers.is_empty() {
+        Ok(())
+    } else {
+        Err(StartupError::RecoveryIncomplete { blockers })
+    }
+}
+
+fn validate_step_set(steps: &[RecoveryStep]) -> Result<Vec<String>, StartupError> {
+    let unknown: Vec<&str> = steps
+        .iter()
+        .map(|s| s.name)
+        .filter(|name| !REQUIRED_STEPS.contains(name))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(StartupError::InvalidSteps {
+            reason: format!("未知步骤: {}", unknown.join(", ")),
+        });
+    }
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for step in steps {
+        *counts.entry(step.name).or_insert(0) += 1;
+    }
+    let duplicated: Vec<&str> = counts
+        .iter()
+        .filter(|(_, n)| **n > 1)
+        .map(|(name, _)| *name)
+        .collect();
+    if !duplicated.is_empty() {
+        return Err(StartupError::InvalidSteps {
+            reason: format!("重复步骤: {}", duplicated.join(", ")),
+        });
+    }
+    let mut blockers = Vec::new();
+    for required in REQUIRED_STEPS {
+        if !counts.contains_key(required) {
+            blockers.push(format!("{required}: unavailable: 必需步骤缺失"));
+        }
+    }
+    Ok(blockers)
+}
+
+/// 当前仓库真实具备的恢复能力清单。
+///
+/// - `state_sync_ok` 由启动对账结果驱动；
+/// - 其余步骤在 MT-P3-04 完成前**显式**为 `Unavailable`，因此 production 必然
+///   fail-closed（这是预期行为，不得以“未检查”放行）。
+pub fn recovery_steps(
+    state_sync_ok: bool,
+    state_sync_detail: &str,
+    wal_replay: StepStatus,
+) -> Vec<RecoveryStep> {
+    vec![
+        RecoveryStep {
+            name: "fill_wal_replay",
+            status: wal_replay,
+        },
+        RecoveryStep::unavailable(
+            "fill_projection_recovery",
+            "MT-P3-04 未实现：FillProjectionRepo 未接线、fill_ingest_state 缺失",
+        ),
+        RecoveryStep::unavailable(
+            "runtime_pnl_recovery",
+            "MT-P3-04 未实现：accounting_effects 驱动的运行期 PnL 恢复未接入",
+        ),
+        RecoveryStep::unavailable(
+            "settlement_recovery",
+            "MT-P3-04 未实现：未完成 settlement 扫描/恢复未接入",
+        ),
+        if state_sync_ok {
+            RecoveryStep::ok("state_sync")
+        } else {
+            RecoveryStep::failed("state_sync", state_sync_detail)
+        },
+    ]
+}
+
+/// FillWal 启动装配结果（P0-02）。
+pub struct WalBootstrap {
+    pub wal: Arc<FillWal>,
+    pub report: WalReplayReport,
+}
+
+/// 打开 WAL → 全量 replay + 校验 → 返回可挂载实例。
+///
+/// 失败必须由调用方阻止 READY；不得以空 WAL 或内存模式替代。
+pub fn open_and_replay_fill_wal(path: impl AsRef<Path>) -> Result<WalBootstrap, StartupError> {
+    let path = path.as_ref();
+    let wal = FillWal::open(path).map_err(|e| {
+        StartupError::WalUnavailable(format!("打开/校验失败 {}: {e}", path.display()))
+    })?;
+    let report = wal.replay_all().map_err(|e| {
+        StartupError::WalUnavailable(format!("replay 失败 {}: {e}", path.display()))
+    })?;
+    Ok(WalBootstrap {
+        wal: Arc::new(wal),
+        report,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn steps_ok() -> Vec<RecoveryStep> {
+        vec![
+            RecoveryStep::ok("fill_wal_replay"),
+            RecoveryStep::ok("fill_projection_recovery"),
+            RecoveryStep::ok("runtime_pnl_recovery"),
+            RecoveryStep::ok("settlement_recovery"),
+            RecoveryStep::ok("state_sync"),
+        ]
+    }
+
+    fn prod_input() -> StartupInputs {
+        StartupInputs {
+            env: DeploymentEnv::Production,
+            db_url_configured: true,
+            repository_ready: true,
+            gate_state_readable: true,
+            halted: false,
+            steps: steps_ok(),
+        }
+    }
+
+    fn early_ok() -> EarlyStartupInputs {
+        EarlyStartupInputs {
+            env: DeploymentEnv::Production,
+            db_url_configured: true,
+            repository_ready: true,
+            gate_state_readable: true,
+        }
+    }
+
+    #[test]
+    fn default_env_is_production() {
+        assert_eq!(
+            DeploymentEnv::parse(None).unwrap(),
+            DeploymentEnv::Production
+        );
+        assert_eq!(
+            DeploymentEnv::parse(Some("  ")).unwrap(),
+            DeploymentEnv::Production
+        );
+        assert!(DeploymentEnv::parse(None).unwrap().is_production());
+    }
+
+    #[test]
+    fn invalid_env_is_rejected() {
+        assert!(matches!(
+            DeploymentEnv::parse(Some("prod-ish")),
+            Err(StartupError::InvalidEnvironment(_))
+        ));
+    }
+
+    #[test]
+    fn production_all_steps_ok_passes() {
+        assert_eq!(evaluate_startup(&prod_input()), Ok(()));
+    }
+
+    #[test]
+    fn production_without_db_blocks() {
+        let mut i = prod_input();
+        i.db_url_configured = false;
+        assert_eq!(evaluate_startup(&i), Err(StartupError::MissingDatabaseUrl));
+    }
+
+    #[test]
+    fn production_repo_unavailable_blocks() {
+        let mut i = prod_input();
+        i.repository_ready = false;
+        assert!(matches!(
+            evaluate_startup(&i),
+            Err(StartupError::RepositoryUnavailable(_))
+        ));
+    }
+
+    #[test]
+    fn production_gate_state_unreadable_blocks() {
+        let mut i = prod_input();
+        i.gate_state_readable = false;
+        assert!(matches!(
+            evaluate_startup(&i),
+            Err(StartupError::GateStateUnreadable(_))
+        ));
+    }
+
+    // ── P1-05：Early Gate 与 Recovery Gate 分离 ──────────────────────────
+
+    #[test]
+    fn early_gate_passes_without_recovery_steps() {
+        // Early Gate 不接收 steps；基础设施正常即通过（不代表 READY）。
+        assert_eq!(evaluate_early_startup(&early_ok()), Ok(()));
+
+        // Recovery Gate 仍然拒绝：步骤缺失 / 恢复未执行。
+        let mut recovery = prod_input();
+        recovery.steps.clear();
+        assert!(matches!(
+            evaluate_startup(&recovery),
+            Err(StartupError::RecoveryIncomplete { .. })
+        ));
+    }
+
+    #[test]
+    fn early_gate_rejects_missing_infrastructure() {
+        let mut no_db = early_ok();
+        no_db.db_url_configured = false;
+        assert_eq!(
+            evaluate_early_startup(&no_db),
+            Err(StartupError::MissingDatabaseUrl)
+        );
+
+        let mut no_repo = early_ok();
+        no_repo.repository_ready = false;
+        assert!(matches!(
+            evaluate_early_startup(&no_repo),
+            Err(StartupError::RepositoryUnavailable(_))
+        ));
+
+        let mut no_gate = early_ok();
+        no_gate.gate_state_readable = false;
+        assert!(matches!(
+            evaluate_early_startup(&no_gate),
+            Err(StartupError::GateStateUnreadable(_))
+        ));
+    }
+
+    #[test]
+    fn early_gate_does_not_apply_to_paper_or_test() {
+        for env in [DeploymentEnv::Paper, DeploymentEnv::Test] {
+            let i = EarlyStartupInputs {
+                env,
+                db_url_configured: false,
+                repository_ready: false,
+                gate_state_readable: false,
+            };
+            assert_eq!(evaluate_early_startup(&i), Ok(()));
+        }
+    }
+
+    #[test]
+    fn active_persisted_halt_blocks_recovery_gate() {
+        let mut i = prod_input();
+        i.halted = true;
+        match evaluate_startup(&i) {
+            Err(StartupError::RecoveryIncomplete { blockers }) => {
+                assert!(
+                    blockers.iter().any(|b| b.contains("halt_active")),
+                    "blockers={blockers:?}"
+                );
+            }
+            other => panic!("持久化 Halt 必须阻止 READY，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn production_failed_step_blocks_with_name() {
+        let mut i = prod_input();
+        i.steps[0] = RecoveryStep::failed("fill_wal_replay", "checksum mismatch");
+        match evaluate_startup(&i) {
+            Err(StartupError::RecoveryIncomplete { blockers }) => {
+                assert!(blockers[0].contains("fill_wal_replay: failed"));
+                assert!(blockers[0].contains("checksum mismatch"));
+            }
+            other => panic!("expected RecoveryIncomplete, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn production_unavailable_step_blocks() {
+        let mut i = prod_input();
+        i.steps[3] = RecoveryStep::unavailable("settlement_recovery", "not implemented");
+        match evaluate_startup(&i) {
+            Err(StartupError::RecoveryIncomplete { blockers }) => {
+                assert!(blockers[0].contains("settlement_recovery: unavailable"));
+            }
+            other => panic!("expected RecoveryIncomplete, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn current_recovery_steps_block_production() {
+        let i = StartupInputs {
+            env: DeploymentEnv::Production,
+            db_url_configured: true,
+            repository_ready: true,
+            gate_state_readable: true,
+            halted: false,
+            steps: recovery_steps(true, "", StepStatus::Ok),
+        };
+        match evaluate_startup(&i) {
+            Err(StartupError::RecoveryIncomplete { blockers }) => {
+                assert_eq!(blockers.len(), 3, "3 项 MT-P3-04 恢复未实现: {blockers:?}");
+                assert!(blockers.iter().all(|b| b.contains("unavailable")));
+            }
+            other => panic!("production 必须 fail-closed，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn required_steps_must_be_complete() {
+        // 空 steps → 全部缺失，production 拒绝
+        let mut i = prod_input();
+        i.steps.clear();
+        match evaluate_startup(&i) {
+            Err(StartupError::RecoveryIncomplete { blockers }) => {
+                assert_eq!(blockers.len(), REQUIRED_STEPS.len());
+                assert!(blockers.iter().all(|b| b.contains("必需步骤缺失")));
+            }
+            other => panic!("空 steps 必须拒绝，实际 {other:?}"),
+        }
+
+        // 缺少任意必需步骤 → 拒绝
+        for name in REQUIRED_STEPS {
+            let mut missing = prod_input();
+            missing.steps.retain(|s| s.name != name);
+            assert!(evaluate_startup(&missing).is_err(), "缺少 {name} 必须拒绝");
+        }
+    }
+
+    #[test]
+    fn duplicate_or_unknown_steps_are_rejected() {
+        let mut dup = prod_input();
+        dup.steps.push(RecoveryStep::ok("fill_wal_replay"));
+        assert!(matches!(
+            evaluate_startup(&dup),
+            Err(StartupError::InvalidSteps { .. })
+        ));
+
+        let mut unknown = prod_input();
+        unknown.steps.push(RecoveryStep::ok("made_up_step"));
+        assert!(matches!(
+            evaluate_startup(&unknown),
+            Err(StartupError::InvalidSteps { .. })
+        ));
+    }
+
+    #[test]
+    fn paper_and_test_are_not_forced() {
+        for env in [DeploymentEnv::Paper, DeploymentEnv::Test] {
+            let i = StartupInputs {
+                env,
+                db_url_configured: false,
+                repository_ready: false,
+                gate_state_readable: false,
+                halted: false,
+                steps: recovery_steps(false, "not in sync", StepStatus::Ok),
+            };
+            assert_eq!(evaluate_startup(&i), Ok(()), "{env:?} 不应被生产门禁阻断");
+        }
+    }
+
+    // ── P0-02：WAL 装配 ──────────────────────────────────────────────────
+
+    fn tmp_wal_path(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("p3-wal-{tag}-{}-{nanos}.wal", std::process::id()))
+    }
+
+    fn wal_fact(trade_id: &str) -> crate::fast::fill_wal::FillFact {
+        crate::fast::fill_wal::FillFact {
+            account_id: "acct".into(),
+            trade_id: trade_id.into(),
+            exchange_order_id: format!("ex-{trade_id}"),
+            client_order_id: Some("cli".into()),
+            direction: Some("BUY_YES".into()),
+            token_id: "tok".into(),
+            side: "BUY".into(),
+            limit_price: 0.5,
+            filled_price: 0.5,
+            size: 1.0,
+            fee: 0.0,
+            fee_rate_bps: None,
+            filled_at: 1_700_000_000,
+        }
+    }
+
+    #[test]
+    fn wal_bootstrap_replays_existing_facts() {
+        let path = tmp_wal_path("replay");
+        {
+            let wal = FillWal::open(&path).unwrap();
+            wal.append_fill(&wal_fact("tr-1")).unwrap();
+            wal.append_fill(&wal_fact("tr-2")).unwrap();
+        }
+        let boot = open_and_replay_fill_wal(&path).expect("replay 应成功");
+        assert_eq!(boot.report.facts.len(), 2);
+        assert_eq!(boot.wal.path(), path.as_path());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn wal_bootstrap_rejects_corrupt_file() {
+        let path = tmp_wal_path("corrupt");
+        std::fs::write(&path, b"this-is-not-a-wal-record\n").unwrap();
+        let err = match open_and_replay_fill_wal(&path) {
+            Ok(_) => panic!("损坏 WAL 必须拒绝"),
+            Err(e) => e,
+        };
+        assert!(matches!(err, StartupError::WalUnavailable(_)), "{err}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn wal_bootstrap_rejects_corrupt_archive() {
+        let path = tmp_wal_path("archive");
+        {
+            let wal = FillWal::open(&path).unwrap();
+            wal.append_fill(&wal_fact("tr-archive")).unwrap();
+        }
+        let archive = crate::fast::fill_wal::archive_path(&path, 1);
+        std::fs::write(&archive, b"corrupt-archive\n").unwrap();
+
+        match open_and_replay_fill_wal(&path) {
+            Ok(_) => panic!("任一存档损坏必须整体失败（不得部分成功）"),
+            Err(e) => assert!(matches!(e, StartupError::WalUnavailable(_)), "{e}"),
+        }
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&archive);
+    }
+
+    #[test]
+    fn wal_bootstrap_creates_missing_parent_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "p3-wal-dir-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("nested").join("fills.wal");
+        let boot = open_and_replay_fill_wal(&path).expect("应自动创建目录");
+        assert!(boot.report.facts.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
