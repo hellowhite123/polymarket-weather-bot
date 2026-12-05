@@ -1932,6 +1932,17 @@ python -m pytest -q
 - **状态不变**：`T12-07` P1 OPEN、`T12-08` P1 OPEN、`T12-09/P1-02` OPEN、`T12-10` PROPOSED、`P0-02/P0-03` OPEN。
 - **新增事实**：类别费率表非穷尽（0.25/e2 市场）；不得按类别表硬编码 fee。
 
+#### 7.12.21 Round 10 T-14 第一批 — 审计方独立复审（2026-12-05）
+
+> 见 `BUG_TRACKER.md` §23；报告：`docs/PHASE3_ROUND10_T14_REVIEW_2026-12-05.md`。被复审 commit `e044e1a`。
+
+- **总体**：🟢 8 项全部属实，3 个实质发现成立；其中 2 项推翻/修正审计方此前假设。`LIVE = NO-GO` 不变。
+- **发现 1**：`base_fee=1000` 是废弃固定字段，不能反推 rate → **否证**审计方「疑似 `1000=rate×1e5`」；权威费率在 CLOB `fd`。
+- **发现 2**：官方类别费率表非穷尽，存在 `crypto_fees` rate=0.25 / exponent=2 → 费率必须逐市场读 `fd.r/e/to`，公式不能只按 `e=1`。
+- **发现 3**：`resolutions.price` 是 UMA 1e18 标度定点数（非索引编码）；T12-08 红线不变（只认 CLOB `winner`/v2 `final_price`）。
+- **状态**：`T12-10` B9 地址语义已实证（地址传错→空集合），但生产 `WALLET_ADDRESS` 实际传 EOA 还是 proxy 未证明 → 维持 PROPOSED；`P1-02` base_fee↔rate 已否证解决，新增「费率非穷尽」「exponent=2」两项；`T12-08` 补表述修正。
+- **需撤销**：T-14 指令 T14-B2 假设「疑似 `1000=rate×1e5`」表述（已被发现 1 否证；§16 仅记为「base_fee↔rate 待对账」中性表述，无需撤销）。
+
 ---
 
 ### 7.13 下一步工作清单（2026-12-05）

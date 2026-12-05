@@ -1650,3 +1650,44 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 - **状态不变**：`T12-07` OPEN(P1)、`T12-08` OPEN(P1)、`T12-09/P1-02` OPEN、`T12-10` PROPOSED；`P0-02/P0-03` OPEN。
 - **新增事实**：官方类别费率表**非穷尽**（存在 0.25/e2 的 `crypto_fees` 市场）；不得按类别表硬编码 fee。
 - **未验证**：生产 `wallet_address` 是 proxy 还是 EOA；全量链上 token 枚举；`exponent` 公式；逐笔 fee；当前未决争议样本；archive 历史回执。
+
+### 23. Round 10 T-14 第一批 — 审计方独立复审（2026-12-05）
+
+> 报告：`docs/PHASE3_ROUND10_T14_REVIEW_2026-12-05.md`。被复审：OpenCode commit `e044e1a`（8 项：A4/A5/B2/B3/B5/C1/C2/C4）。
+> **总体结论**：🟢 **8 项全部属实，3 个实质发现确认成立**，其中 2 项**推翻/修正了审计方此前的假设**。`LIVE = NO-GO` 不变。
+
+#### 23.1 Git 真实性核验
+
+- HEAD = `e044e1a` ✓；审计方 6 个未跟踪文件（`T14_SAMPLING`、`T13_REVIEW`、`fees_official_live` 等）均 `??` 未被改动 ✓。
+- commit 含报告 + 30 样本（`t14-*`）+ 台账，**无 `.rs` 改动** ✓。
+
+#### 23.2 三个实质发现（推翻/修正审计方此前结论）
+
+**发现 1：`base_fee=1000` 是废弃固定字段，不能反推 rate（否证审计方假设）**
+- 审计方此前在 T-14 采集指令 T14-B2 假设里写「疑似 `1000 = rate × 1e5`」（§16 仅记为「`base_fee↔rate` 待对账」中性表述，未作该换算断言）。
+- OpenCode 实证：rate=0.01/0.05/0.25 三档 `maker_base_fee=taker_base_fee=1000` **恒等**。
+- **权威费率在 CLOB `fd` 字段**（`fd.r`/`fd.e`/`fd.to`）；`base_fee↔rate` 换算**无需进行**，P1-02 费率来源应以 `feeSchedule.fd` 为准，废弃 `maker/taker_base_fee`。
+
+**发现 2：官方类别费率表非穷尽，存在 rate=0.25 / exponent=2（新发现）**
+- 6 个 `feeType=crypto_fees` 市场 `fd={"r":0.25,"e":2,"to":true}`。
+- P1-02 费率**不能靠官方类别表硬编码**，必须逐市场读 `fd.r/e/to`；exponent 有 `=2` 的情况，公式不能只按 `e=1` 实现。
+
+**发现 3：`resolutions.price` 是 UMA 1e18 标度定点数（修正「索引编码」表述）**
+- 更准确：它是 **UMA 1e18 标度定点数**（`price=1e18` 表示 1.0；`reproposed="69"` 是原始整数）。
+- T12-08 红线不变：`resolutions.price` **无论标度如何都不得直接当 0/1 winner**，赢家只认 CLOB `winner` / v2 `final_price`。
+
+#### 23.3 状态更新
+
+| Finding | 更新 |
+|---|---|
+| `T12-10` | B9（地址语义）从「设计风险」→「**已实证：地址传错会空集合**」；但「生产 `WALLET_ADDRESS` 实际传 EOA 还是 proxy」仍未证明 → **维持 PROPOSED**，风险强度提升 |
+| `P1-02` | `base_fee↔rate` 待验证项**已否证解决**（base_fee 固定 1000，读 `fd`）；**新增**「费率表非穷尽，须逐市场读 `fd.r/e/to`」+「exponent=2 公式」两项 |
+| `T12-08` | 补充「price 是 1e18 标度」表述修正；红线不变 |
+| 其余 | T12-07/T12-09/P0-02/P0-03 不变；迁移/Adapter/接线 NOT AUTHORIZED；LIVE NO-GO |
+
+#### 23.4 剩余风险 / 下一步
+
+1. B5 逐笔 fee：待伯森先生提供 L2 凭据（或确认无逐笔 fee 字段，走 `fd`+公式兜底）。
+2. C2 当前未决争议样本：仍缺（历史 disputed 已采集，当前未决 `reproposed_price≠price` 缺）。
+3. A5 全量 token 枚举：需链上 `balanceOf` 全量枚举才能证明「缺失=漏报」。
+4. P1-02 实现前置：确认逐笔 fee 来源（`fd`+公式）后，才能写手续费核算。
