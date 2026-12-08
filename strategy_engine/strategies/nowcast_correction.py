@@ -173,6 +173,12 @@ class NowcastCorrectionStrategy(BaseStrategy):
         )
         quantity = self._calculate_quantity(deviation, time_weight)
 
+        # T-18 统一语义：target_price = 目标 token 目标价。
+        if direction == SignalDirection.BUY_NO:
+            target_price = round(1.0 - corrected_prob, 4)   # P(NO) = NO token 目标价
+        else:
+            target_price = round(corrected_prob, 4)
+
         if confidence < self.params.min_confidence:
             logger.debug(
                 "置信度 %.3f < 最小阈值 %.3f，丢弃",
@@ -193,7 +199,7 @@ class NowcastCorrectionStrategy(BaseStrategy):
             condition_id=market.condition_id,
             yes_token_id=market.yes_token_id,
             no_token_id=market.no_token_id,
-            target_price=round(corrected_prob, 4),
+            target_price=target_price,
             market_price=round(market.price_for(direction), 4),
             quantity=quantity,
             confidence=confidence,
