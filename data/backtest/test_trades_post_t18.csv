@@ -1,0 +1,3 @@
+timestamp,action,token_id,direction,quantity,price,cost,fee,pnl,strategy,confidence
+2026-11-17T05:27:24.889853+00:00,open,bt_Chicago_temperature_20261119,BUY_YES,589.2335,0.2661,157.1228,0.3136,0.0000,backtest_simple,0.5247
+2026-11-19T02:35:11.200576+00:00,settle,bt_Chicago_temperature_20261119,BUY_YES,589.2335,0.0000,0.0000,1.1785,-157.9876,backtest_simple,0.0000

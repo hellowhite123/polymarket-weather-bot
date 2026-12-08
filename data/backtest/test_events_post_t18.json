@@ -1,0 +1,567 @@
+[
+  {
+    "token_id": "bt_LosAngeles_rain_20260914",
+    "location": "LosAngeles",
+    "event_type": "rain",
+    "deadline": "2026-09-14T17:26:38.506511+00:00",
+    "outcome": "yes",
+    "forecast_files": [],
+    "market_history": [
+      {
+        "timestamp": "2026-09-12T17:26:38.506511+00:00",
+        "yes_price": 0.3213,
+        "no_price": 0.6748,
+        "volume": 2808.01,
+        "spread": 0.0039,
+        "hours_to_deadline": 48.0
+      },
+      {
+        "timestamp": "2026-09-12T23:26:38.506511+00:00",
+        "yes_price": 0.3411,
+        "no_price": 0.6547,
+        "volume": 7085.48,
+        "spread": 0.0042,
+        "hours_to_deadline": 42.0
+      },
+      {
+        "timestamp": "2026-09-13T05:26:38.506511+00:00",
+        "yes_price": 0.2975,
+        "no_price": 0.6988,
+        "volume": 4135.82,
+        "spread": 0.0037,
+        "hours_to_deadline": 36.0
+      },
+      {
+        "timestamp": "2026-09-13T11:26:38.506511+00:00",
+        "yes_price": 0.3414,
+        "no_price": 0.6491,
+        "volume": 7184.28,
+        "spread": 0.0095,
+        "hours_to_deadline": 30.0
+      },
+      {
+        "timestamp": "2026-09-13T17:26:38.506511+00:00",
+        "yes_price": 0.3045,
+        "no_price": 0.6877,
+        "volume": 3307.22,
+        "spread": 0.0078,
+        "hours_to_deadline": 24.0
+      },
+      {
+        "timestamp": "2026-09-13T23:26:38.506511+00:00",
+        "yes_price": 0.3065,
+        "no_price": 0.6884,
+        "volume": 9916.19,
+        "spread": 0.005,
+        "hours_to_deadline": 18.0
+      },
+      {
+        "timestamp": "2026-09-14T05:26:38.506511+00:00",
+        "yes_price": 0.3001,
+        "no_price": 0.6924,
+        "volume": 8742.82,
+        "spread": 0.0075,
+        "hours_to_deadline": 12.0
+      },
+      {
+        "timestamp": "2026-09-14T11:26:38.506511+00:00",
+        "yes_price": 0.2976,
+        "no_price": 0.6942,
+        "volume": 3832.38,
+        "spread": 0.0082,
+        "hours_to_deadline": 6.0
+      }
+    ],
+    "forecast_history": [
+      {
+        "timestamp": "2026-09-12T17:26:38.506511+00:00",
+        "prob": 0.3746
+      },
+      {
+        "timestamp": "2026-09-12T23:26:38.506511+00:00",
+        "prob": 0.3185
+      },
+      {
+        "timestamp": "2026-09-13T05:26:38.506511+00:00",
+        "prob": 0.3017
+      },
+      {
+        "timestamp": "2026-09-13T11:26:38.506511+00:00",
+        "prob": 0.3405
+      },
+      {
+        "timestamp": "2026-09-13T17:26:38.506511+00:00",
+        "prob": 0.3829
+      },
+      {
+        "timestamp": "2026-09-13T23:26:38.506511+00:00",
+        "prob": 0.2848
+      },
+      {
+        "timestamp": "2026-09-14T05:26:38.506511+00:00",
+        "prob": 0.2925
+      },
+      {
+        "timestamp": "2026-09-14T11:26:38.506511+00:00",
+        "prob": 0.3385
+      }
+    ],
+    "actual_data": {
+      "prob": 0.30631747798239195,
+      "temperature_c": 5.9,
+      "precip_mm": 7.1
+    }
+  },
+  {
+    "token_id": "bt_Chicago_rain_20260924",
+    "location": "Chicago",
+    "event_type": "rain",
+    "deadline": "2026-09-24T06:01:40.165391+00:00",
+    "outcome": "no",
+    "forecast_files": [],
+    "market_history": [
+      {
+        "timestamp": "2026-09-22T06:01:40.165391+00:00",
+        "yes_price": 0.1775,
+        "no_price": 0.8162,
+        "volume": 2004.58,
+        "spread": 0.0062,
+        "hours_to_deadline": 48.0
+      },
+      {
+        "timestamp": "2026-09-22T12:01:40.165391+00:00",
+        "yes_price": 0.2406,
+        "no_price": 0.7548,
+        "volume": 2155.81,
+        "spread": 0.0046,
+        "hours_to_deadline": 42.0
+      },
+      {
+        "timestamp": "2026-09-22T18:01:40.165391+00:00",
+        "yes_price": 0.3262,
+        "no_price": 0.6651,
+        "volume": 4460.11,
+        "spread": 0.0087,
+        "hours_to_deadline": 36.0
+      },
+      {
+        "timestamp": "2026-09-23T00:01:40.165391+00:00",
+        "yes_price": 0.2266,
+        "no_price": 0.771,
+        "volume": 9024.08,
+        "spread": 0.0025,
+        "hours_to_deadline": 30.0
+      },
+      {
+        "timestamp": "2026-09-23T06:01:40.165391+00:00",
+        "yes_price": 0.2617,
+        "no_price": 0.7324,
+        "volume": 2553.7,
+        "spread": 0.0059,
+        "hours_to_deadline": 24.0
+      },
+      {
+        "timestamp": "2026-09-23T12:01:40.165391+00:00",
+        "yes_price": 0.2466,
+        "no_price": 0.7453,
+        "volume": 8126.68,
+        "spread": 0.0081,
+        "hours_to_deadline": 18.0
+      },
+      {
+        "timestamp": "2026-09-23T18:01:40.165391+00:00",
+        "yes_price": 0.2595,
+        "no_price": 0.7341,
+        "volume": 4120.45,
+        "spread": 0.0064,
+        "hours_to_deadline": 12.0
+      },
+      {
+        "timestamp": "2026-09-24T00:01:40.165391+00:00",
+        "yes_price": 0.26,
+        "no_price": 0.731,
+        "volume": 5385.1,
+        "spread": 0.009,
+        "hours_to_deadline": 6.0
+      }
+    ],
+    "forecast_history": [
+      {
+        "timestamp": "2026-09-22T06:01:40.165391+00:00",
+        "prob": 0.2654
+      },
+      {
+        "timestamp": "2026-09-22T12:01:40.165391+00:00",
+        "prob": 0.3264
+      },
+      {
+        "timestamp": "2026-09-22T18:01:40.165391+00:00",
+        "prob": 0.2367
+      },
+      {
+        "timestamp": "2026-09-23T00:01:40.165391+00:00",
+        "prob": 0.2085
+      },
+      {
+        "timestamp": "2026-09-23T06:01:40.165391+00:00",
+        "prob": 0.1924
+      },
+      {
+        "timestamp": "2026-09-23T12:01:40.165391+00:00",
+        "prob": 0.3324
+      },
+      {
+        "timestamp": "2026-09-23T18:01:40.165391+00:00",
+        "prob": 0.2266
+      },
+      {
+        "timestamp": "2026-09-24T00:01:40.165391+00:00",
+        "prob": 0.2209
+      }
+    ],
+    "actual_data": {
+      "prob": 0.24173489508665136,
+      "temperature_c": 16.0,
+      "precip_mm": 0.0
+    }
+  },
+  {
+    "token_id": "bt_Houston_rain_20261004",
+    "location": "Houston",
+    "event_type": "rain",
+    "deadline": "2026-10-04T05:20:49.854255+00:00",
+    "outcome": "yes",
+    "forecast_files": [],
+    "market_history": [
+      {
+        "timestamp": "2026-10-02T05:20:49.854255+00:00",
+        "yes_price": 0.4883,
+        "no_price": 0.5051,
+        "volume": 9182.58,
+        "spread": 0.0067,
+        "hours_to_deadline": 48.0
+      },
+      {
+        "timestamp": "2026-10-02T11:20:49.854255+00:00",
+        "yes_price": 0.3967,
+        "no_price": 0.5933,
+        "volume": 6076.21,
+        "spread": 0.01,
+        "hours_to_deadline": 42.0
+      },
+      {
+        "timestamp": "2026-10-02T17:20:49.854255+00:00",
+        "yes_price": 0.4347,
+        "no_price": 0.5626,
+        "volume": 2376.93,
+        "spread": 0.0027,
+        "hours_to_deadline": 36.0
+      },
+      {
+        "timestamp": "2026-10-02T23:20:49.854255+00:00",
+        "yes_price": 0.4505,
+        "no_price": 0.5412,
+        "volume": 5377.28,
+        "spread": 0.0083,
+        "hours_to_deadline": 30.0
+      },
+      {
+        "timestamp": "2026-10-03T05:20:49.854255+00:00",
+        "yes_price": 0.4364,
+        "no_price": 0.5611,
+        "volume": 5052.95,
+        "spread": 0.0025,
+        "hours_to_deadline": 24.0
+      },
+      {
+        "timestamp": "2026-10-03T11:20:49.854255+00:00",
+        "yes_price": 0.4346,
+        "no_price": 0.5556,
+        "volume": 8886.24,
+        "spread": 0.0098,
+        "hours_to_deadline": 18.0
+      },
+      {
+        "timestamp": "2026-10-03T17:20:49.854255+00:00",
+        "yes_price": 0.4096,
+        "no_price": 0.5883,
+        "volume": 7765.77,
+        "spread": 0.0021,
+        "hours_to_deadline": 12.0
+      },
+      {
+        "timestamp": "2026-10-03T23:20:49.854255+00:00",
+        "yes_price": 0.4023,
+        "no_price": 0.5935,
+        "volume": 7127.69,
+        "spread": 0.0041,
+        "hours_to_deadline": 6.0
+      }
+    ],
+    "forecast_history": [
+      {
+        "timestamp": "2026-10-02T05:20:49.854255+00:00",
+        "prob": 0.3138
+      },
+      {
+        "timestamp": "2026-10-02T11:20:49.854255+00:00",
+        "prob": 0.4612
+      },
+      {
+        "timestamp": "2026-10-02T17:20:49.854255+00:00",
+        "prob": 0.4454
+      },
+      {
+        "timestamp": "2026-10-02T23:20:49.854255+00:00",
+        "prob": 0.2853
+      },
+      {
+        "timestamp": "2026-10-03T05:20:49.854255+00:00",
+        "prob": 0.4325
+      },
+      {
+        "timestamp": "2026-10-03T11:20:49.854255+00:00",
+        "prob": 0.4208
+      },
+      {
+        "timestamp": "2026-10-03T17:20:49.854255+00:00",
+        "prob": 0.3909
+      },
+      {
+        "timestamp": "2026-10-03T23:20:49.854255+00:00",
+        "prob": 0.389
+      }
+    ],
+    "actual_data": {
+      "prob": 0.4040803101556025,
+      "temperature_c": 20.0,
+      "precip_mm": 9.2
+    }
+  },
+  {
+    "token_id": "bt_LosAngeles_rain_20261010",
+    "location": "LosAngeles",
+    "event_type": "rain",
+    "deadline": "2026-10-10T17:42:50.064641+00:00",
+    "outcome": "no",
+    "forecast_files": [],
+    "market_history": [
+      {
+        "timestamp": "2026-10-08T17:42:50.064641+00:00",
+        "yes_price": 0.416,
+        "no_price": 0.5814,
+        "volume": 7048.82,
+        "spread": 0.0026,
+        "hours_to_deadline": 48.0
+      },
+      {
+        "timestamp": "2026-10-08T23:42:50.064641+00:00",
+        "yes_price": 0.4397,
+        "no_price": 0.5564,
+        "volume": 9243.36,
+        "spread": 0.0038,
+        "hours_to_deadline": 42.0
+      },
+      {
+        "timestamp": "2026-10-09T05:42:50.064641+00:00",
+        "yes_price": 0.4157,
+        "no_price": 0.5804,
+        "volume": 7351.82,
+        "spread": 0.0039,
+        "hours_to_deadline": 36.0
+      },
+      {
+        "timestamp": "2026-10-09T11:42:50.064641+00:00",
+        "yes_price": 0.3949,
+        "no_price": 0.6014,
+        "volume": 3058.49,
+        "spread": 0.0037,
+        "hours_to_deadline": 30.0
+      },
+      {
+        "timestamp": "2026-10-09T17:42:50.064641+00:00",
+        "yes_price": 0.4315,
+        "no_price": 0.5627,
+        "volume": 8276.96,
+        "spread": 0.0058,
+        "hours_to_deadline": 24.0
+      },
+      {
+        "timestamp": "2026-10-09T23:42:50.064641+00:00",
+        "yes_price": 0.3895,
+        "no_price": 0.6021,
+        "volume": 3523.28,
+        "spread": 0.0085,
+        "hours_to_deadline": 18.0
+      },
+      {
+        "timestamp": "2026-10-10T05:42:50.064641+00:00",
+        "yes_price": 0.4107,
+        "no_price": 0.5839,
+        "volume": 5736.2,
+        "spread": 0.0054,
+        "hours_to_deadline": 12.0
+      },
+      {
+        "timestamp": "2026-10-10T11:42:50.064641+00:00",
+        "yes_price": 0.4067,
+        "no_price": 0.5854,
+        "volume": 7386.92,
+        "spread": 0.0078,
+        "hours_to_deadline": 6.0
+      }
+    ],
+    "forecast_history": [
+      {
+        "timestamp": "2026-10-08T17:42:50.064641+00:00",
+        "prob": 0.4278
+      },
+      {
+        "timestamp": "2026-10-08T23:42:50.064641+00:00",
+        "prob": 0.3884
+      },
+      {
+        "timestamp": "2026-10-09T05:42:50.064641+00:00",
+        "prob": 0.3469
+      },
+      {
+        "timestamp": "2026-10-09T11:42:50.064641+00:00",
+        "prob": 0.4178
+      },
+      {
+        "timestamp": "2026-10-09T17:42:50.064641+00:00",
+        "prob": 0.4111
+      },
+      {
+        "timestamp": "2026-10-09T23:42:50.064641+00:00",
+        "prob": 0.3743
+      },
+      {
+        "timestamp": "2026-10-10T05:42:50.064641+00:00",
+        "prob": 0.4012
+      },
+      {
+        "timestamp": "2026-10-10T11:42:50.064641+00:00",
+        "prob": 0.416
+      }
+    ],
+    "actual_data": {
+      "prob": 0.3916040047010861,
+      "temperature_c": 14.3,
+      "precip_mm": 0.0
+    }
+  },
+  {
+    "token_id": "bt_NewYork_rain_20261115",
+    "location": "NewYork",
+    "event_type": "rain",
+    "deadline": "2026-11-15T15:30:54.048905+00:00",
+    "outcome": "yes",
+    "forecast_files": [],
+    "market_history": [
+      {
+        "timestamp": "2026-11-13T15:30:54.048905+00:00",
+        "yes_price": 0.45,
+        "no_price": 0.542,
+        "volume": 6362.93,
+        "spread": 0.0079,
+        "hours_to_deadline": 48.0
+      },
+      {
+        "timestamp": "2026-11-13T21:30:54.048905+00:00",
+        "yes_price": 0.4108,
+        "no_price": 0.5865,
+        "volume": 3861.29,
+        "spread": 0.0027,
+        "hours_to_deadline": 42.0
+      },
+      {
+        "timestamp": "2026-11-14T03:30:54.048905+00:00",
+        "yes_price": 0.4125,
+        "no_price": 0.5807,
+        "volume": 6489.96,
+        "spread": 0.0068,
+        "hours_to_deadline": 36.0
+      },
+      {
+        "timestamp": "2026-11-14T09:30:54.048905+00:00",
+        "yes_price": 0.4048,
+        "no_price": 0.5898,
+        "volume": 5593.67,
+        "spread": 0.0054,
+        "hours_to_deadline": 30.0
+      },
+      {
+        "timestamp": "2026-11-14T15:30:54.048905+00:00",
+        "yes_price": 0.3747,
+        "no_price": 0.6211,
+        "volume": 8954.4,
+        "spread": 0.0042,
+        "hours_to_deadline": 24.0
+      },
+      {
+        "timestamp": "2026-11-14T21:30:54.048905+00:00",
+        "yes_price": 0.4108,
+        "no_price": 0.5839,
+        "volume": 4222.97,
+        "spread": 0.0054,
+        "hours_to_deadline": 18.0
+      },
+      {
+        "timestamp": "2026-11-15T03:30:54.048905+00:00",
+        "yes_price": 0.3998,
+        "no_price": 0.5965,
+        "volume": 8107.95,
+        "spread": 0.0037,
+        "hours_to_deadline": 12.0
+      },
+      {
+        "timestamp": "2026-11-15T09:30:54.048905+00:00",
+        "yes_price": 0.4204,
+        "no_price": 0.5747,
+        "volume": 4751.65,
+        "spread": 0.0049,
+        "hours_to_deadline": 6.0
+      }
+    ],
+    "forecast_history": [
+      {
+        "timestamp": "2026-11-13T15:30:54.048905+00:00",
+        "prob": 0.4495
+      },
+      {
+        "timestamp": "2026-11-13T21:30:54.048905+00:00",
+        "prob": 0.4007
+      },
+      {
+        "timestamp": "2026-11-14T03:30:54.048905+00:00",
+        "prob": 0.4204
+      },
+      {
+        "timestamp": "2026-11-14T09:30:54.048905+00:00",
+        "prob": 0.3777
+      },
+      {
+        "timestamp": "2026-11-14T15:30:54.048905+00:00",
+        "prob": 0.4078
+      },
+      {
+        "timestamp": "2026-11-14T21:30:54.048905+00:00",
+        "prob": 0.4134
+      },
+      {
+        "timestamp": "2026-11-15T03:30:54.048905+00:00",
+        "prob": 0.3981
+      },
+      {
+        "timestamp": "2026-11-15T09:30:54.048905+00:00",
+        "prob": 0.3936
+      }
+    ],
+    "actual_data": {
+      "prob": 0.40263896583753606,
+      "temperature_c": 30.8,
+      "precip_mm": 6.2
+    }
+  }
+]

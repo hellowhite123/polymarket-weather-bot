@@ -1,0 +1,5158 @@
+{
+  "config": {
+    "initial_capital": 10000.0,
+    "step_hours": 6.0,
+    "slippage_bps": 50.0,
+    "fee_bps": 20.0,
+    "max_open_positions": 20,
+    "max_position_size": 1000.0,
+    "use_aggregator": false,
+    "strategies": [
+      "forecast_deviation"
+    ],
+    "mock_market_bias": 0.03,
+    "mock_market_noise": 0.05,
+    "seed": 42,
+    "output_path": "./data/backtest"
+  },
+  "start_time": "2026-09-12T09:26:24.849853+00:00",
+  "end_time": "2026-12-05T17:51:40.847194+00:00",
+  "total_steps": 338,
+  "total_trades": 98,
+  "open_trades": 49,
+  "settle_trades": 49,
+  "winning_trades": 25,
+  "losing_trades": 24,
+  "initial_capital": 10000.0,
+  "final_equity": 6633.19,
+  "total_pnl": -3366.81,
+  "total_fees": 158.92,
+  "total_slippage": 110.24,
+  "max_drawdown": 5891.13,
+  "roi": -33.67,
+  "annualized_roi": -83.09,
+  "sharpe_ratio": -1.4181,
+  "sortino_ratio": -0.8682,
+  "max_drawdown_pct": 53.14,
+  "win_rate": 51.02,
+  "profit_factor": 0.7206,
+  "avg_win": 328.52,
+  "avg_loss": 474.9,
+  "avg_hold_hours": 41.8,
+  "equity_curve": [
+    {
+      "timestamp": "2026-09-12T09:26:24.849853+00:00",
+      "cash": 9049.281859,
+      "positions_value": 944.0999999999999,
+      "equity": 9993.381859000001,
+      "open_positions": 1,
+      "realized_pnl": 0.0,
+      "unrealized_pnl": -6.618141000000151
+    },
+    {
+      "timestamp": "2026-09-12T15:26:24.849853+00:00",
+      "cash": 8503.683841,
+      "positions_value": 1492.518141,
+      "equity": 9996.201982,
+      "open_positions": 2,
+      "realized_pnl": 0.0,
+      "unrealized_pnl": -3.7980179999999564
+    },
+    {
+      "timestamp": "2026-09-12T21:26:24.849853+00:00",
+      "cash": 8262.1524925,
+      "positions_value": 1736.166159,
+      "equity": 9998.3186515,
+      "open_positions": 3,
+      "realized_pnl": 0.0,
+      "unrealized_pnl": -1.6813485000000128
+    },
+    {
+      "timestamp": "2026-09-13T03:26:24.849853+00:00",
+      "cash": 8262.1524925,
+      "positions_value": 1737.8475075000001,
+      "equity": 10000.0,
+      "open_positions": 3,
+      "realized_pnl": 0.0,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-13T09:26:24.849853+00:00",
+      "cash": 8262.1524925,
+      "positions_value": 1737.8475075000001,
+      "equity": 10000.0,
+      "open_positions": 3,
+      "realized_pnl": 0.0,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-13T15:26:24.849853+00:00",
+      "cash": 8262.1524925,
+      "positions_value": 1737.8475075000001,
+      "equity": 10000.0,
+      "open_positions": 3,
+      "realized_pnl": 0.0,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-13T21:26:24.849853+00:00",
+      "cash": 7837.546726,
+      "positions_value": 2159.4975074999998,
+      "equity": 9997.044233499999,
+      "open_positions": 4,
+      "realized_pnl": 0.0,
+      "unrealized_pnl": -2.955766500000209
+    },
+    {
+      "timestamp": "2026-09-14T03:26:24.849853+00:00",
+      "cash": 7837.546726,
+      "positions_value": 2162.453274,
+      "equity": 10000.0,
+      "open_positions": 4,
+      "realized_pnl": 0.0,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-14T09:26:24.849853+00:00",
+      "cash": 9056.60714778807,
+      "positions_value": 1211.735133,
+      "equity": 10268.34228078807,
+      "open_positions": 3,
+      "realized_pnl": 270.23992178807083,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-14T15:26:24.849853+00:00",
+      "cash": 9684.32528105949,
+      "positions_value": 666.137115,
+      "equity": 10350.462396059489,
+      "open_positions": 2,
+      "realized_pnl": 353.4490550594894,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-14T21:26:24.849853+00:00",
+      "cash": 9438.735146300385,
+      "positions_value": 1408.3057665000001,
+      "equity": 10847.040912800385,
+      "open_positions": 3,
+      "realized_pnl": 857.405407300386,
+      "unrealized_pnl": -6.895737000000054
+    },
+    {
+      "timestamp": "2026-09-15T03:26:24.849853+00:00",
+      "cash": 9438.735146300385,
+      "positions_value": 1415.2015035000002,
+      "equity": 10853.936649800386,
+      "open_positions": 3,
+      "realized_pnl": 857.405407300386,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-15T09:26:24.849853+00:00",
+      "cash": 9438.735146300385,
+      "positions_value": 1415.2015035000002,
+      "equity": 10853.936649800386,
+      "open_positions": 3,
+      "realized_pnl": 857.405407300386,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-15T15:26:24.849853+00:00",
+      "cash": 9972.27984010031,
+      "positions_value": 990.5957370000003,
+      "equity": 10962.875577100309,
+      "open_positions": 2,
+      "realized_pnl": 967.1918511003099,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-15T21:26:24.849853+00:00",
+      "cash": 9972.27984010031,
+      "positions_value": 990.5957370000003,
+      "equity": 10962.875577100309,
+      "open_positions": 2,
+      "realized_pnl": 967.1918511003099,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-16T03:26:24.849853+00:00",
+      "cash": 9972.27984010031,
+      "positions_value": 990.5957370000003,
+      "equity": 10962.875577100309,
+      "open_positions": 2,
+      "realized_pnl": 967.1918511003099,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-16T09:26:24.849853+00:00",
+      "cash": 9972.27984010031,
+      "positions_value": 990.5957370000003,
+      "equity": 10962.875577100309,
+      "open_positions": 2,
+      "realized_pnl": 967.1918511003099,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-16T15:26:24.849853+00:00",
+      "cash": 9580.75435210031,
+      "positions_value": 1379.3957370000003,
+      "equity": 10960.15008910031,
+      "open_positions": 3,
+      "realized_pnl": 967.1918511003099,
+      "unrealized_pnl": -2.725488000000041
+    },
+    {
+      "timestamp": "2026-09-16T21:26:24.849853+00:00",
+      "cash": 10605.05781402872,
+      "positions_value": 391.525488,
+      "equity": 10996.58330202872,
+      "open_positions": 1,
+      "realized_pnl": 1002.8768130287208,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-17T03:26:24.849853+00:00",
+      "cash": 10338.14981352872,
+      "positions_value": 656.5754880000001,
+      "equity": 10994.72530152872,
+      "open_positions": 2,
+      "realized_pnl": 1002.8768130287208,
+      "unrealized_pnl": -1.8580005000000028
+    },
+    {
+      "timestamp": "2026-09-17T09:26:24.849853+00:00",
+      "cash": 10338.14981352872,
+      "positions_value": 658.4334885000001,
+      "equity": 10996.583302028721,
+      "open_positions": 2,
+      "realized_pnl": 1002.8768130287208,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-17T15:26:24.849853+00:00",
+      "cash": 10338.14981352872,
+      "positions_value": 658.4334885000001,
+      "equity": 10996.583302028721,
+      "open_positions": 2,
+      "realized_pnl": 1002.8768130287208,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-17T21:26:24.849853+00:00",
+      "cash": 10338.14981352872,
+      "positions_value": 658.4334885000001,
+      "equity": 10996.583302028721,
+      "open_positions": 2,
+      "realized_pnl": 1002.8768130287208,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-18T03:26:24.849853+00:00",
+      "cash": 10818.197320642415,
+      "positions_value": 266.90800050000007,
+      "equity": 11085.105321142415,
+      "open_positions": 1,
+      "realized_pnl": 1092.1803201424161,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-18T09:26:24.849853+00:00",
+      "cash": 10817.285242184053,
+      "positions_value": 0.0,
+      "equity": 10817.285242184053,
+      "open_positions": 0,
+      "realized_pnl": 824.8929916840541,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-18T15:26:24.849853+00:00",
+      "cash": 10817.285242184053,
+      "positions_value": 0.0,
+      "equity": 10817.285242184053,
+      "open_positions": 0,
+      "realized_pnl": 824.8929916840541,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-18T21:26:24.849853+00:00",
+      "cash": 10817.285242184053,
+      "positions_value": 0.0,
+      "equity": 10817.285242184053,
+      "open_positions": 0,
+      "realized_pnl": 824.8929916840541,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-19T03:26:24.849853+00:00",
+      "cash": 10817.285242184053,
+      "positions_value": 0.0,
+      "equity": 10817.285242184053,
+      "open_positions": 0,
+      "realized_pnl": 824.8929916840541,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-19T09:26:24.849853+00:00",
+      "cash": 10817.285242184053,
+      "positions_value": 0.0,
+      "equity": 10817.285242184053,
+      "open_positions": 0,
+      "realized_pnl": 824.8929916840541,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-19T15:26:24.849853+00:00",
+      "cash": 10817.285242184053,
+      "positions_value": 0.0,
+      "equity": 10817.285242184053,
+      "open_positions": 0,
+      "realized_pnl": 824.8929916840541,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-19T21:26:24.849853+00:00",
+      "cash": 10817.285242184053,
+      "positions_value": 0.0,
+      "equity": 10817.285242184053,
+      "open_positions": 0,
+      "realized_pnl": 824.8929916840541,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-20T03:26:24.849853+00:00",
+      "cash": 10817.285242184053,
+      "positions_value": 0.0,
+      "equity": 10817.285242184053,
+      "open_positions": 0,
+      "realized_pnl": 824.8929916840541,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-20T09:26:24.849853+00:00",
+      "cash": 10493.279774684053,
+      "positions_value": 321.7499999999999,
+      "equity": 10815.029774684053,
+      "open_positions": 1,
+      "realized_pnl": 824.8929916840541,
+      "unrealized_pnl": -2.255467500000009
+    },
+    {
+      "timestamp": "2026-09-20T15:26:24.849853+00:00",
+      "cash": 10493.279774684053,
+      "positions_value": 324.0054674999999,
+      "equity": 10817.285242184053,
+      "open_positions": 1,
+      "realized_pnl": 824.8929916840541,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-20T21:26:24.849853+00:00",
+      "cash": 10493.279774684053,
+      "positions_value": 324.0054674999999,
+      "equity": 10817.285242184053,
+      "open_positions": 1,
+      "realized_pnl": 824.8929916840541,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-21T03:26:24.849853+00:00",
+      "cash": 10493.279774684053,
+      "positions_value": 324.0054674999999,
+      "equity": 10817.285242184053,
+      "open_positions": 1,
+      "realized_pnl": 824.8929916840541,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-21T09:26:24.849853+00:00",
+      "cash": 10488.881278443452,
+      "positions_value": 0.0,
+      "equity": 10488.881278443452,
+      "open_positions": 0,
+      "realized_pnl": 497.1357454434527,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-21T15:26:24.849853+00:00",
+      "cash": 10488.881278443452,
+      "positions_value": 0.0,
+      "equity": 10488.881278443452,
+      "open_positions": 0,
+      "realized_pnl": 497.1357454434527,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-21T21:26:24.849853+00:00",
+      "cash": 10488.881278443452,
+      "positions_value": 0.0,
+      "equity": 10488.881278443452,
+      "open_positions": 0,
+      "realized_pnl": 497.1357454434527,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-22T03:26:24.849853+00:00",
+      "cash": 10488.881278443452,
+      "positions_value": 0.0,
+      "equity": 10488.881278443452,
+      "open_positions": 0,
+      "realized_pnl": 497.1357454434527,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-22T09:26:24.849853+00:00",
+      "cash": 10090.558472943452,
+      "positions_value": 395.5500000000002,
+      "equity": 10486.108472943451,
+      "open_positions": 1,
+      "realized_pnl": 497.1357454434527,
+      "unrealized_pnl": -2.772805500000004
+    },
+    {
+      "timestamp": "2026-09-22T15:26:24.849853+00:00",
+      "cash": 9626.075110443453,
+      "positions_value": 859.5728055000002,
+      "equity": 10485.647915943453,
+      "open_positions": 2,
+      "realized_pnl": 497.1357454434527,
+      "unrealized_pnl": -3.233362500000112
+    },
+    {
+      "timestamp": "2026-09-22T21:26:24.849853+00:00",
+      "cash": 9626.075110443453,
+      "positions_value": 862.8061680000003,
+      "equity": 10488.881278443454,
+      "open_positions": 2,
+      "realized_pnl": 497.1357454434527,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-23T03:26:24.849853+00:00",
+      "cash": 9626.075110443453,
+      "positions_value": 862.8061680000003,
+      "equity": 10488.881278443454,
+      "open_positions": 2,
+      "realized_pnl": 497.1357454434527,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-23T09:26:24.849853+00:00",
+      "cash": 9626.075110443453,
+      "positions_value": 862.8061680000003,
+      "equity": 10488.881278443454,
+      "open_positions": 2,
+      "realized_pnl": 497.1357454434527,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-23T15:26:24.849853+00:00",
+      "cash": 9626.075110443453,
+      "positions_value": 862.8061680000003,
+      "equity": 10488.881278443454,
+      "open_positions": 2,
+      "realized_pnl": 497.1357454434527,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-23T21:26:24.849853+00:00",
+      "cash": 9626.075110443453,
+      "positions_value": 862.8061680000003,
+      "equity": 10488.881278443454,
+      "open_positions": 2,
+      "realized_pnl": 497.1357454434527,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-24T03:26:24.849853+00:00",
+      "cash": 9626.075110443453,
+      "positions_value": 862.8061680000003,
+      "equity": 10488.881278443454,
+      "open_positions": 2,
+      "realized_pnl": 497.1357454434527,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-24T09:26:24.849853+00:00",
+      "cash": 9151.243838035003,
+      "positions_value": 931.5833625000001,
+      "equity": 10082.827200535003,
+      "open_positions": 2,
+      "realized_pnl": 95.15109403500179,
+      "unrealized_pnl": -3.2743709999999737
+    },
+    {
+      "timestamp": "2026-09-24T15:26:24.849853+00:00",
+      "cash": 9782.9544185208,
+      "positions_value": 470.37437100000005,
+      "equity": 10253.3287895208,
+      "open_positions": 1,
+      "realized_pnl": 263.3054245207984,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-24T21:26:24.849853+00:00",
+      "cash": 9782.9544185208,
+      "positions_value": 470.37437100000005,
+      "equity": 10253.3287895208,
+      "open_positions": 1,
+      "realized_pnl": 263.3054245207984,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-25T03:26:24.849853+00:00",
+      "cash": 9782.9544185208,
+      "positions_value": 470.37437100000005,
+      "equity": 10253.3287895208,
+      "open_positions": 1,
+      "realized_pnl": 263.3054245207984,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-25T09:26:24.849853+00:00",
+      "cash": 9782.9544185208,
+      "positions_value": 470.37437100000005,
+      "equity": 10253.3287895208,
+      "open_positions": 1,
+      "realized_pnl": 263.3054245207984,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-25T15:26:24.849853+00:00",
+      "cash": 9782.9544185208,
+      "positions_value": 470.37437100000005,
+      "equity": 10253.3287895208,
+      "open_positions": 1,
+      "realized_pnl": 263.3054245207984,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-25T21:26:24.849853+00:00",
+      "cash": 9782.9544185208,
+      "positions_value": 470.37437100000005,
+      "equity": 10253.3287895208,
+      "open_positions": 1,
+      "realized_pnl": 263.3054245207984,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-26T03:26:24.849853+00:00",
+      "cash": 9782.9544185208,
+      "positions_value": 470.37437100000005,
+      "equity": 10253.3287895208,
+      "open_positions": 1,
+      "realized_pnl": 263.3054245207984,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-26T09:26:24.849853+00:00",
+      "cash": 10368.58984565648,
+      "positions_value": 0.0,
+      "equity": 10368.58984565648,
+      "open_positions": 0,
+      "realized_pnl": 379.50535165647676,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-26T15:26:24.849853+00:00",
+      "cash": 10368.58984565648,
+      "positions_value": 0.0,
+      "equity": 10368.58984565648,
+      "open_positions": 0,
+      "realized_pnl": 379.50535165647676,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-26T21:26:24.849853+00:00",
+      "cash": 9975.704894156479,
+      "positions_value": 390.15000000000003,
+      "equity": 10365.854894156479,
+      "open_positions": 1,
+      "realized_pnl": 379.50535165647676,
+      "unrealized_pnl": -2.7349514999999656
+    },
+    {
+      "timestamp": "2026-09-27T03:26:24.849853+00:00",
+      "cash": 9975.704894156479,
+      "positions_value": 392.8849515,
+      "equity": 10368.58984565648,
+      "open_positions": 1,
+      "realized_pnl": 379.50535165647676,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-27T09:26:24.849853+00:00",
+      "cash": 9975.704894156479,
+      "positions_value": 392.8849515,
+      "equity": 10368.58984565648,
+      "open_positions": 1,
+      "realized_pnl": 379.50535165647676,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-27T15:26:24.849853+00:00",
+      "cash": 9975.704894156479,
+      "positions_value": 392.8849515,
+      "equity": 10368.58984565648,
+      "open_positions": 1,
+      "realized_pnl": 379.50535165647676,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-27T21:26:24.849853+00:00",
+      "cash": 9975.704894156479,
+      "positions_value": 392.8849515,
+      "equity": 10368.58984565648,
+      "open_positions": 1,
+      "realized_pnl": 379.50535165647676,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-28T03:26:24.849853+00:00",
+      "cash": 9975.704894156479,
+      "positions_value": 392.8849515,
+      "equity": 10368.58984565648,
+      "open_positions": 1,
+      "realized_pnl": 379.50535165647676,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-28T09:26:24.849853+00:00",
+      "cash": 9975.704894156479,
+      "positions_value": 392.8849515,
+      "equity": 10368.58984565648,
+      "open_positions": 1,
+      "realized_pnl": 379.50535165647676,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-28T15:26:24.849853+00:00",
+      "cash": 9975.704894156479,
+      "positions_value": 392.8849515,
+      "equity": 10368.58984565648,
+      "open_positions": 1,
+      "realized_pnl": 379.50535165647676,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-28T21:26:24.849853+00:00",
+      "cash": 10531.312342786616,
+      "positions_value": 0.0,
+      "equity": 10531.312342786616,
+      "open_positions": 0,
+      "realized_pnl": 543.0120502866138,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-29T03:26:24.849853+00:00",
+      "cash": 10531.312342786616,
+      "positions_value": 0.0,
+      "equity": 10531.312342786616,
+      "open_positions": 0,
+      "realized_pnl": 543.0120502866138,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-29T09:26:24.849853+00:00",
+      "cash": 10531.312342786616,
+      "positions_value": 0.0,
+      "equity": 10531.312342786616,
+      "open_positions": 0,
+      "realized_pnl": 543.0120502866138,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-29T15:26:24.849853+00:00",
+      "cash": 10289.780994286615,
+      "positions_value": 239.85000000000005,
+      "equity": 10529.630994286616,
+      "open_positions": 1,
+      "realized_pnl": 543.0120502866138,
+      "unrealized_pnl": -1.6813485000000128
+    },
+    {
+      "timestamp": "2026-09-29T21:26:24.849853+00:00",
+      "cash": 10289.780994286615,
+      "positions_value": 241.53134850000006,
+      "equity": 10531.312342786616,
+      "open_positions": 1,
+      "realized_pnl": 543.0120502866138,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-30T03:26:24.849853+00:00",
+      "cash": 10289.780994286615,
+      "positions_value": 241.53134850000006,
+      "equity": 10531.312342786616,
+      "open_positions": 1,
+      "realized_pnl": 543.0120502866138,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-30T09:26:24.849853+00:00",
+      "cash": 10289.780994286615,
+      "positions_value": 241.53134850000006,
+      "equity": 10531.312342786616,
+      "open_positions": 1,
+      "realized_pnl": 543.0120502866138,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-30T15:26:24.849853+00:00",
+      "cash": 10289.780994286615,
+      "positions_value": 241.53134850000006,
+      "equity": 10531.312342786616,
+      "open_positions": 1,
+      "realized_pnl": 543.0120502866138,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-09-30T21:26:24.849853+00:00",
+      "cash": 10289.780994286615,
+      "positions_value": 241.53134850000006,
+      "equity": 10531.312342786616,
+      "open_positions": 1,
+      "realized_pnl": 543.0120502866138,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-01T03:26:24.849853+00:00",
+      "cash": 10287.73449258013,
+      "positions_value": 0.0,
+      "equity": 10287.73449258013,
+      "open_positions": 0,
+      "realized_pnl": 299.9162985801291,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-01T09:26:24.849853+00:00",
+      "cash": 10287.73449258013,
+      "positions_value": 0.0,
+      "equity": 10287.73449258013,
+      "open_positions": 0,
+      "realized_pnl": 299.9162985801291,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-01T15:26:24.849853+00:00",
+      "cash": 10287.73449258013,
+      "positions_value": 0.0,
+      "equity": 10287.73449258013,
+      "open_positions": 0,
+      "realized_pnl": 299.9162985801291,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-01T21:26:24.849853+00:00",
+      "cash": 10287.73449258013,
+      "positions_value": 0.0,
+      "equity": 10287.73449258013,
+      "open_positions": 0,
+      "realized_pnl": 299.9162985801291,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-02T03:26:24.849853+00:00",
+      "cash": 10287.73449258013,
+      "positions_value": 0.0,
+      "equity": 10287.73449258013,
+      "open_positions": 0,
+      "realized_pnl": 299.9162985801291,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-02T09:26:24.849853+00:00",
+      "cash": 9496.97989008013,
+      "positions_value": 785.25,
+      "equity": 10282.22989008013,
+      "open_positions": 1,
+      "realized_pnl": 299.9162985801291,
+      "unrealized_pnl": -5.504602500000033
+    },
+    {
+      "timestamp": "2026-10-02T15:26:24.849853+00:00",
+      "cash": 9496.97989008013,
+      "positions_value": 790.7546025,
+      "equity": 10287.73449258013,
+      "open_positions": 1,
+      "realized_pnl": 299.9162985801291,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-02T21:26:24.849853+00:00",
+      "cash": 9496.97989008013,
+      "positions_value": 790.7546025,
+      "equity": 10287.73449258013,
+      "open_positions": 1,
+      "realized_pnl": 299.9162985801291,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-03T03:26:24.849853+00:00",
+      "cash": 9496.97989008013,
+      "positions_value": 790.7546025,
+      "equity": 10287.73449258013,
+      "open_positions": 1,
+      "realized_pnl": 299.9162985801291,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-03T09:26:24.849853+00:00",
+      "cash": 9496.97989008013,
+      "positions_value": 790.7546025,
+      "equity": 10287.73449258013,
+      "open_positions": 1,
+      "realized_pnl": 299.9162985801291,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-03T15:26:24.849853+00:00",
+      "cash": 9496.97989008013,
+      "positions_value": 790.7546025,
+      "equity": 10287.73449258013,
+      "open_positions": 1,
+      "realized_pnl": 299.9162985801291,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-03T21:26:24.849853+00:00",
+      "cash": 9496.97989008013,
+      "positions_value": 790.7546025,
+      "equity": 10287.73449258013,
+      "open_positions": 1,
+      "realized_pnl": 299.9162985801291,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-04T03:26:24.849853+00:00",
+      "cash": 9205.60154658013,
+      "positions_value": 1080.1046025,
+      "equity": 10285.70614908013,
+      "open_positions": 2,
+      "realized_pnl": 299.9162985801291,
+      "unrealized_pnl": -2.028343500000119
+    },
+    {
+      "timestamp": "2026-10-04T09:26:24.849853+00:00",
+      "cash": 8364.609590790087,
+      "positions_value": 1123.4283435000002,
+      "equity": 9488.037934290087,
+      "open_positions": 2,
+      "realized_pnl": -492.3692367099125,
+      "unrealized_pnl": -5.832670500000177
+    },
+    {
+      "timestamp": "2026-10-04T15:26:24.849853+00:00",
+      "cash": 8364.609590790087,
+      "positions_value": 1129.2610140000004,
+      "equity": 9493.870604790087,
+      "open_positions": 2,
+      "realized_pnl": -492.3692367099125,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-04T21:26:24.849853+00:00",
+      "cash": 8094.529508790087,
+      "positions_value": 1397.4610140000002,
+      "equity": 9491.990522790087,
+      "open_positions": 3,
+      "realized_pnl": -492.3692367099125,
+      "unrealized_pnl": -1.8800820000001295
+    },
+    {
+      "timestamp": "2026-10-05T03:26:24.849853+00:00",
+      "cash": 8094.529508790087,
+      "positions_value": 1399.3410960000003,
+      "equity": 9493.870604790087,
+      "open_positions": 3,
+      "realized_pnl": -492.3692367099125,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-05T09:26:24.849853+00:00",
+      "cash": 8094.529508790087,
+      "positions_value": 1399.3410960000003,
+      "equity": 9493.870604790087,
+      "open_positions": 3,
+      "realized_pnl": -492.3692367099125,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-05T15:26:24.849853+00:00",
+      "cash": 7684.877840790086,
+      "positions_value": 1806.1410960000003,
+      "equity": 9491.018936790086,
+      "open_positions": 4,
+      "realized_pnl": -492.3692367099125,
+      "unrealized_pnl": -2.851668000000018
+    },
+    {
+      "timestamp": "2026-10-05T21:26:24.849853+00:00",
+      "cash": 7684.877840790086,
+      "positions_value": 1808.9927640000003,
+      "equity": 9493.870604790087,
+      "open_positions": 4,
+      "realized_pnl": -492.3692367099125,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-06T03:26:24.849853+00:00",
+      "cash": 9718.14706703173,
+      "positions_value": 679.73175,
+      "equity": 10397.878817031731,
+      "open_positions": 2,
+      "realized_pnl": 413.8929895317308,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-06T09:26:24.849853+00:00",
+      "cash": 9718.14706703173,
+      "positions_value": 679.73175,
+      "equity": 10397.878817031731,
+      "open_positions": 2,
+      "realized_pnl": 413.8929895317308,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-06T15:26:24.849853+00:00",
+      "cash": 9718.14706703173,
+      "positions_value": 679.73175,
+      "equity": 10397.878817031731,
+      "open_positions": 2,
+      "realized_pnl": 413.8929895317308,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-06T21:26:24.849853+00:00",
+      "cash": 10132.294676501017,
+      "positions_value": 409.6516680000001,
+      "equity": 10541.946344501017,
+      "open_positions": 1,
+      "realized_pnl": 558.4995990010175,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-07T03:26:24.849853+00:00",
+      "cash": 10132.294676501017,
+      "positions_value": 409.6516680000001,
+      "equity": 10541.946344501017,
+      "open_positions": 1,
+      "realized_pnl": 558.4995990010175,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-07T09:26:24.849853+00:00",
+      "cash": 10132.294676501017,
+      "positions_value": 409.6516680000001,
+      "equity": 10541.946344501017,
+      "open_positions": 1,
+      "realized_pnl": 558.4995990010175,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-07T15:26:24.849853+00:00",
+      "cash": 10131.070849786214,
+      "positions_value": 0.0,
+      "equity": 10131.070849786214,
+      "open_positions": 0,
+      "realized_pnl": 148.441772286216,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-07T21:26:24.849853+00:00",
+      "cash": 9338.503629286215,
+      "positions_value": 787.0499999999998,
+      "equity": 10125.553629286214,
+      "open_positions": 1,
+      "realized_pnl": 148.441772286216,
+      "unrealized_pnl": -5.517220500000008
+    },
+    {
+      "timestamp": "2026-10-08T03:26:24.849853+00:00",
+      "cash": 9338.503629286215,
+      "positions_value": 792.5672204999998,
+      "equity": 10131.070849786214,
+      "open_positions": 1,
+      "realized_pnl": 148.441772286216,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-08T09:26:24.849853+00:00",
+      "cash": 9338.503629286215,
+      "positions_value": 792.5672204999998,
+      "equity": 10131.070849786214,
+      "open_positions": 1,
+      "realized_pnl": 148.441772286216,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-08T15:26:24.849853+00:00",
+      "cash": 9338.503629286215,
+      "positions_value": 792.5672204999998,
+      "equity": 10131.070849786214,
+      "open_positions": 1,
+      "realized_pnl": 148.441772286216,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-08T21:26:24.849853+00:00",
+      "cash": 9338.503629286215,
+      "positions_value": 792.5672204999998,
+      "equity": 10131.070849786214,
+      "open_positions": 1,
+      "realized_pnl": 148.441772286216,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-09T03:26:24.849853+00:00",
+      "cash": 9106.035370786216,
+      "positions_value": 1023.4172204999996,
+      "equity": 10129.452591286215,
+      "open_positions": 2,
+      "realized_pnl": 148.441772286216,
+      "unrealized_pnl": -1.6182585000000245
+    },
+    {
+      "timestamp": "2026-10-09T09:26:24.849853+00:00",
+      "cash": 9106.035370786216,
+      "positions_value": 1025.0354789999997,
+      "equity": 10131.070849786216,
+      "open_positions": 2,
+      "realized_pnl": 148.441772286216,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-09T15:26:24.849853+00:00",
+      "cash": 9106.035370786216,
+      "positions_value": 1025.0354789999997,
+      "equity": 10131.070849786216,
+      "open_positions": 2,
+      "realized_pnl": 148.441772286216,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-09T21:26:24.849853+00:00",
+      "cash": 9100.090884381381,
+      "positions_value": 232.4682584999998,
+      "equity": 9332.55914288138,
+      "open_positions": 1,
+      "realized_pnl": -648.4879641186176,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-10T03:26:24.849853+00:00",
+      "cash": 9100.090884381381,
+      "positions_value": 232.4682584999998,
+      "equity": 9332.55914288138,
+      "open_positions": 1,
+      "realized_pnl": -648.4879641186176,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-10T09:26:24.849853+00:00",
+      "cash": 9100.090884381381,
+      "positions_value": 232.4682584999998,
+      "equity": 9332.55914288138,
+      "open_positions": 1,
+      "realized_pnl": -648.4879641186176,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-10T15:26:24.849853+00:00",
+      "cash": 9100.090884381381,
+      "positions_value": 232.4682584999998,
+      "equity": 9332.55914288138,
+      "open_positions": 1,
+      "realized_pnl": -648.4879641186176,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-10T21:26:24.849853+00:00",
+      "cash": 9514.160438658879,
+      "positions_value": 0.0,
+      "equity": 9514.160438658879,
+      "open_positions": 0,
+      "realized_pnl": -466.4226598411195,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-11T03:26:24.849853+00:00",
+      "cash": 9143.480057658879,
+      "positions_value": 368.0999999999999,
+      "equity": 9511.580057658879,
+      "open_positions": 1,
+      "realized_pnl": -466.4226598411195,
+      "unrealized_pnl": -2.5803810000000453
+    },
+    {
+      "timestamp": "2026-10-11T09:26:24.849853+00:00",
+      "cash": 9143.480057658879,
+      "positions_value": 370.68038099999995,
+      "equity": 9514.160438658879,
+      "open_positions": 1,
+      "realized_pnl": -466.4226598411195,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-11T15:26:24.849853+00:00",
+      "cash": 9143.480057658879,
+      "positions_value": 370.68038099999995,
+      "equity": 9514.160438658879,
+      "open_positions": 1,
+      "realized_pnl": -466.4226598411195,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-11T21:26:24.849853+00:00",
+      "cash": 9143.480057658879,
+      "positions_value": 370.68038099999995,
+      "equity": 9514.160438658879,
+      "open_positions": 1,
+      "realized_pnl": -466.4226598411195,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-12T03:26:24.849853+00:00",
+      "cash": 9143.480057658879,
+      "positions_value": 370.68038099999995,
+      "equity": 9514.160438658879,
+      "open_positions": 1,
+      "realized_pnl": -466.4226598411195,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-12T09:26:24.849853+00:00",
+      "cash": 9143.480057658879,
+      "positions_value": 370.68038099999995,
+      "equity": 9514.160438658879,
+      "open_positions": 1,
+      "realized_pnl": -466.4226598411195,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-12T15:26:24.849853+00:00",
+      "cash": 9143.480057658879,
+      "positions_value": 370.68038099999995,
+      "equity": 9514.160438658879,
+      "open_positions": 1,
+      "realized_pnl": -466.4226598411195,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-12T21:26:24.849853+00:00",
+      "cash": 9143.480057658879,
+      "positions_value": 370.68038099999995,
+      "equity": 9514.160438658879,
+      "open_positions": 1,
+      "realized_pnl": -466.4226598411195,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-13T03:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-13T09:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-13T15:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-13T21:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-14T03:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-14T09:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-14T15:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-14T21:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-15T03:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-15T09:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-15T15:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-15T21:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-16T03:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-16T09:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-16T15:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-16T21:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-17T03:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-17T09:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-17T15:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-17T21:26:24.849853+00:00",
+      "cash": 9645.411742315253,
+      "positions_value": 0.0,
+      "equity": 9645.411742315253,
+      "open_positions": 0,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-18T03:26:24.849853+00:00",
+      "cash": 9198.601405315252,
+      "positions_value": 443.70000000000005,
+      "equity": 9642.301405315253,
+      "open_positions": 1,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": -3.1103370000000155
+    },
+    {
+      "timestamp": "2026-10-18T09:26:24.849853+00:00",
+      "cash": 9198.601405315252,
+      "positions_value": 446.81033700000006,
+      "equity": 9645.411742315253,
+      "open_positions": 1,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-18T15:26:24.849853+00:00",
+      "cash": 9198.601405315252,
+      "positions_value": 446.81033700000006,
+      "equity": 9645.411742315253,
+      "open_positions": 1,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-18T21:26:24.849853+00:00",
+      "cash": 9198.601405315252,
+      "positions_value": 446.81033700000006,
+      "equity": 9645.411742315253,
+      "open_positions": 1,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-19T03:26:24.849853+00:00",
+      "cash": 8472.647896315251,
+      "positions_value": 1167.7103370000002,
+      "equity": 9640.358233315252,
+      "open_positions": 2,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": -5.053509000000076
+    },
+    {
+      "timestamp": "2026-10-19T09:26:24.849853+00:00",
+      "cash": 8472.647896315251,
+      "positions_value": 1172.7638460000003,
+      "equity": 9645.411742315251,
+      "open_positions": 2,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-19T15:26:24.849853+00:00",
+      "cash": 8472.647896315251,
+      "positions_value": 1172.7638460000003,
+      "equity": 9645.411742315251,
+      "open_positions": 2,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-19T21:26:24.849853+00:00",
+      "cash": 7734.459215815252,
+      "positions_value": 1905.8138460000002,
+      "equity": 9640.273061815253,
+      "open_positions": 3,
+      "realized_pnl": -334.43147518474575,
+      "unrealized_pnl": -5.138680499999964
+    },
+    {
+      "timestamp": "2026-10-20T03:26:24.849853+00:00",
+      "cash": 7732.537604728202,
+      "positions_value": 1464.1421895000003,
+      "equity": 9196.679794228203,
+      "open_positions": 2,
+      "realized_pnl": -782.2715862717964,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-20T09:26:24.849853+00:00",
+      "cash": 7732.537604728202,
+      "positions_value": 1464.1421895000003,
+      "equity": 9196.679794228203,
+      "open_positions": 2,
+      "realized_pnl": -782.2715862717964,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-20T15:26:24.849853+00:00",
+      "cash": 7732.537604728202,
+      "positions_value": 1464.1421895000003,
+      "equity": 9196.679794228203,
+      "open_positions": 2,
+      "realized_pnl": -782.2715862717964,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-20T21:26:24.849853+00:00",
+      "cash": 7732.537604728202,
+      "positions_value": 1464.1421895000003,
+      "equity": 9196.679794228203,
+      "open_positions": 2,
+      "realized_pnl": -782.2715862717964,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-21T03:26:24.849853+00:00",
+      "cash": 7726.247028811971,
+      "positions_value": 738.1886804999999,
+      "equity": 8464.43570931197,
+      "open_positions": 1,
+      "realized_pnl": -1513.066662188027,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-21T09:26:24.849853+00:00",
+      "cash": 7726.247028811971,
+      "positions_value": 738.1886804999999,
+      "equity": 8464.43570931197,
+      "open_positions": 1,
+      "realized_pnl": -1513.066662188027,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-21T15:26:24.849853+00:00",
+      "cash": 7726.247028811971,
+      "positions_value": 738.1886804999999,
+      "equity": 8464.43570931197,
+      "open_positions": 1,
+      "realized_pnl": -1513.066662188027,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-21T21:26:24.849853+00:00",
+      "cash": 9520.224223515257,
+      "positions_value": 0.0,
+      "equity": 9520.224223515257,
+      "open_positions": 0,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-22T03:26:24.849853+00:00",
+      "cash": 9520.224223515257,
+      "positions_value": 0.0,
+      "equity": 9520.224223515257,
+      "open_positions": 0,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-22T09:26:24.849853+00:00",
+      "cash": 9520.224223515257,
+      "positions_value": 0.0,
+      "equity": 9520.224223515257,
+      "open_positions": 0,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-22T15:26:24.849853+00:00",
+      "cash": 9520.224223515257,
+      "positions_value": 0.0,
+      "equity": 9520.224223515257,
+      "open_positions": 0,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-22T21:26:24.849853+00:00",
+      "cash": 9520.224223515257,
+      "positions_value": 0.0,
+      "equity": 9520.224223515257,
+      "open_positions": 0,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-23T03:26:24.849853+00:00",
+      "cash": 9520.224223515257,
+      "positions_value": 0.0,
+      "equity": 9520.224223515257,
+      "open_positions": 0,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-23T09:26:24.849853+00:00",
+      "cash": 9520.224223515257,
+      "positions_value": 0.0,
+      "equity": 9520.224223515257,
+      "open_positions": 0,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-23T15:26:24.849853+00:00",
+      "cash": 9520.224223515257,
+      "positions_value": 0.0,
+      "equity": 9520.224223515257,
+      "open_positions": 0,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-23T21:26:24.849853+00:00",
+      "cash": 9520.224223515257,
+      "positions_value": 0.0,
+      "equity": 9520.224223515257,
+      "open_positions": 0,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-24T03:26:24.849853+00:00",
+      "cash": 8886.714232515256,
+      "positions_value": 629.1,
+      "equity": 9515.814232515257,
+      "open_positions": 1,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": -4.409990999999991
+    },
+    {
+      "timestamp": "2026-10-24T09:26:24.849853+00:00",
+      "cash": 8886.714232515256,
+      "positions_value": 633.509991,
+      "equity": 9520.224223515257,
+      "open_positions": 1,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-24T15:26:24.849853+00:00",
+      "cash": 8886.714232515256,
+      "positions_value": 633.509991,
+      "equity": 9520.224223515257,
+      "open_positions": 1,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-24T21:26:24.849853+00:00",
+      "cash": 8886.714232515256,
+      "positions_value": 633.509991,
+      "equity": 9520.224223515257,
+      "open_positions": 1,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-25T03:26:24.849853+00:00",
+      "cash": 8886.714232515256,
+      "positions_value": 633.509991,
+      "equity": 9520.224223515257,
+      "open_positions": 1,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-25T09:26:24.849853+00:00",
+      "cash": 8886.714232515256,
+      "positions_value": 633.509991,
+      "equity": 9520.224223515257,
+      "open_positions": 1,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-25T15:26:24.849853+00:00",
+      "cash": 8312.114326515257,
+      "positions_value": 1204.1099909999998,
+      "equity": 9516.224317515256,
+      "open_positions": 2,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": -3.99990600000001
+    },
+    {
+      "timestamp": "2026-10-25T21:26:24.849853+00:00",
+      "cash": 8312.114326515257,
+      "positions_value": 1208.1098969999998,
+      "equity": 9520.224223515257,
+      "open_positions": 2,
+      "realized_pnl": -455.80471748474133,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-26T03:26:24.849853+00:00",
+      "cash": 8309.470493777286,
+      "positions_value": 574.5999059999998,
+      "equity": 8884.070399777285,
+      "open_positions": 1,
+      "realized_pnl": -1090.6940502227114,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-26T09:26:24.849853+00:00",
+      "cash": 8309.470493777286,
+      "positions_value": 574.5999059999998,
+      "equity": 8884.070399777285,
+      "open_positions": 1,
+      "realized_pnl": -1090.6940502227114,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-26T15:26:24.849853+00:00",
+      "cash": 7938.336958277286,
+      "positions_value": 943.1499059999999,
+      "equity": 8881.486864277285,
+      "open_positions": 2,
+      "realized_pnl": -1090.6940502227114,
+      "unrealized_pnl": -2.5835354999999254
+    },
+    {
+      "timestamp": "2026-10-26T21:26:24.849853+00:00",
+      "cash": 7938.336958277286,
+      "positions_value": 945.7334414999998,
+      "equity": 8884.070399777285,
+      "open_positions": 2,
+      "realized_pnl": -1090.6940502227114,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-27T03:26:24.849853+00:00",
+      "cash": 7938.336958277286,
+      "positions_value": 945.7334414999998,
+      "equity": 8884.070399777285,
+      "open_positions": 2,
+      "realized_pnl": -1090.6940502227114,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-27T09:26:24.849853+00:00",
+      "cash": 7938.336958277286,
+      "positions_value": 945.7334414999998,
+      "equity": 8884.070399777285,
+      "open_positions": 2,
+      "realized_pnl": -1090.6940502227114,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-27T15:26:24.849853+00:00",
+      "cash": 8665.800933749948,
+      "positions_value": 371.13353550000005,
+      "equity": 9036.934469249947,
+      "open_positions": 1,
+      "realized_pnl": -936.6830747500493,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-27T21:26:24.849853+00:00",
+      "cash": 8665.800933749948,
+      "positions_value": 371.13353550000005,
+      "equity": 9036.934469249947,
+      "open_positions": 1,
+      "realized_pnl": -936.6830747500493,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-28T03:26:24.849853+00:00",
+      "cash": 8660.967491126998,
+      "positions_value": 0.0,
+      "equity": 8660.967491126998,
+      "open_positions": 0,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-28T09:26:24.849853+00:00",
+      "cash": 8660.967491126998,
+      "positions_value": 0.0,
+      "equity": 8660.967491126998,
+      "open_positions": 0,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-28T15:26:24.849853+00:00",
+      "cash": 8660.967491126998,
+      "positions_value": 0.0,
+      "equity": 8660.967491126998,
+      "open_positions": 0,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-28T21:26:24.849853+00:00",
+      "cash": 8660.967491126998,
+      "positions_value": 0.0,
+      "equity": 8660.967491126998,
+      "open_positions": 0,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-29T03:26:24.849853+00:00",
+      "cash": 8660.967491126998,
+      "positions_value": 0.0,
+      "equity": 8660.967491126998,
+      "open_positions": 0,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-29T09:26:24.849853+00:00",
+      "cash": 8660.967491126998,
+      "positions_value": 0.0,
+      "equity": 8660.967491126998,
+      "open_positions": 0,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-29T15:26:24.849853+00:00",
+      "cash": 8660.967491126998,
+      "positions_value": 0.0,
+      "equity": 8660.967491126998,
+      "open_positions": 0,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-29T21:26:24.849853+00:00",
+      "cash": 8660.967491126998,
+      "positions_value": 0.0,
+      "equity": 8660.967491126998,
+      "open_positions": 0,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-30T03:26:24.849853+00:00",
+      "cash": 8660.967491126998,
+      "positions_value": 0.0,
+      "equity": 8660.967491126998,
+      "open_positions": 0,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-30T09:26:24.849853+00:00",
+      "cash": 8660.967491126998,
+      "positions_value": 0.0,
+      "equity": 8660.967491126998,
+      "open_positions": 0,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-30T15:26:24.849853+00:00",
+      "cash": 8660.967491126998,
+      "positions_value": 0.0,
+      "equity": 8660.967491126998,
+      "open_positions": 0,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-30T21:26:24.849853+00:00",
+      "cash": 8228.658098126998,
+      "positions_value": 429.3000000000002,
+      "equity": 8657.958098126997,
+      "open_positions": 1,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": -3.0093929999999887
+    },
+    {
+      "timestamp": "2026-10-31T03:26:24.849853+00:00",
+      "cash": 8228.658098126998,
+      "positions_value": 432.30939300000017,
+      "equity": 8660.967491126998,
+      "open_positions": 1,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-10-31T09:26:24.849853+00:00",
+      "cash": 7754.205336626998,
+      "positions_value": 903.4593930000002,
+      "equity": 8657.664729626998,
+      "open_positions": 2,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": -3.302761499999974
+    },
+    {
+      "timestamp": "2026-10-31T15:26:24.849853+00:00",
+      "cash": 7465.092765626999,
+      "positions_value": 1193.8621545000003,
+      "equity": 8658.954920126998,
+      "open_positions": 3,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": -2.01257099999998
+    },
+    {
+      "timestamp": "2026-10-31T21:26:24.849853+00:00",
+      "cash": 7040.033844626999,
+      "positions_value": 1617.9747255000002,
+      "equity": 8658.008570127,
+      "open_positions": 4,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": -2.9589209999999184
+    },
+    {
+      "timestamp": "2026-11-01T03:26:24.849853+00:00",
+      "cash": 7040.033844626999,
+      "positions_value": 1620.9336465000001,
+      "equity": 8660.967491127,
+      "open_positions": 4,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-01T09:26:24.849853+00:00",
+      "cash": 7040.033844626999,
+      "positions_value": 1620.9336465000001,
+      "equity": 8660.967491127,
+      "open_positions": 4,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-01T15:26:24.849853+00:00",
+      "cash": 7040.033844626999,
+      "positions_value": 1620.9336465000001,
+      "equity": 8660.967491127,
+      "open_positions": 4,
+      "realized_pnl": -1311.9092673730001,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-01T21:26:24.849853+00:00",
+      "cash": 7036.276809333875,
+      "positions_value": 714.171492,
+      "equity": 7750.448301333874,
+      "open_positions": 2,
+      "realized_pnl": -2220.6185526661247,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-02T03:26:24.849853+00:00",
+      "cash": 7036.276809333875,
+      "positions_value": 714.171492,
+      "equity": 7750.448301333874,
+      "open_positions": 2,
+      "realized_pnl": -2220.6185526661247,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-02T09:26:24.849853+00:00",
+      "cash": 7036.276809333875,
+      "positions_value": 714.171492,
+      "equity": 7750.448301333874,
+      "open_positions": 2,
+      "realized_pnl": -2220.6185526661247,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-02T15:26:24.849853+00:00",
+      "cash": 7611.283431850431,
+      "positions_value": 425.0589209999999,
+      "equity": 8036.342352850431,
+      "open_positions": 1,
+      "realized_pnl": -1934.1474301495684,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-02T21:26:24.849853+00:00",
+      "cash": 8136.802144425282,
+      "positions_value": 0.0,
+      "equity": 8136.802144425282,
+      "open_positions": 0,
+      "realized_pnl": -1832.839217574718,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-03T03:26:24.849853+00:00",
+      "cash": 8136.802144425282,
+      "positions_value": 0.0,
+      "equity": 8136.802144425282,
+      "open_positions": 0,
+      "realized_pnl": -1832.839217574718,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-03T09:26:24.849853+00:00",
+      "cash": 8136.802144425282,
+      "positions_value": 0.0,
+      "equity": 8136.802144425282,
+      "open_positions": 0,
+      "realized_pnl": -1832.839217574718,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-03T15:26:24.849853+00:00",
+      "cash": 7848.142727925282,
+      "positions_value": 286.64999999999986,
+      "equity": 8134.792727925282,
+      "open_positions": 1,
+      "realized_pnl": -1832.839217574718,
+      "unrealized_pnl": -2.009416499999986
+    },
+    {
+      "timestamp": "2026-11-03T21:26:24.849853+00:00",
+      "cash": 7848.142727925282,
+      "positions_value": 288.65941649999985,
+      "equity": 8136.802144425282,
+      "open_positions": 1,
+      "realized_pnl": -1832.839217574718,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-04T03:26:24.849853+00:00",
+      "cash": 7848.142727925282,
+      "positions_value": 288.65941649999985,
+      "equity": 8136.802144425282,
+      "open_positions": 1,
+      "realized_pnl": -1832.839217574718,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-04T09:26:24.849853+00:00",
+      "cash": 7848.142727925282,
+      "positions_value": 288.65941649999985,
+      "equity": 8136.802144425282,
+      "open_positions": 1,
+      "realized_pnl": -1832.839217574718,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-04T15:26:24.849853+00:00",
+      "cash": 7848.142727925282,
+      "positions_value": 288.65941649999985,
+      "equity": 8136.802144425282,
+      "open_positions": 1,
+      "realized_pnl": -1832.839217574718,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-04T21:26:24.849853+00:00",
+      "cash": 7848.142727925282,
+      "positions_value": 288.65941649999985,
+      "equity": 8136.802144425282,
+      "open_positions": 1,
+      "realized_pnl": -1832.839217574718,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-05T03:26:24.849853+00:00",
+      "cash": 7848.142727925282,
+      "positions_value": 288.65941649999985,
+      "equity": 8136.802144425282,
+      "open_positions": 1,
+      "realized_pnl": -1832.839217574718,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-05T09:26:24.849853+00:00",
+      "cash": 7848.142727925282,
+      "positions_value": 288.65941649999985,
+      "equity": 8136.802144425282,
+      "open_positions": 1,
+      "realized_pnl": -1832.839217574718,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-05T15:26:24.849853+00:00",
+      "cash": 8656.040779323192,
+      "positions_value": 0.0,
+      "equity": 8656.040779323192,
+      "open_positions": 0,
+      "realized_pnl": -1313.0244161768082,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-05T21:26:24.849853+00:00",
+      "cash": 8656.040779323192,
+      "positions_value": 0.0,
+      "equity": 8656.040779323192,
+      "open_positions": 0,
+      "realized_pnl": -1313.0244161768082,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-06T03:26:24.849853+00:00",
+      "cash": 8656.040779323192,
+      "positions_value": 0.0,
+      "equity": 8656.040779323192,
+      "open_positions": 0,
+      "realized_pnl": -1313.0244161768082,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-06T09:26:24.849853+00:00",
+      "cash": 8656.040779323192,
+      "positions_value": 0.0,
+      "equity": 8656.040779323192,
+      "open_positions": 0,
+      "realized_pnl": -1313.0244161768082,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-06T15:26:24.849853+00:00",
+      "cash": 8656.040779323192,
+      "positions_value": 0.0,
+      "equity": 8656.040779323192,
+      "open_positions": 0,
+      "realized_pnl": -1313.0244161768082,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-06T21:26:24.849853+00:00",
+      "cash": 8656.040779323192,
+      "positions_value": 0.0,
+      "equity": 8656.040779323192,
+      "open_positions": 0,
+      "realized_pnl": -1313.0244161768082,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-07T03:26:24.849853+00:00",
+      "cash": 8237.326021323192,
+      "positions_value": 415.8,
+      "equity": 8653.12602132319,
+      "open_positions": 1,
+      "realized_pnl": -1313.0244161768082,
+      "unrealized_pnl": -2.914758000000006
+    },
+    {
+      "timestamp": "2026-11-07T09:26:24.849853+00:00",
+      "cash": 8237.326021323192,
+      "positions_value": 418.714758,
+      "equity": 8656.040779323192,
+      "open_positions": 1,
+      "realized_pnl": -1313.0244161768082,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-07T15:26:24.849853+00:00",
+      "cash": 8237.326021323192,
+      "positions_value": 418.714758,
+      "equity": 8656.040779323192,
+      "open_positions": 1,
+      "realized_pnl": -1313.0244161768082,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-07T21:26:24.849853+00:00",
+      "cash": 8237.326021323192,
+      "positions_value": 418.714758,
+      "equity": 8656.040779323192,
+      "open_positions": 1,
+      "realized_pnl": -1313.0244161768082,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-08T03:26:24.849853+00:00",
+      "cash": 7982.200037823191,
+      "positions_value": 672.0647580000001,
+      "equity": 8654.264795823192,
+      "open_positions": 2,
+      "realized_pnl": -1313.0244161768082,
+      "unrealized_pnl": -1.7759835000000521
+    },
+    {
+      "timestamp": "2026-11-08T09:26:24.849853+00:00",
+      "cash": 7982.200037823191,
+      "positions_value": 673.8407415000001,
+      "equity": 8656.040779323192,
+      "open_positions": 2,
+      "realized_pnl": -1313.0244161768082,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-08T15:26:24.849853+00:00",
+      "cash": 7982.200037823191,
+      "positions_value": 673.8407415000001,
+      "equity": 8656.040779323192,
+      "open_positions": 2,
+      "realized_pnl": -1313.0244161768082,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-08T21:26:24.849853+00:00",
+      "cash": 7982.200037823191,
+      "positions_value": 673.8407415000001,
+      "equity": 8656.040779323192,
+      "open_positions": 2,
+      "realized_pnl": -1313.0244161768082,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-09T03:26:24.849853+00:00",
+      "cash": 7339.329689156525,
+      "positions_value": 883.3259835000001,
+      "equity": 8222.655672656525,
+      "open_positions": 2,
+      "realized_pnl": -1741.170082843475,
+      "unrealized_pnl": -4.403682000000003
+    },
+    {
+      "timestamp": "2026-11-09T09:26:24.849853+00:00",
+      "cash": 7339.329689156525,
+      "positions_value": 887.7296655000001,
+      "equity": 8227.059354656525,
+      "open_positions": 2,
+      "realized_pnl": -1741.170082843475,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-09T15:26:24.849853+00:00",
+      "cash": 7339.329689156525,
+      "positions_value": 887.7296655000001,
+      "equity": 8227.059354656525,
+      "open_positions": 2,
+      "realized_pnl": -1741.170082843475,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-09T21:26:24.849853+00:00",
+      "cash": 7339.329689156525,
+      "positions_value": 887.7296655000001,
+      "equity": 8227.059354656525,
+      "open_positions": 2,
+      "realized_pnl": -1741.170082843475,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-10T03:26:24.849853+00:00",
+      "cash": 7617.598959230517,
+      "positions_value": 912.5036820000003,
+      "equity": 8530.102641230516,
+      "open_positions": 2,
+      "realized_pnl": -1435.6554637694828,
+      "unrealized_pnl": -1.9620989999998528
+    },
+    {
+      "timestamp": "2026-11-10T09:26:24.849853+00:00",
+      "cash": 7617.598959230517,
+      "positions_value": 914.4657810000001,
+      "equity": 8532.064740230517,
+      "open_positions": 2,
+      "realized_pnl": -1435.6554637694828,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-10T15:26:24.849853+00:00",
+      "cash": 7617.598959230517,
+      "positions_value": 914.4657810000001,
+      "equity": 8532.064740230517,
+      "open_positions": 2,
+      "realized_pnl": -1435.6554637694828,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-10T21:26:24.849853+00:00",
+      "cash": 7616.109097971179,
+      "positions_value": 281.8620990000001,
+      "equity": 7897.971196971179,
+      "open_positions": 1,
+      "realized_pnl": -2068.4863250288213,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-11T03:26:24.849853+00:00",
+      "cash": 7616.109097971179,
+      "positions_value": 281.8620990000001,
+      "equity": 7897.971196971179,
+      "open_positions": 1,
+      "realized_pnl": -2068.4863250288213,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-11T09:26:24.849853+00:00",
+      "cash": 7616.109097971179,
+      "positions_value": 281.8620990000001,
+      "equity": 7897.971196971179,
+      "open_positions": 1,
+      "realized_pnl": -2068.4863250288213,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-11T15:26:24.849853+00:00",
+      "cash": 7616.109097971179,
+      "positions_value": 281.8620990000001,
+      "equity": 7897.971196971179,
+      "open_positions": 1,
+      "realized_pnl": -2068.4863250288213,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-11T21:26:24.849853+00:00",
+      "cash": 7616.109097971179,
+      "positions_value": 281.8620990000001,
+      "equity": 7897.971196971179,
+      "open_positions": 1,
+      "realized_pnl": -2068.4863250288213,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-12T03:26:24.849853+00:00",
+      "cash": 7826.552359135736,
+      "positions_value": 259.19999999999993,
+      "equity": 8085.752359135736,
+      "open_positions": 1,
+      "realized_pnl": -1878.3255718642642,
+      "unrealized_pnl": -1.8169919999999706
+    },
+    {
+      "timestamp": "2026-11-12T09:26:24.849853+00:00",
+      "cash": 7826.552359135736,
+      "positions_value": 261.0169919999999,
+      "equity": 8087.569351135736,
+      "open_positions": 1,
+      "realized_pnl": -1878.3255718642642,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-12T15:26:24.849853+00:00",
+      "cash": 7826.552359135736,
+      "positions_value": 261.0169919999999,
+      "equity": 8087.569351135736,
+      "open_positions": 1,
+      "realized_pnl": -1878.3255718642642,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-12T21:26:24.849853+00:00",
+      "cash": 7826.552359135736,
+      "positions_value": 261.0169919999999,
+      "equity": 8087.569351135736,
+      "open_positions": 1,
+      "realized_pnl": -1878.3255718642642,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-13T03:26:24.849853+00:00",
+      "cash": 7826.552359135736,
+      "positions_value": 261.0169919999999,
+      "equity": 8087.569351135736,
+      "open_positions": 1,
+      "realized_pnl": -1878.3255718642642,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-13T09:26:24.849853+00:00",
+      "cash": 7826.552359135736,
+      "positions_value": 261.0169919999999,
+      "equity": 8087.569351135736,
+      "open_positions": 1,
+      "realized_pnl": -1878.3255718642642,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-13T15:26:24.849853+00:00",
+      "cash": 7826.552359135736,
+      "positions_value": 261.0169919999999,
+      "equity": 8087.569351135736,
+      "open_positions": 1,
+      "realized_pnl": -1878.3255718642642,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-13T21:26:24.849853+00:00",
+      "cash": 7826.552359135736,
+      "positions_value": 261.0169919999999,
+      "equity": 8087.569351135736,
+      "open_positions": 1,
+      "realized_pnl": -1878.3255718642642,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-14T03:26:24.849853+00:00",
+      "cash": 7825.52947042224,
+      "positions_value": 0.0,
+      "equity": 7825.52947042224,
+      "open_positions": 0,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-14T09:26:24.849853+00:00",
+      "cash": 7825.52947042224,
+      "positions_value": 0.0,
+      "equity": 7825.52947042224,
+      "open_positions": 0,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-14T15:26:24.849853+00:00",
+      "cash": 7825.52947042224,
+      "positions_value": 0.0,
+      "equity": 7825.52947042224,
+      "open_positions": 0,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-14T21:26:24.849853+00:00",
+      "cash": 7825.52947042224,
+      "positions_value": 0.0,
+      "equity": 7825.52947042224,
+      "open_positions": 0,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-15T03:26:24.849853+00:00",
+      "cash": 7825.52947042224,
+      "positions_value": 0.0,
+      "equity": 7825.52947042224,
+      "open_positions": 0,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-15T09:26:24.849853+00:00",
+      "cash": 7825.52947042224,
+      "positions_value": 0.0,
+      "equity": 7825.52947042224,
+      "open_positions": 0,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-15T15:26:24.849853+00:00",
+      "cash": 7825.52947042224,
+      "positions_value": 0.0,
+      "equity": 7825.52947042224,
+      "open_positions": 0,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-15T21:26:24.849853+00:00",
+      "cash": 7825.52947042224,
+      "positions_value": 0.0,
+      "equity": 7825.52947042224,
+      "open_positions": 0,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-16T03:26:24.849853+00:00",
+      "cash": 7825.52947042224,
+      "positions_value": 0.0,
+      "equity": 7825.52947042224,
+      "open_positions": 0,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-16T09:26:24.849853+00:00",
+      "cash": 7825.52947042224,
+      "positions_value": 0.0,
+      "equity": 7825.52947042224,
+      "open_positions": 0,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-16T15:26:24.849853+00:00",
+      "cash": 7825.52947042224,
+      "positions_value": 0.0,
+      "equity": 7825.52947042224,
+      "open_positions": 0,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-16T21:26:24.849853+00:00",
+      "cash": 7825.52947042224,
+      "positions_value": 0.0,
+      "equity": 7825.52947042224,
+      "open_positions": 0,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-17T03:26:24.849853+00:00",
+      "cash": 7825.52947042224,
+      "positions_value": 0.0,
+      "equity": 7825.52947042224,
+      "open_positions": 0,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-17T09:26:24.849853+00:00",
+      "cash": 7417.237265922239,
+      "positions_value": 405.45000000000033,
+      "equity": 7822.68726592224,
+      "open_positions": 1,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": -2.84220449999998
+    },
+    {
+      "timestamp": "2026-11-17T15:26:24.849853+00:00",
+      "cash": 7417.237265922239,
+      "positions_value": 408.2922045000003,
+      "equity": 7825.52947042224,
+      "open_positions": 1,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-17T21:26:24.849853+00:00",
+      "cash": 7417.237265922239,
+      "positions_value": 408.2922045000003,
+      "equity": 7825.52947042224,
+      "open_positions": 1,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-18T03:26:24.849853+00:00",
+      "cash": 7417.237265922239,
+      "positions_value": 408.2922045000003,
+      "equity": 7825.52947042224,
+      "open_positions": 1,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-18T09:26:24.849853+00:00",
+      "cash": 7417.237265922239,
+      "positions_value": 408.2922045000003,
+      "equity": 7825.52947042224,
+      "open_positions": 1,
+      "realized_pnl": -2139.8444605777604,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-18T15:26:24.849853+00:00",
+      "cash": 7415.504203302021,
+      "positions_value": 0.0,
+      "equity": 7415.504203302021,
+      "open_positions": 0,
+      "realized_pnl": -2549.0547731979786,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-18T21:26:24.849853+00:00",
+      "cash": 7415.504203302021,
+      "positions_value": 0.0,
+      "equity": 7415.504203302021,
+      "open_positions": 0,
+      "realized_pnl": -2549.0547731979786,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-19T03:26:24.849853+00:00",
+      "cash": 6897.095455302021,
+      "positions_value": 514.8,
+      "equity": 7411.895455302021,
+      "open_positions": 1,
+      "realized_pnl": -2549.0547731979786,
+      "unrealized_pnl": -3.6087479999999914
+    },
+    {
+      "timestamp": "2026-11-19T09:26:24.849853+00:00",
+      "cash": 6897.095455302021,
+      "positions_value": 518.408748,
+      "equity": 7415.504203302021,
+      "open_positions": 1,
+      "realized_pnl": -2549.0547731979786,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-19T15:26:24.849853+00:00",
+      "cash": 6897.095455302021,
+      "positions_value": 518.408748,
+      "equity": 7415.504203302021,
+      "open_positions": 1,
+      "realized_pnl": -2549.0547731979786,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-19T21:26:24.849853+00:00",
+      "cash": 6897.095455302021,
+      "positions_value": 518.408748,
+      "equity": 7415.504203302021,
+      "open_positions": 1,
+      "realized_pnl": -2549.0547731979786,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-20T03:26:24.849853+00:00",
+      "cash": 6897.095455302021,
+      "positions_value": 518.408748,
+      "equity": 7415.504203302021,
+      "open_positions": 1,
+      "realized_pnl": -2549.0547731979786,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-20T09:26:24.849853+00:00",
+      "cash": 6897.095455302021,
+      "positions_value": 518.408748,
+      "equity": 7415.504203302021,
+      "open_positions": 1,
+      "realized_pnl": -2549.0547731979786,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-20T15:26:24.849853+00:00",
+      "cash": 6897.095455302021,
+      "positions_value": 518.408748,
+      "equity": 7415.504203302021,
+      "open_positions": 1,
+      "realized_pnl": -2549.0547731979786,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-20T21:26:24.849853+00:00",
+      "cash": 6897.095455302021,
+      "positions_value": 518.408748,
+      "equity": 7415.504203302021,
+      "open_positions": 1,
+      "realized_pnl": -2549.0547731979786,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-21T03:26:24.849853+00:00",
+      "cash": 7753.094122412984,
+      "positions_value": 0.0,
+      "equity": 7753.094122412984,
+      "open_positions": 0,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-21T09:26:24.849853+00:00",
+      "cash": 7753.094122412984,
+      "positions_value": 0.0,
+      "equity": 7753.094122412984,
+      "open_positions": 0,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-21T15:26:24.849853+00:00",
+      "cash": 7753.094122412984,
+      "positions_value": 0.0,
+      "equity": 7753.094122412984,
+      "open_positions": 0,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-21T21:26:24.849853+00:00",
+      "cash": 7753.094122412984,
+      "positions_value": 0.0,
+      "equity": 7753.094122412984,
+      "open_positions": 0,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-22T03:26:24.849853+00:00",
+      "cash": 7753.094122412984,
+      "positions_value": 0.0,
+      "equity": 7753.094122412984,
+      "open_positions": 0,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-22T09:26:24.849853+00:00",
+      "cash": 7753.094122412984,
+      "positions_value": 0.0,
+      "equity": 7753.094122412984,
+      "open_positions": 0,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-22T15:26:24.849853+00:00",
+      "cash": 7753.094122412984,
+      "positions_value": 0.0,
+      "equity": 7753.094122412984,
+      "open_positions": 0,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-22T21:26:24.849853+00:00",
+      "cash": 7753.094122412984,
+      "positions_value": 0.0,
+      "equity": 7753.094122412984,
+      "open_positions": 0,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-23T03:26:24.849853+00:00",
+      "cash": 7753.094122412984,
+      "positions_value": 0.0,
+      "equity": 7753.094122412984,
+      "open_positions": 0,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-23T09:26:24.849853+00:00",
+      "cash": 7753.094122412984,
+      "positions_value": 0.0,
+      "equity": 7753.094122412984,
+      "open_positions": 0,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-23T15:26:24.849853+00:00",
+      "cash": 7753.094122412984,
+      "positions_value": 0.0,
+      "equity": 7753.094122412984,
+      "open_positions": 0,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-23T21:26:24.849853+00:00",
+      "cash": 7332.113591912984,
+      "positions_value": 418.0499999999999,
+      "equity": 7750.163591912984,
+      "open_positions": 1,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": -2.9305305000000317
+    },
+    {
+      "timestamp": "2026-11-24T03:26:24.849853+00:00",
+      "cash": 7332.113591912984,
+      "positions_value": 420.98053049999993,
+      "equity": 7753.094122412984,
+      "open_positions": 1,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-24T09:26:24.849853+00:00",
+      "cash": 7332.113591912984,
+      "positions_value": 420.98053049999993,
+      "equity": 7753.094122412984,
+      "open_positions": 1,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-24T15:26:24.849853+00:00",
+      "cash": 7332.113591912984,
+      "positions_value": 420.98053049999993,
+      "equity": 7753.094122412984,
+      "open_positions": 1,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-24T21:26:24.849853+00:00",
+      "cash": 7332.113591912984,
+      "positions_value": 420.98053049999993,
+      "equity": 7753.094122412984,
+      "open_positions": 1,
+      "realized_pnl": -2210.4301060870157,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-25T03:26:24.849853+00:00",
+      "cash": 7330.824308952306,
+      "positions_value": 0.0,
+      "equity": 7330.824308952306,
+      "open_positions": 0,
+      "realized_pnl": -2631.859639047694,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-25T09:26:24.849853+00:00",
+      "cash": 6823.744423452305,
+      "positions_value": 503.5500000000001,
+      "equity": 7327.294423452306,
+      "open_positions": 2,
+      "realized_pnl": -2631.859639047694,
+      "unrealized_pnl": -3.5298855000000344
+    },
+    {
+      "timestamp": "2026-11-25T15:26:24.849853+00:00",
+      "cash": 6823.744423452305,
+      "positions_value": 507.07988550000016,
+      "equity": 7330.824308952306,
+      "open_positions": 2,
+      "realized_pnl": -2631.859639047694,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-25T21:26:24.849853+00:00",
+      "cash": 6823.744423452305,
+      "positions_value": 507.07988550000016,
+      "equity": 7330.824308952306,
+      "open_positions": 2,
+      "realized_pnl": -2631.859639047694,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-26T03:26:24.849853+00:00",
+      "cash": 6823.744423452305,
+      "positions_value": 507.07988550000016,
+      "equity": 7330.824308952306,
+      "open_positions": 2,
+      "realized_pnl": -2631.859639047694,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-26T09:26:24.849853+00:00",
+      "cash": 6823.744423452305,
+      "positions_value": 507.07988550000016,
+      "equity": 7330.824308952306,
+      "open_positions": 2,
+      "realized_pnl": -2631.859639047694,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-26T15:26:24.849853+00:00",
+      "cash": 6572.243675952305,
+      "positions_value": 756.8298855,
+      "equity": 7329.0735614523055,
+      "open_positions": 3,
+      "realized_pnl": -2631.859639047694,
+      "unrealized_pnl": -1.750747499999875
+    },
+    {
+      "timestamp": "2026-11-26T21:26:24.849853+00:00",
+      "cash": 6572.243675952305,
+      "positions_value": 758.5806329999999,
+      "equity": 7330.824308952305,
+      "open_positions": 3,
+      "realized_pnl": -2631.859639047694,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-27T03:26:24.849853+00:00",
+      "cash": 6572.243675952305,
+      "positions_value": 758.5806329999999,
+      "equity": 7330.824308952305,
+      "open_positions": 3,
+      "realized_pnl": -2631.859639047694,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-27T09:26:24.849853+00:00",
+      "cash": 7142.942927196962,
+      "positions_value": 251.5007474999998,
+      "equity": 7394.443674696962,
+      "open_positions": 1,
+      "realized_pnl": -2567.2281378030366,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-27T15:26:24.849853+00:00",
+      "cash": 7142.942927196962,
+      "positions_value": 251.5007474999998,
+      "equity": 7394.443674696962,
+      "open_positions": 1,
+      "realized_pnl": -2567.2281378030366,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-27T21:26:24.849853+00:00",
+      "cash": 7142.942927196962,
+      "positions_value": 251.5007474999998,
+      "equity": 7394.443674696962,
+      "open_positions": 1,
+      "realized_pnl": -2567.2281378030366,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-28T03:26:24.849853+00:00",
+      "cash": 7142.942927196962,
+      "positions_value": 251.5007474999998,
+      "equity": 7394.443674696962,
+      "open_positions": 1,
+      "realized_pnl": -2567.2281378030366,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-28T09:26:24.849853+00:00",
+      "cash": 7142.942927196962,
+      "positions_value": 251.5007474999998,
+      "equity": 7394.443674696962,
+      "open_positions": 1,
+      "realized_pnl": -2567.2281378030366,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-28T15:26:24.849853+00:00",
+      "cash": 6617.058381500512,
+      "positions_value": 520.1999999999999,
+      "equity": 7137.258381500512,
+      "open_positions": 1,
+      "realized_pnl": -2820.2648314994867,
+      "unrealized_pnl": -3.64660200000003
+    },
+    {
+      "timestamp": "2026-11-28T21:26:24.849853+00:00",
+      "cash": 5672.684403500512,
+      "positions_value": 1461.6466019999998,
+      "equity": 7134.331005500512,
+      "open_positions": 2,
+      "realized_pnl": -2820.2648314994867,
+      "unrealized_pnl": -6.573977999999897
+    },
+    {
+      "timestamp": "2026-11-29T03:26:24.849853+00:00",
+      "cash": 5207.747886500512,
+      "positions_value": 1929.9205799999997,
+      "equity": 7137.668466500512,
+      "open_positions": 3,
+      "realized_pnl": -2820.2648314994867,
+      "unrealized_pnl": -3.236517000000049
+    },
+    {
+      "timestamp": "2026-11-29T09:26:24.849853+00:00",
+      "cash": 5207.747886500512,
+      "positions_value": 1933.1570969999998,
+      "equity": 7140.904983500512,
+      "open_positions": 3,
+      "realized_pnl": -2820.2648314994867,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-29T15:26:24.849853+00:00",
+      "cash": 5207.747886500512,
+      "positions_value": 1933.1570969999998,
+      "equity": 7140.904983500512,
+      "open_positions": 3,
+      "realized_pnl": -2820.2648314994867,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-29T21:26:24.849853+00:00",
+      "cash": 5207.747886500512,
+      "positions_value": 1933.1570969999998,
+      "equity": 7140.904983500512,
+      "open_positions": 3,
+      "realized_pnl": -2820.2648314994867,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-30T03:26:24.849853+00:00",
+      "cash": 5207.747886500512,
+      "positions_value": 1933.1570969999998,
+      "equity": 7140.904983500512,
+      "open_positions": 3,
+      "realized_pnl": -2820.2648314994867,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-30T09:26:24.849853+00:00",
+      "cash": 5204.013500283714,
+      "positions_value": 1409.3104949999997,
+      "equity": 6613.323995283714,
+      "open_positions": 2,
+      "realized_pnl": -3346.800217716285,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-30T15:26:24.849853+00:00",
+      "cash": 5204.013500283714,
+      "positions_value": 1409.3104949999997,
+      "equity": 6613.323995283714,
+      "open_positions": 2,
+      "realized_pnl": -3346.800217716285,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-11-30T21:26:24.849853+00:00",
+      "cash": 5198.094913978886,
+      "positions_value": 464.9365169999999,
+      "equity": 5663.031430978886,
+      "open_positions": 1,
+      "realized_pnl": -4295.207804021113,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-01T03:26:24.849853+00:00",
+      "cash": 5196.886591550203,
+      "positions_value": 0.0,
+      "equity": 5196.886591550203,
+      "open_positions": 0,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-01T09:26:24.849853+00:00",
+      "cash": 5196.886591550203,
+      "positions_value": 0.0,
+      "equity": 5196.886591550203,
+      "open_positions": 0,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-01T15:26:24.849853+00:00",
+      "cash": 5196.886591550203,
+      "positions_value": 0.0,
+      "equity": 5196.886591550203,
+      "open_positions": 0,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-01T21:26:24.849853+00:00",
+      "cash": 5196.886591550203,
+      "positions_value": 0.0,
+      "equity": 5196.886591550203,
+      "open_positions": 0,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-02T03:26:24.849853+00:00",
+      "cash": 5196.886591550203,
+      "positions_value": 0.0,
+      "equity": 5196.886591550203,
+      "open_positions": 0,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-02T09:26:24.849853+00:00",
+      "cash": 5196.886591550203,
+      "positions_value": 0.0,
+      "equity": 5196.886591550203,
+      "open_positions": 0,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-02T15:26:24.849853+00:00",
+      "cash": 5196.886591550203,
+      "positions_value": 0.0,
+      "equity": 5196.886591550203,
+      "open_positions": 0,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-02T21:26:24.849853+00:00",
+      "cash": 5196.886591550203,
+      "positions_value": 0.0,
+      "equity": 5196.886591550203,
+      "open_positions": 0,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-03T03:26:24.849853+00:00",
+      "cash": 5196.886591550203,
+      "positions_value": 0.0,
+      "equity": 5196.886591550203,
+      "open_positions": 0,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-03T09:26:24.849853+00:00",
+      "cash": 4778.171833550203,
+      "positions_value": 415.79999999999967,
+      "equity": 5193.971833550202,
+      "open_positions": 1,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": -2.9147579999999493
+    },
+    {
+      "timestamp": "2026-12-03T15:26:24.849853+00:00",
+      "cash": 4778.171833550203,
+      "positions_value": 418.7147579999996,
+      "equity": 5196.886591550203,
+      "open_positions": 1,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-03T21:26:24.849853+00:00",
+      "cash": 4778.171833550203,
+      "positions_value": 418.7147579999996,
+      "equity": 5196.886591550203,
+      "open_positions": 1,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-04T03:26:24.849853+00:00",
+      "cash": 4382.114800550203,
+      "positions_value": 812.0147579999996,
+      "equity": 5194.129558550202,
+      "open_positions": 2,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": -2.7570329999999785
+    },
+    {
+      "timestamp": "2026-12-04T09:26:24.849853+00:00",
+      "cash": 4382.114800550203,
+      "positions_value": 814.7717909999996,
+      "equity": 5196.886591550202,
+      "open_positions": 2,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-04T15:26:24.849853+00:00",
+      "cash": 4382.114800550203,
+      "positions_value": 814.7717909999996,
+      "equity": 5196.886591550202,
+      "open_positions": 2,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-04T21:26:24.849853+00:00",
+      "cash": 4382.114800550203,
+      "positions_value": 814.7717909999996,
+      "equity": 5196.886591550202,
+      "open_positions": 2,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-05T03:26:24.849853+00:00",
+      "cash": 4382.114800550203,
+      "positions_value": 814.7717909999996,
+      "equity": 5196.886591550202,
+      "open_positions": 2,
+      "realized_pnl": -4760.424626449796,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-05T09:26:24.849853+00:00",
+      "cash": 6237.136704886366,
+      "positions_value": 396.05703299999993,
+      "equity": 6633.193737886366,
+      "open_positions": 1,
+      "realized_pnl": -3323.281722113633,
+      "unrealized_pnl": 0.0
+    },
+    {
+      "timestamp": "2026-12-05T15:26:24.849853+00:00",
+      "cash": 6237.136704886366,
+      "positions_value": 396.05703299999993,
+      "equity": 6633.193737886366,
+      "open_positions": 1,
+      "realized_pnl": -3323.281722113633,
+      "unrealized_pnl": 0.0
+    }
+  ],
+  "trades": [
+    {
+      "timestamp": "2026-09-12T09:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_LosAngeles_temperature_20260914",
+      "direction": "BUY_NO",
+      "quantity": 1221.5034286453615,
+      "price": 0.7767645000000001,
+      "cost": 950.7181410000001,
+      "fee": 1.897641,
+      "slippage": 4.7205,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.6294,
+      "metadata": {
+        "base_price": 0.7729,
+        "yes_price": 0.2198,
+        "no_price": 0.7729,
+        "spread": 0.0072,
+        "location": "LosAngeles",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-09-12T15:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Chicago_rain_20260914",
+      "direction": "BUY_NO",
+      "quantity": 628.9760854423031,
+      "price": 0.865707,
+      "cost": 545.5980179999999,
+      "fee": 1.0890179999999998,
+      "slippage": 2.7089999999999996,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.36119999999999997,
+      "metadata": {
+        "base_price": 0.8614,
+        "yes_price": 0.1304,
+        "no_price": 0.8614,
+        "spread": 0.0082,
+        "location": "Chicago",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-09-12T21:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_LosAngeles_rain_20260914",
+      "direction": "BUY_YES",
+      "quantity": 746.4985994397762,
+      "price": 0.3229065,
+      "cost": 241.5313485000001,
+      "fee": 0.48209850000000015,
+      "slippage": 1.1992500000000004,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.15990000000000004,
+      "metadata": {
+        "base_price": 0.3213,
+        "yes_price": 0.3213,
+        "no_price": 0.6748,
+        "spread": 0.0039,
+        "location": "LosAngeles",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-09-13T21:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Houston_temperature_20260915",
+      "direction": "BUY_NO",
+      "quantity": 534.6139216432102,
+      "price": 0.7926435,
+      "cost": 424.60576649999985,
+      "fee": 0.8475164999999997,
+      "slippage": 2.108249999999999,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.28109999999999996,
+      "metadata": {
+        "base_price": 0.7887,
+        "yes_price": 0.207,
+        "no_price": 0.7887,
+        "spread": 0.0043,
+        "location": "Houston",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-09-14T09:26:24.849853+00:00",
+      "action": "settle",
+      "token_id": "bt_LosAngeles_temperature_20260914",
+      "direction": "BUY_NO",
+      "quantity": 1221.5034286453615,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 2.443006857290723,
+      "slippage": 0.0,
+      "pnl": 270.23992178807083,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.7767645000000001,
+        "gross_pnl": 272.6829286453615
+      }
+    },
+    {
+      "timestamp": "2026-09-14T14:17:14.101419+00:00",
+      "action": "settle",
+      "token_id": "bt_Chicago_rain_20260914",
+      "direction": "BUY_NO",
+      "quantity": 628.9760854423031,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.2579521708846062,
+      "slippage": 0.0,
+      "pnl": 83.2091332714186,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.865707,
+        "gross_pnl": 84.4670854423032
+      }
+    },
+    {
+      "timestamp": "2026-09-14T17:28:01.573263+00:00",
+      "action": "settle",
+      "token_id": "bt_LosAngeles_rain_20260914",
+      "direction": "BUY_YES",
+      "quantity": 746.4985994397762,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.4929971988795523,
+      "slippage": 0.0,
+      "pnl": 503.95635224089654,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "yes",
+        "won": true,
+        "entry_price": 0.3229065,
+        "gross_pnl": 505.4493494397761
+      }
+    },
+    {
+      "timestamp": "2026-09-14T21:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_NewYork_rain_20260916",
+      "direction": "BUY_NO",
+      "quantity": 1963.8609332113458,
+      "price": 0.219693,
+      "cost": 432.30939300000017,
+      "fee": 0.8628930000000004,
+      "slippage": 2.146500000000001,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.2862000000000001,
+      "metadata": {
+        "base_price": 0.2186,
+        "yes_price": 0.7718,
+        "no_price": 0.2186,
+        "spread": 0.0095,
+        "location": "NewYork",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-09-14T21:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_LosAngeles_temperature_20260916",
+      "direction": "BUY_NO",
+      "quantity": 1030.2917673294928,
+      "price": 0.5407905000000001,
+      "cost": 558.2863440000001,
+      "fee": 1.1143440000000002,
+      "slippage": 2.7720000000000007,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.3696000000000001,
+      "metadata": {
+        "base_price": 0.5381,
+        "yes_price": 0.4556,
+        "no_price": 0.5381,
+        "spread": 0.0062,
+        "location": "LosAngeles",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-09-15T11:21:58.127617+00:00",
+      "action": "settle",
+      "token_id": "bt_Houston_temperature_20260915",
+      "direction": "BUY_NO",
+      "quantity": 534.6139216432102,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.0692278432864204,
+      "slippage": 0.0,
+      "pnl": 109.78644379992393,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.7926435,
+        "gross_pnl": 110.85567164321036
+      }
+    },
+    {
+      "timestamp": "2026-09-16T15:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_LosAngeles_temperature_20260917",
+      "direction": "BUY_NO",
+      "quantity": 481.0095261660274,
+      "price": 0.8123415,
+      "cost": 391.525488,
+      "fee": 0.781488,
+      "slippage": 1.9439999999999997,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.2592,
+      "metadata": {
+        "base_price": 0.8083,
+        "yes_price": 0.1846,
+        "no_price": 0.8083,
+        "spread": 0.0071,
+        "location": "LosAngeles",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-09-16T17:56:52.032663+00:00",
+      "action": "settle",
+      "token_id": "bt_NewYork_rain_20260916",
+      "direction": "BUY_NO",
+      "quantity": 1963.8609332113458,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 3.9277218664226914,
+      "slippage": 0.0,
+      "pnl": -435.3742218664229,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "yes",
+        "won": false,
+        "entry_price": 0.219693,
+        "gross_pnl": -431.4465000000002
+      }
+    },
+    {
+      "timestamp": "2026-09-16T20:13:14.447935+00:00",
+      "action": "settle",
+      "token_id": "bt_LosAngeles_temperature_20260916",
+      "direction": "BUY_NO",
+      "quantity": 1030.2917673294928,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 2.0605835346589854,
+      "slippage": 0.0,
+      "pnl": 471.0591837948337,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.5407905000000001,
+        "gross_pnl": 473.1197673294927
+      }
+    },
+    {
+      "timestamp": "2026-09-17T03:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Houston_temperature_20260918",
+      "direction": "BUY_NO",
+      "quantity": 456.0392291810049,
+      "price": 0.584106,
+      "cost": 266.90800050000007,
+      "fee": 0.5327505000000001,
+      "slippage": 1.3252500000000003,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.17670000000000002,
+      "metadata": {
+        "base_price": 0.5812,
+        "yes_price": 0.4113,
+        "no_price": 0.5812,
+        "spread": 0.0075,
+        "location": "Houston",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-09-17T21:40:28.075383+00:00",
+      "action": "settle",
+      "token_id": "bt_LosAngeles_temperature_20260917",
+      "direction": "BUY_NO",
+      "quantity": 481.0095261660274,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 0.9620190523320548,
+      "slippage": 0.0,
+      "pnl": 89.30350711369537,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.8123415,
+        "gross_pnl": 90.26552616602743
+      }
+    },
+    {
+      "timestamp": "2026-09-18T08:51:29.147730+00:00",
+      "action": "settle",
+      "token_id": "bt_Houston_temperature_20260918",
+      "direction": "BUY_NO",
+      "quantity": 456.0392291810049,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 0.9120784583620097,
+      "slippage": 0.0,
+      "pnl": -267.2873284583621,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "yes",
+        "won": false,
+        "entry_price": 0.584106,
+        "gross_pnl": -266.37525000000005
+      }
+    },
+    {
+      "timestamp": "2026-09-20T09:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Chicago_temperature_20260921",
+      "direction": "BUY_YES",
+      "quantity": 2199.248120300751,
+      "price": 0.1470315,
+      "cost": 324.0054674999999,
+      "fee": 0.6467174999999997,
+      "slippage": 1.6087499999999995,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.21449999999999994,
+      "metadata": {
+        "base_price": 0.1463,
+        "yes_price": 0.1463,
+        "no_price": 0.8484,
+        "spread": 0.0052,
+        "location": "Chicago",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-09-21T07:52:22.002062+00:00",
+      "action": "settle",
+      "token_id": "bt_Chicago_temperature_20260921",
+      "direction": "BUY_YES",
+      "quantity": 2199.248120300751,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 4.398496240601502,
+      "slippage": 0.0,
+      "pnl": -327.7572462406014,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.1470315,
+        "gross_pnl": -323.3587499999999
+      }
+    },
+    {
+      "timestamp": "2026-09-22T09:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Chicago_rain_20260924",
+      "direction": "BUY_YES",
+      "quantity": 2228.450704225353,
+      "price": 0.1783875,
+      "cost": 398.3228055000002,
+      "fee": 0.7950555000000004,
+      "slippage": 1.977750000000001,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.2637000000000001,
+      "metadata": {
+        "base_price": 0.1775,
+        "yes_price": 0.1775,
+        "no_price": 0.8162,
+        "spread": 0.0062,
+        "location": "Chicago",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-09-22T15:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_LosAngeles_rain_20260924",
+      "direction": "BUY_NO",
+      "quantity": 632.9765335529024,
+      "price": 0.7323435,
+      "cost": 464.48336250000006,
+      "fee": 0.9271125,
+      "slippage": 2.30625,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.3075,
+      "metadata": {
+        "base_price": 0.7287,
+        "yes_price": 0.2691,
+        "no_price": 0.7287,
+        "spread": 0.0023,
+        "location": "LosAngeles",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-09-24T06:03:03.232143+00:00",
+      "action": "settle",
+      "token_id": "bt_Chicago_rain_20260924",
+      "direction": "BUY_YES",
+      "quantity": 2228.450704225353,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 4.456901408450706,
+      "slippage": 0.0,
+      "pnl": -401.98465140845093,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.1783875,
+        "gross_pnl": -397.5277500000002
+      }
+    },
+    {
+      "timestamp": "2026-09-24T09:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_LosAngeles_temperature_20260926",
+      "direction": "BUY_NO",
+      "quantity": 586.8090452261307,
+      "price": 0.79998,
+      "cost": 470.37437100000005,
+      "fee": 0.9388710000000001,
+      "slippage": 2.3355,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.31140000000000007,
+      "metadata": {
+        "base_price": 0.796,
+        "yes_price": 0.1947,
+        "no_price": 0.796,
+        "spread": 0.0094,
+        "location": "LosAngeles",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-09-24T13:56:23.592416+00:00",
+      "action": "settle",
+      "token_id": "bt_LosAngeles_rain_20260924",
+      "direction": "BUY_NO",
+      "quantity": 632.9765335529024,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.2659530671058048,
+      "slippage": 0.0,
+      "pnl": 168.1543304857966,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.7323435,
+        "gross_pnl": 169.42028355290242
+      }
+    },
+    {
+      "timestamp": "2026-09-26T07:48:53.168671+00:00",
+      "action": "settle",
+      "token_id": "bt_LosAngeles_temperature_20260926",
+      "direction": "BUY_NO",
+      "quantity": 586.8090452261307,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.1736180904522615,
+      "slippage": 0.0,
+      "pnl": 116.19992713567838,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.79998,
+        "gross_pnl": 117.37354522613064
+      }
+    },
+    {
+      "timestamp": "2026-09-26T21:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Houston_temperature_20260928",
+      "direction": "BUY_NO",
+      "quantity": 556.720890410959,
+      "price": 0.7043039999999999,
+      "cost": 392.8849515,
+      "fee": 0.7842015,
+      "slippage": 1.9507500000000002,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.2601,
+      "metadata": {
+        "base_price": 0.7008,
+        "yes_price": 0.2913,
+        "no_price": 0.7008,
+        "spread": 0.0079,
+        "location": "Houston",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-09-28T19:22:45.757801+00:00",
+      "action": "settle",
+      "token_id": "bt_Houston_temperature_20260928",
+      "direction": "BUY_NO",
+      "quantity": 556.720890410959,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.113441780821918,
+      "slippage": 0.0,
+      "pnl": 163.50669863013704,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.7043039999999999,
+        "gross_pnl": 164.62014041095895
+      }
+    },
+    {
+      "timestamp": "2026-09-29T15:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_NewYork_rain_20261001",
+      "direction": "BUY_YES",
+      "quantity": 1023.250853242321,
+      "price": 0.235572,
+      "cost": 241.53134850000006,
+      "fee": 0.48209850000000015,
+      "slippage": 1.1992500000000004,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.15990000000000004,
+      "metadata": {
+        "base_price": 0.2344,
+        "yes_price": 0.2344,
+        "no_price": 0.7595,
+        "spread": 0.0062,
+        "location": "NewYork",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-10-01T00:34:07.579839+00:00",
+      "action": "settle",
+      "token_id": "bt_NewYork_rain_20261001",
+      "direction": "BUY_YES",
+      "quantity": 1023.250853242321,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 2.046501706484642,
+      "slippage": 0.0,
+      "pnl": -243.0957517064847,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.235572,
+        "gross_pnl": -241.04925000000006
+      }
+    },
+    {
+      "timestamp": "2026-10-02T09:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Houston_rain_20261004",
+      "direction": "BUY_NO",
+      "quantity": 1554.642645020788,
+      "price": 0.5076255,
+      "cost": 790.7546025,
+      "fee": 1.5783525,
+      "slippage": 3.92625,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.5235,
+      "metadata": {
+        "base_price": 0.5051,
+        "yes_price": 0.4883,
+        "no_price": 0.5051,
+        "spread": 0.0067,
+        "location": "Houston",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-10-04T03:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Houston_temperature_20261006",
+      "direction": "BUY_YES",
+      "quantity": 587.2742033691903,
+      "price": 0.49516350000000003,
+      "cost": 291.3783435000001,
+      "fee": 0.5815935000000001,
+      "slippage": 1.4467500000000004,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.19290000000000007,
+      "metadata": {
+        "base_price": 0.4927,
+        "yes_price": 0.4927,
+        "no_price": 0.5032,
+        "spread": 0.0041,
+        "location": "Houston",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-10-04T05:22:12.921007+00:00",
+      "action": "settle",
+      "token_id": "bt_Houston_rain_20261004",
+      "direction": "BUY_NO",
+      "quantity": 1554.642645020788,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 3.109285290041576,
+      "slippage": 0.0,
+      "pnl": -792.2855352900416,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "yes",
+        "won": false,
+        "entry_price": 0.5076255,
+        "gross_pnl": -789.17625
+      }
+    },
+    {
+      "timestamp": "2026-10-04T09:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Miami_rain_20261006",
+      "direction": "BUY_NO",
+      "quantity": 1450.0697107005929,
+      "price": 0.576669,
+      "cost": 837.8826705000002,
+      "fee": 1.6724205000000005,
+      "slippage": 4.1602500000000004,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.5547000000000001,
+      "metadata": {
+        "base_price": 0.5738,
+        "yes_price": 0.4166,
+        "no_price": 0.5738,
+        "spread": 0.0096,
+        "location": "Miami",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-10-04T21:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_NewYork_rain_20261006",
+      "direction": "BUY_NO",
+      "quantity": 414.9775645984836,
+      "price": 0.6495315,
+      "cost": 270.08008199999995,
+      "fee": 0.5390819999999998,
+      "slippage": 1.3409999999999995,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.17879999999999996,
+      "metadata": {
+        "base_price": 0.6463,
+        "yes_price": 0.3487,
+        "no_price": 0.6463,
+        "spread": 0.005,
+        "location": "NewYork",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-10-05T15:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Chicago_rain_20261007",
+      "direction": "BUY_NO",
+      "quantity": 611.9133574007221,
+      "price": 0.6681239999999999,
+      "cost": 409.6516680000001,
+      "fee": 0.8176680000000002,
+      "slippage": 2.0340000000000003,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.2712,
+      "metadata": {
+        "base_price": 0.6648,
+        "yes_price": 0.3295,
+        "no_price": 0.6648,
+        "spread": 0.0057,
+        "location": "Chicago",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-10-06T00:28:50.945615+00:00",
+      "action": "settle",
+      "token_id": "bt_Miami_rain_20261006",
+      "direction": "BUY_NO",
+      "quantity": 1450.0697107005929,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 2.9001394214011857,
+      "slippage": 0.0,
+      "pnl": 610.9593212791915,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.576669,
+        "gross_pnl": 613.8594607005926
+      }
+    },
+    {
+      "timestamp": "2026-10-06T01:56:41.146633+00:00",
+      "action": "settle",
+      "token_id": "bt_Houston_temperature_20261006",
+      "direction": "BUY_YES",
+      "quantity": 587.2742033691903,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.1745484067383807,
+      "slippage": 0.0,
+      "pnl": 295.3029049624518,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "yes",
+        "won": true,
+        "entry_price": 0.49516350000000003,
+        "gross_pnl": 296.4774533691902
+      }
+    },
+    {
+      "timestamp": "2026-10-06T20:04:24.318826+00:00",
+      "action": "settle",
+      "token_id": "bt_NewYork_rain_20261006",
+      "direction": "BUY_NO",
+      "quantity": 414.9775645984836,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 0.8299551291969672,
+      "slippage": 0.0,
+      "pnl": 144.60660946928664,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.6495315,
+        "gross_pnl": 145.4365645984836
+      }
+    },
+    {
+      "timestamp": "2026-10-07T10:50:42.618594+00:00",
+      "action": "settle",
+      "token_id": "bt_Chicago_rain_20261007",
+      "direction": "BUY_NO",
+      "quantity": 611.9133574007221,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 1.2238267148014441,
+      "slippage": 0.0,
+      "pnl": -410.0578267148015,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "yes",
+        "won": false,
+        "entry_price": 0.6681239999999999,
+        "gross_pnl": -408.83400000000006
+      }
+    },
+    {
+      "timestamp": "2026-10-07T21:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Chicago_temperature_20261009",
+      "direction": "BUY_YES",
+      "quantity": 2972.243202416918,
+      "price": 0.26612399999999997,
+      "cost": 792.5672204999998,
+      "fee": 1.5819704999999997,
+      "slippage": 3.935249999999999,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.5246999999999999,
+      "metadata": {
+        "base_price": 0.2648,
+        "yes_price": 0.2648,
+        "no_price": 0.7279,
+        "spread": 0.0073,
+        "location": "Chicago",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-10-09T03:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_LosAngeles_rain_20261010",
+      "direction": "BUY_NO",
+      "quantity": 414.8993529834648,
+      "price": 0.559182,
+      "cost": 232.4682584999998,
+      "fee": 0.46400849999999955,
+      "slippage": 1.154249999999999,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.15389999999999987,
+      "metadata": {
+        "base_price": 0.5564,
+        "yes_price": 0.4397,
+        "no_price": 0.5564,
+        "spread": 0.0038,
+        "location": "LosAngeles",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-10-09T16:18:46.457895+00:00",
+      "action": "settle",
+      "token_id": "bt_Chicago_temperature_20261009",
+      "direction": "BUY_YES",
+      "quantity": 2972.243202416918,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 5.944486404833835,
+      "slippage": 0.0,
+      "pnl": -796.9297364048336,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.26612399999999997,
+        "gross_pnl": -790.9852499999998
+      }
+    },
+    {
+      "timestamp": "2026-10-10T17:44:13.131393+00:00",
+      "action": "settle",
+      "token_id": "bt_LosAngeles_rain_20261010",
+      "direction": "BUY_NO",
+      "quantity": 414.8993529834648,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 0.8297987059669296,
+      "slippage": 0.0,
+      "pnl": 182.06530427749806,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.559182,
+        "gross_pnl": 182.895102983465
+      }
+    },
+    {
+      "timestamp": "2026-10-11T03:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_NewYork_temperature_20261013",
+      "direction": "BUY_YES",
+      "quantity": 502.93755977592554,
+      "price": 0.7355595,
+      "cost": 370.68038099999995,
+      "fee": 0.7398809999999999,
+      "slippage": 1.8404999999999996,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.24539999999999995,
+      "metadata": {
+        "base_price": 0.7319,
+        "yes_price": 0.7319,
+        "no_price": 0.2632,
+        "spread": 0.0049,
+        "location": "NewYork",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-10-13T02:28:54.684964+00:00",
+      "action": "settle",
+      "token_id": "bt_NewYork_temperature_20261013",
+      "direction": "BUY_YES",
+      "quantity": 502.93755977592554,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.0058751195518512,
+      "slippage": 0.0,
+      "pnl": 131.99118465637375,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "yes",
+        "won": true,
+        "entry_price": 0.7355595,
+        "gross_pnl": 132.9970597759256
+      }
+    },
+    {
+      "timestamp": "2026-10-18T03:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_LosAngeles_rain_20261020",
+      "direction": "BUY_YES",
+      "quantity": 960.8055435253358,
+      "price": 0.464109,
+      "cost": 446.81033700000006,
+      "fee": 0.8918370000000001,
+      "slippage": 2.2185,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.29580000000000006,
+      "metadata": {
+        "base_price": 0.4618,
+        "yes_price": 0.4618,
+        "no_price": 0.5282,
+        "spread": 0.01,
+        "location": "LosAngeles",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-10-19T03:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_LosAngeles_temperature_20261021",
+      "direction": "BUY_YES",
+      "quantity": 3145.287958115184,
+      "price": 0.230346,
+      "cost": 725.9535090000003,
+      "fee": 1.4490090000000004,
+      "slippage": 3.6045000000000007,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.48060000000000014,
+      "metadata": {
+        "base_price": 0.2292,
+        "yes_price": 0.2292,
+        "no_price": 0.7655,
+        "spread": 0.0054,
+        "location": "LosAngeles",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-10-19T21:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_NewYork_temperature_20261021",
+      "direction": "BUY_NO",
+      "quantity": 1797.57233938205,
+      "price": 0.409839,
+      "cost": 738.1886804999999,
+      "fee": 1.4734305,
+      "slippage": 3.66525,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.48869999999999997,
+      "metadata": {
+        "base_price": 0.4078,
+        "yes_price": 0.5866,
+        "no_price": 0.4078,
+        "spread": 0.0056,
+        "location": "NewYork",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-10-20T02:06:48.569867+00:00",
+      "action": "settle",
+      "token_id": "bt_LosAngeles_rain_20261020",
+      "direction": "BUY_YES",
+      "quantity": 960.8055435253358,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 1.9216110870506717,
+      "slippage": 0.0,
+      "pnl": -447.84011108705073,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.464109,
+        "gross_pnl": -445.91850000000005
+      }
+    },
+    {
+      "timestamp": "2026-10-21T00:34:09.425677+00:00",
+      "action": "settle",
+      "token_id": "bt_LosAngeles_temperature_20261021",
+      "direction": "BUY_YES",
+      "quantity": 3145.287958115184,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 6.2905759162303685,
+      "slippage": 0.0,
+      "pnl": -730.7950759162306,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.230346,
+        "gross_pnl": -724.5045000000002
+      }
+    },
+    {
+      "timestamp": "2026-10-21T19:56:17.965191+00:00",
+      "action": "settle",
+      "token_id": "bt_NewYork_temperature_20261021",
+      "direction": "BUY_NO",
+      "quantity": 1797.57233938205,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 3.5951446787641,
+      "slippage": 0.0,
+      "pnl": 1057.2619447032857,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.409839,
+        "gross_pnl": 1060.85708938205
+      }
+    },
+    {
+      "timestamp": "2026-10-24T03:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_LosAngeles_temperature_20261025",
+      "direction": "BUY_NO",
+      "quantity": 1321.916368985081,
+      "price": 0.47827949999999997,
+      "cost": 633.509991,
+      "fee": 1.264491,
+      "slippage": 3.1454999999999997,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.4194000000000001,
+      "metadata": {
+        "base_price": 0.4759,
+        "yes_price": 0.5158,
+        "no_price": 0.4759,
+        "spread": 0.0083,
+        "location": "LosAngeles",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-10-25T15:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Houston_rain_20261027",
+      "direction": "BUY_NO",
+      "quantity": 728.9218191108838,
+      "price": 0.786714,
+      "cost": 574.5999059999998,
+      "fee": 1.1469059999999998,
+      "slippage": 2.8529999999999993,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.38039999999999996,
+      "metadata": {
+        "base_price": 0.7828,
+        "yes_price": 0.21,
+        "no_price": 0.7828,
+        "spread": 0.0072,
+        "location": "Houston",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-10-25T22:17:18.570796+00:00",
+      "action": "settle",
+      "token_id": "bt_LosAngeles_temperature_20261025",
+      "direction": "BUY_NO",
+      "quantity": 1321.916368985081,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 2.643832737970162,
+      "slippage": 0.0,
+      "pnl": -634.8893327379701,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "yes",
+        "won": false,
+        "entry_price": 0.47827949999999997,
+        "gross_pnl": -632.2455
+      }
+    },
+    {
+      "timestamp": "2026-10-26T15:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_LosAngeles_rain_20261027",
+      "direction": "BUY_YES",
+      "quantity": 2416.72131147541,
+      "price": 0.1532625,
+      "cost": 371.13353550000005,
+      "fee": 0.7407855000000001,
+      "slippage": 1.84275,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.2457,
+      "metadata": {
+        "base_price": 0.1525,
+        "yes_price": 0.1525,
+        "no_price": 0.8419,
+        "spread": 0.0057,
+        "location": "LosAngeles",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-10-27T11:01:03.869819+00:00",
+      "action": "settle",
+      "token_id": "bt_Houston_rain_20261027",
+      "direction": "BUY_NO",
+      "quantity": 728.9218191108838,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.4578436382217677,
+      "slippage": 0.0,
+      "pnl": 154.01097547266218,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.786714,
+        "gross_pnl": 155.46881911088394
+      }
+    },
+    {
+      "timestamp": "2026-10-27T22:09:26.912741+00:00",
+      "action": "settle",
+      "token_id": "bt_LosAngeles_rain_20261027",
+      "direction": "BUY_YES",
+      "quantity": 2416.72131147541,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 4.8334426229508205,
+      "slippage": 0.0,
+      "pnl": -375.22619262295086,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.1532625,
+        "gross_pnl": -370.39275000000004
+      }
+    },
+    {
+      "timestamp": "2026-10-30T21:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Miami_rain_20261101",
+      "direction": "BUY_YES",
+      "quantity": 1001.6332244517037,
+      "price": 0.430743,
+      "cost": 432.30939300000017,
+      "fee": 0.8628930000000004,
+      "slippage": 2.146500000000001,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.2862000000000001,
+      "metadata": {
+        "base_price": 0.4286,
+        "yes_price": 0.4286,
+        "no_price": 0.5631,
+        "spread": 0.0083,
+        "location": "Miami",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-10-31T09:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_LosAngeles_rain_20261101",
+      "direction": "BUY_YES",
+      "quantity": 876.8844221105528,
+      "price": 0.5399865,
+      "cost": 474.4527615,
+      "fee": 0.9470115000000001,
+      "slippage": 2.35575,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.31410000000000005,
+      "metadata": {
+        "base_price": 0.5373,
+        "yes_price": 0.5373,
+        "no_price": 0.4559,
+        "spread": 0.0068,
+        "location": "LosAngeles",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-10-31T15:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Miami_temperature_20261102",
+      "direction": "BUY_YES",
+      "quantity": 576.1589403973511,
+      "price": 0.5007915000000001,
+      "cost": 289.11257100000006,
+      "fee": 0.5770710000000001,
+      "slippage": 1.4355000000000004,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.19140000000000007,
+      "metadata": {
+        "base_price": 0.4983,
+        "yes_price": 0.4983,
+        "no_price": 0.4952,
+        "spread": 0.0065,
+        "location": "Miami",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-10-31T21:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Miami_rain_20261102",
+      "direction": "BUY_NO",
+      "quantity": 526.571856287425,
+      "price": 0.805608,
+      "cost": 425.0589209999999,
+      "fee": 0.8484209999999999,
+      "slippage": 2.110499999999999,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.28139999999999993,
+      "metadata": {
+        "base_price": 0.8016,
+        "yes_price": 0.1914,
+        "no_price": 0.8016,
+        "spread": 0.007,
+        "location": "Miami",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-11-01T20:06:01.752213+00:00",
+      "action": "settle",
+      "token_id": "bt_Miami_rain_20261101",
+      "direction": "BUY_YES",
+      "quantity": 1001.6332244517037,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 2.0032664489034073,
+      "slippage": 0.0,
+      "pnl": -433.4497664489036,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.430743,
+        "gross_pnl": -431.4465000000002
+      }
+    },
+    {
+      "timestamp": "2026-11-01T20:16:32.292937+00:00",
+      "action": "settle",
+      "token_id": "bt_LosAngeles_rain_20261101",
+      "direction": "BUY_YES",
+      "quantity": 876.8844221105528,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 1.7537688442211057,
+      "slippage": 0.0,
+      "pnl": -475.25951884422113,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.5399865,
+        "gross_pnl": -473.50575000000003
+      }
+    },
+    {
+      "timestamp": "2026-11-02T11:46:55.504644+00:00",
+      "action": "settle",
+      "token_id": "bt_Miami_temperature_20261102",
+      "direction": "BUY_YES",
+      "quantity": 576.1589403973511,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.1523178807947023,
+      "slippage": 0.0,
+      "pnl": 286.4711225165563,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "yes",
+        "won": true,
+        "entry_price": 0.5007915000000001,
+        "gross_pnl": 287.62344039735103
+      }
+    },
+    {
+      "timestamp": "2026-11-02T19:18:16.625968+00:00",
+      "action": "settle",
+      "token_id": "bt_Miami_rain_20261102",
+      "direction": "BUY_NO",
+      "quantity": 526.571856287425,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.05314371257485,
+      "slippage": 0.0,
+      "pnl": 101.30821257485027,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.805608,
+        "gross_pnl": 102.36135628742512
+      }
+    },
+    {
+      "timestamp": "2026-11-03T15:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Miami_temperature_20261105",
+      "direction": "BUY_YES",
+      "quantity": 809.5170855690478,
+      "price": 0.35587050000000003,
+      "cost": 288.65941649999985,
+      "fee": 0.5761664999999997,
+      "slippage": 1.4332499999999992,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.19109999999999994,
+      "metadata": {
+        "base_price": 0.3541,
+        "yes_price": 0.3541,
+        "no_price": 0.6417,
+        "spread": 0.0042,
+        "location": "Miami",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-11-05T10:19:15.173719+00:00",
+      "action": "settle",
+      "token_id": "bt_Miami_temperature_20261105",
+      "direction": "BUY_YES",
+      "quantity": 809.5170855690478,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.6190341711380956,
+      "slippage": 0.0,
+      "pnl": 519.81480139791,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "yes",
+        "won": true,
+        "entry_price": 0.35587050000000003,
+        "gross_pnl": 521.433835569048
+      }
+    },
+    {
+      "timestamp": "2026-11-07T03:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Miami_rain_20261109",
+      "direction": "BUY_YES",
+      "quantity": 5133.333333333333,
+      "price": 0.081405,
+      "cost": 418.714758,
+      "fee": 0.835758,
+      "slippage": 2.0789999999999997,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.2772,
+      "metadata": {
+        "base_price": 0.081,
+        "yes_price": 0.081,
+        "no_price": 0.9099,
+        "spread": 0.009,
+        "location": "Miami",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-11-08T03:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Miami_rain_20261110",
+      "direction": "BUY_NO",
+      "quantity": 561.2538768276474,
+      "price": 0.45365700000000003,
+      "cost": 255.12598350000007,
+      "fee": 0.5092335000000002,
+      "slippage": 1.2667500000000003,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.16890000000000005,
+      "metadata": {
+        "base_price": 0.4514,
+        "yes_price": 0.542,
+        "no_price": 0.4514,
+        "spread": 0.0066,
+        "location": "Miami",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-11-09T02:08:31.283972+00:00",
+      "action": "settle",
+      "token_id": "bt_Miami_rain_20261109",
+      "direction": "BUY_YES",
+      "quantity": 5133.333333333333,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 10.266666666666666,
+      "slippage": 0.0,
+      "pnl": -428.14566666666667,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.081405,
+        "gross_pnl": -417.879
+      }
+    },
+    {
+      "timestamp": "2026-11-09T03:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Houston_temperature_20261110",
+      "direction": "BUY_NO",
+      "quantity": 744.9306296691569,
+      "price": 0.8475165,
+      "cost": 632.603682,
+      "fee": 1.2626819999999999,
+      "slippage": 3.141,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.4188,
+      "metadata": {
+        "base_price": 0.8433,
+        "yes_price": 0.1496,
+        "no_price": 0.8433,
+        "spread": 0.0071,
+        "location": "Houston",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-11-10T02:03:45.985545+00:00",
+      "action": "settle",
+      "token_id": "bt_Miami_rain_20261110",
+      "direction": "BUY_NO",
+      "quantity": 561.2538768276474,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.1225077536552948,
+      "slippage": 0.0,
+      "pnl": 305.51461907399215,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.45365700000000003,
+        "gross_pnl": 306.6371268276474
+      }
+    },
+    {
+      "timestamp": "2026-11-10T03:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_LosAngeles_temperature_20261111",
+      "direction": "BUY_NO",
+      "quantity": 472.40506329113947,
+      "price": 0.5954625,
+      "cost": 281.8620990000001,
+      "fee": 0.5625990000000003,
+      "slippage": 1.3995000000000006,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.1866000000000001,
+      "metadata": {
+        "base_price": 0.5925,
+        "yes_price": 0.3995,
+        "no_price": 0.5925,
+        "spread": 0.008,
+        "location": "LosAngeles",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-11-10T17:05:25.698424+00:00",
+      "action": "settle",
+      "token_id": "bt_Houston_temperature_20261110",
+      "direction": "BUY_NO",
+      "quantity": 744.9306296691569,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 1.4898612593383138,
+      "slippage": 0.0,
+      "pnl": -632.8308612593383,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "yes",
+        "won": false,
+        "entry_price": 0.8475165,
+        "gross_pnl": -631.341
+      }
+    },
+    {
+      "timestamp": "2026-11-11T21:38:36.235598+00:00",
+      "action": "settle",
+      "token_id": "bt_LosAngeles_temperature_20261111",
+      "direction": "BUY_NO",
+      "quantity": 472.40506329113947,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 0.944810126582279,
+      "slippage": 0.0,
+      "pnl": 190.16075316455706,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.5954625,
+        "gross_pnl": 191.10556329113933
+      }
+    },
+    {
+      "timestamp": "2026-11-12T03:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Chicago_temperature_20261114",
+      "direction": "BUY_YES",
+      "quantity": 511.444356748224,
+      "price": 0.5093340000000001,
+      "cost": 261.0169919999999,
+      "fee": 0.5209919999999998,
+      "slippage": 1.2959999999999994,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.17279999999999995,
+      "metadata": {
+        "base_price": 0.5068,
+        "yes_price": 0.5068,
+        "no_price": 0.487,
+        "spread": 0.0063,
+        "location": "Chicago",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-11-14T02:26:15.514107+00:00",
+      "action": "settle",
+      "token_id": "bt_Chicago_temperature_20261114",
+      "direction": "BUY_YES",
+      "quantity": 511.444356748224,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 1.022888713496448,
+      "slippage": 0.0,
+      "pnl": -261.5188887134964,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.5093340000000001,
+        "gross_pnl": -260.4959999999999
+      }
+    },
+    {
+      "timestamp": "2026-11-17T09:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_NewYork_temperature_20261118",
+      "direction": "BUY_YES",
+      "quantity": 866.5313101089984,
+      "price": 0.4702395,
+      "cost": 408.2922045000003,
+      "fee": 0.8149545000000007,
+      "slippage": 2.0272500000000018,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.2703000000000002,
+      "metadata": {
+        "base_price": 0.4679,
+        "yes_price": 0.4679,
+        "no_price": 0.524,
+        "spread": 0.0081,
+        "location": "NewYork",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-11-18T10:01:13.092937+00:00",
+      "action": "settle",
+      "token_id": "bt_NewYork_temperature_20261118",
+      "direction": "BUY_YES",
+      "quantity": 866.5313101089984,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 1.7330626202179966,
+      "slippage": 0.0,
+      "pnl": -409.2103126202183,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.4702395,
+        "gross_pnl": -407.4772500000003
+      }
+    },
+    {
+      "timestamp": "2026-11-19T03:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Miami_temperature_20261120",
+      "direction": "BUY_NO",
+      "quantity": 857.7140953015661,
+      "price": 0.603201,
+      "cost": 518.408748,
+      "fee": 1.0347479999999998,
+      "slippage": 2.574,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.3432,
+      "metadata": {
+        "base_price": 0.6002,
+        "yes_price": 0.3912,
+        "no_price": 0.6002,
+        "spread": 0.0086,
+        "location": "Miami",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-11-20T22:50:18.725589+00:00",
+      "action": "settle",
+      "token_id": "bt_Miami_temperature_20261120",
+      "direction": "BUY_NO",
+      "quantity": 857.7140953015661,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.7154281906031323,
+      "slippage": 0.0,
+      "pnl": 338.624667110963,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.603201,
+        "gross_pnl": 340.3400953015661
+      }
+    },
+    {
+      "timestamp": "2026-11-23T21:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Miami_temperature_20261124",
+      "direction": "BUY_NO",
+      "quantity": 644.6414803392443,
+      "price": 0.6517425,
+      "cost": 420.98053049999993,
+      "fee": 0.8402804999999999,
+      "slippage": 2.0902499999999993,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.27869999999999995,
+      "metadata": {
+        "base_price": 0.6485,
+        "yes_price": 0.3437,
+        "no_price": 0.6485,
+        "spread": 0.0078,
+        "location": "Miami",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-11-24T22:30:02.219560+00:00",
+      "action": "settle",
+      "token_id": "bt_Miami_temperature_20261124",
+      "direction": "BUY_NO",
+      "quantity": 644.6414803392443,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 1.2892829606784886,
+      "slippage": 0.0,
+      "pnl": -421.4295329606784,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "yes",
+        "won": false,
+        "entry_price": 0.6517425,
+        "gross_pnl": -420.1402499999999
+      }
+    },
+    {
+      "timestamp": "2026-11-25T09:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Houston_rain_20261127",
+      "direction": "BUY_YES",
+      "quantity": 1129.614438063987,
+      "price": 0.245019,
+      "cost": 277.33055400000006,
+      "fee": 0.5535540000000001,
+      "slippage": 1.3770000000000002,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.1836,
+      "metadata": {
+        "base_price": 0.2438,
+        "yes_price": 0.2438,
+        "no_price": 0.7527,
+        "spread": 0.0035,
+        "location": "Houston",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-11-25T09:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Miami_temperature_20261127",
+      "direction": "BUY_YES",
+      "quantity": 574.106693507801,
+      "price": 0.399387,
+      "cost": 229.7493315000001,
+      "fee": 0.45858150000000014,
+      "slippage": 1.1407500000000004,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.15210000000000007,
+      "metadata": {
+        "base_price": 0.3974,
+        "yes_price": 0.3974,
+        "no_price": 0.599,
+        "spread": 0.0037,
+        "location": "Miami",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-11-26T15:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Houston_temperature_20261128",
+      "direction": "BUY_YES",
+      "quantity": 1018.9718482252134,
+      "price": 0.2463255,
+      "cost": 251.5007474999998,
+      "fee": 0.5019974999999995,
+      "slippage": 1.2487499999999991,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.1664999999999999,
+      "metadata": {
+        "base_price": 0.2451,
+        "yes_price": 0.2451,
+        "no_price": 0.7497,
+        "spread": 0.0052,
+        "location": "Houston",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-11-27T07:42:56.066949+00:00",
+      "action": "settle",
+      "token_id": "bt_Houston_rain_20261127",
+      "direction": "BUY_YES",
+      "quantity": 1129.614438063987,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 2.2592288761279744,
+      "slippage": 0.0,
+      "pnl": -279.036228876128,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.245019,
+        "gross_pnl": -276.77700000000004
+      }
+    },
+    {
+      "timestamp": "2026-11-27T07:55:29.447156+00:00",
+      "action": "settle",
+      "token_id": "bt_Miami_temperature_20261127",
+      "direction": "BUY_YES",
+      "quantity": 574.106693507801,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.148213387015602,
+      "slippage": 0.0,
+      "pnl": 343.66773012078534,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "yes",
+        "won": true,
+        "entry_price": 0.399387,
+        "gross_pnl": 344.8159435078009
+      }
+    },
+    {
+      "timestamp": "2026-11-28T12:22:28.768542+00:00",
+      "action": "settle",
+      "token_id": "bt_Houston_temperature_20261128",
+      "direction": "BUY_YES",
+      "quantity": 1018.9718482252134,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 2.037943696450427,
+      "slippage": 0.0,
+      "pnl": -253.03669369645024,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.2463255,
+        "gross_pnl": -250.9987499999998
+      }
+    },
+    {
+      "timestamp": "2026-11-28T15:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_NewYork_rain_20261130",
+      "direction": "BUY_YES",
+      "quantity": 1867.1931083991383,
+      "price": 0.279993,
+      "cost": 523.846602,
+      "fee": 1.045602,
+      "slippage": 2.601,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.34679999999999994,
+      "metadata": {
+        "base_price": 0.2786,
+        "yes_price": 0.2786,
+        "no_price": 0.7182,
+        "spread": 0.0032,
+        "location": "NewYork",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-11-28T21:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Miami_rain_20261130",
+      "direction": "BUY_YES",
+      "quantity": 2959.29315241401,
+      "price": 0.3184845,
+      "cost": 944.3739779999999,
+      "fee": 1.8849779999999996,
+      "slippage": 4.688999999999998,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.6252,
+      "metadata": {
+        "base_price": 0.3169,
+        "yes_price": 0.3169,
+        "no_price": 0.6749,
+        "spread": 0.0082,
+        "location": "Miami",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-11-29T03:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_LosAngeles_rain_20261130",
+      "direction": "BUY_NO",
+      "quantity": 604.1612143417952,
+      "price": 0.768021,
+      "cost": 464.9365169999999,
+      "fee": 0.9280169999999999,
+      "slippage": 2.3084999999999996,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.30779999999999996,
+      "metadata": {
+        "base_price": 0.7642,
+        "yes_price": 0.2264,
+        "no_price": 0.7642,
+        "spread": 0.0094,
+        "location": "LosAngeles",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-11-30T06:38:13.829462+00:00",
+      "action": "settle",
+      "token_id": "bt_NewYork_rain_20261130",
+      "direction": "BUY_YES",
+      "quantity": 1867.1931083991383,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 3.7343862167982764,
+      "slippage": 0.0,
+      "pnl": -526.5353862167982,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.279993,
+        "gross_pnl": -522.8009999999999
+      }
+    },
+    {
+      "timestamp": "2026-11-30T16:39:50.520019+00:00",
+      "action": "settle",
+      "token_id": "bt_Miami_rain_20261130",
+      "direction": "BUY_YES",
+      "quantity": 2959.29315241401,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 5.91858630482802,
+      "slippage": 0.0,
+      "pnl": -948.4075863048279,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": false,
+        "entry_price": 0.3184845,
+        "gross_pnl": -942.4889999999998
+      }
+    },
+    {
+      "timestamp": "2026-11-30T22:14:41.691215+00:00",
+      "action": "settle",
+      "token_id": "bt_LosAngeles_rain_20261130",
+      "direction": "BUY_NO",
+      "quantity": 604.1612143417952,
+      "price": 0.0,
+      "cost": 0.0,
+      "fee": 1.2083224286835905,
+      "slippage": 0.0,
+      "pnl": -465.2168224286835,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "yes",
+        "won": false,
+        "entry_price": 0.768021,
+        "gross_pnl": -464.0084999999999
+      }
+    },
+    {
+      "timestamp": "2026-12-03T09:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_NewYork_temperature_20261205",
+      "direction": "BUY_NO",
+      "quantity": 1858.7393831023676,
+      "price": 0.2248185,
+      "cost": 418.7147579999996,
+      "fee": 0.8357579999999992,
+      "slippage": 2.0789999999999984,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.2771999999999998,
+      "metadata": {
+        "base_price": 0.2237,
+        "yes_price": 0.7686,
+        "no_price": 0.2237,
+        "spread": 0.0078,
+        "location": "NewYork",
+        "event_type": "temperature"
+      }
+    },
+    {
+      "timestamp": "2026-12-04T03:26:24.849853+00:00",
+      "action": "open",
+      "token_id": "bt_Chicago_rain_20261205",
+      "direction": "BUY_NO",
+      "quantity": 535.1020408163265,
+      "price": 0.738675,
+      "cost": 396.05703299999993,
+      "fee": 0.7905329999999999,
+      "slippage": 1.9665,
+      "pnl": 0.0,
+      "strategy": "backtest_simple",
+      "confidence": 0.2622,
+      "metadata": {
+        "base_price": 0.735,
+        "yes_price": 0.2555,
+        "no_price": 0.735,
+        "spread": 0.0095,
+        "location": "Chicago",
+        "event_type": "rain"
+      }
+    },
+    {
+      "timestamp": "2026-12-05T08:19:34.657549+00:00",
+      "action": "settle",
+      "token_id": "bt_NewYork_temperature_20261205",
+      "direction": "BUY_NO",
+      "quantity": 1858.7393831023676,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 3.7174787662047355,
+      "slippage": 0.0,
+      "pnl": 1437.1429043361632,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.2248185,
+        "gross_pnl": 1440.860383102368
+      }
+    },
+    {
+      "timestamp": "2026-12-05T17:51:40.847194+00:00",
+      "action": "settle",
+      "token_id": "bt_Chicago_rain_20261205",
+      "direction": "BUY_NO",
+      "quantity": 535.1020408163265,
+      "price": 1.0,
+      "cost": 0.0,
+      "fee": 1.070204081632653,
+      "slippage": 0.0,
+      "pnl": 138.76533673469388,
+      "strategy": "backtest_simple",
+      "confidence": 0.0,
+      "metadata": {
+        "outcome": "no",
+        "won": true,
+        "entry_price": 0.738675,
+        "gross_pnl": 139.83554081632653
+      }
+    }
+  ],
+  "open_positions": [],
+  "strategy_stats": {
+    "backtest_simple": {
+      "open_count": 49,
+      "settle_count": 49,
+      "wins": 25,
+      "losses": 24,
+      "total_pnl": -3184.52,
+      "total_cost": 22201.85,
+      "win_rate": 51.02
+    }
+  }
+}
