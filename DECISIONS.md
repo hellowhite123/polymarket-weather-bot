@@ -140,3 +140,22 @@
 ## 决策编号规则
 
 `DEC-XXXX` 为正式批准决策；`C-XXX` 为技术约定（候选）。新决策按顺序递增编号，记录 Decision / Reason / Rejected / Approved 四要素。
+
+---
+
+## 三、DEC-0013 草案 — 工业化验收基线（PROPOSED — 待 Human 追认）
+
+- **Decision**: 采用「2 条立册 + 2 条引用补丁 + 11 条 PROPOSED 挂起」三层结构，不把 15 条验收目标静默定级为正式决策。
+  - **立册**：
+    - **D-02 风险预算**：瞬时敞口红线 10,000 USDC（绝对上限，触达即全面降仓/熔断）/ 正常目标敞口 5,000 / 单市场硬上限 2,000（受总敞口约束）；单市场 2,000 ≤ 目标 5,000 ≤ 红线 10,000。删除「累计损失预算」表述。
+    - **D-07 恢复目标**：RPO=0 = 本地已确认事实零丢失（WAL+PG crash-safe）；RTO≤5 分钟；恢复不完整则 Halt。交易所侧同步延迟另设 SLA（归 G4 数据源门），不叫 RPO。
+  - **引用 + 补丁（待 F-12/F-13 修订复审通过生效）**：
+    - **D-03**：引用 `DEC-0003`（Polygon PoS / 结算资产 USDC）；补资产角色矩阵（记账 / 交易抵押 / 手续费 / rebate / 换算）。maker rebate 按日以 **pUSD** 支付（官方原文，$1 门槛）；BUY/SELL 实际扣取资产仍待一手样本，不得写成已确认；不得因 rebate 用 pUSD 推断抵押资产也是 pUSD。
+    - **D-08**：引用 `DEC-0012` v4.1 最终性状态机；补 F-12 三层证据（候选市场结果 → UMA 争议/改判状态 → 链上结算证据）。赢家映射唯一合法来源仍是 CLOB `winner` / v2 `final_price`；`resolutions.price` 无论标度不得当 0/1 winner。
+  - **PROPOSED 挂起（11 条）**：D-01、D-04、D-05、D-06、D-09、D-10、D-11、D-12、D-13、D-14、D-15。留在 `docs/PHASE3_INDUSTRIAL_GRADE_ACCEPTANCE_2026-12-05.md` 作目标，标「待 IG-REV 整改 + 独立复审」，不进正式决策日志。
+  - **D-06 特别说明**：原建议「纳入」属疏漏；D-06 挂 F-10（敞口口径待裁）+ F-14（密钥/Allowance 攻击模型待补），改挂起。
+- **Reason**: Human 2026-12-08 裁定否决「5 条 / 15 条」二选一；按可逆性与证据成熟度分层，避免把未闭合的运营/托管目标写成正式决策，也避免把已定稿的 D-02/D-07 继续悬空。
+- **Rejected**: 5 条全量纳入；15 条全量挂起；把 D-06 列入立册；把 15 条静默定级。
+- **Approved**: `PROPOSED`（2026-12-08 Human 裁定结构）；正式生效待 WorkBuddy 独立复审 + Human 追认。
+- **边界**: 本草案不改变 `LIVE = NO-GO`、`P0-02[R10]` 原状态、`P0-03[R10]` BLOCKED、`T12-08` P1/OPEN、Settlement Producer OFF；不产生任何 `VERIFIED` / `CLOSED`。
+- **依据**: `docs/PHASE3_INDUSTRIAL_GRADE_REVIEW_WORKBUDDY_2026-12-06.md` §10/§11/§11.6；`docs/PHASE3_ROUND11_T15_DOC_REVISION_2026-12-08.md` §2。
