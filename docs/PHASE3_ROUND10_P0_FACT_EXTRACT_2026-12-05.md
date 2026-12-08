@@ -3,25 +3,30 @@
 > **出具方**：OpenCode（实施者侧事实整理，**不是审计结论**）。
 > **性质**：只读摘录，**不是**独立验证，**不是**状态裁决。所有状态均照抄台账原文，未升级、未关闭。
 > **用途**：供 WorkBuddy 制作「历史 P0 清零排期表」的事实底稿；最终排期、独立审查结论与终审由 WorkBuddy / Human 填写。
-> **基线**：分支 `feature/trading-database`，HEAD `f0062ec`（2026-12-05）。
-> **代码基线**：最后一个代码提交 `1250970`；`1250970..f0062ec` 共 5 个提交，`*.rs / *.py / *.sql` 改动数 = **0**。
+> **基线**：分支 `feature/trading-database`；本文件原提交 `83d8829`；T-15 修订时 HEAD `9c727e5`（2026-12-08）。
+> **代码基线**：最后一个代码提交 `1250970`；`1250970..9c727e5` 共 9 个提交，`*.rs / *.py / *.sql` 改动数 = **0**。
+> **本轮状态**：T-15 文档修订，`FIXED_PENDING_REVIEW`（2026-12-08）；未改变任何 Finding 状态。
 > **总闸**：`LIVE = NO-GO`（不变）。
 
 ---
 
 ## 0. 使用前必读：三个口径问题
 
-### 0.1 两套 P0 编号并存（排期表必须写全限定名）
+### 0.1 三套 P0 编号并存（排期表必须写全限定名）
 
-台账里存在两套编号，且有三个编号被复用。直接写 `P0-02` / `P0-03` / `P0-RISK-003` 会产生歧义：
+台账里存在三套编号，且有三个编号被复用。直接写 `P0-02` / `P0-03` / `P0-RISK-003` 会产生歧义：
 
-| 编号 | 旧口径（3 位，2026-08/09） | Round 10 口径（2 位，2026-11） | 冲突后果 |
-|---|---|---|---|
-| `P0-02` | `P0-002` Docker Secret → **VERIFIED** | `P0-02` Server 接入 FillWal → **IN_PROGRESS** | 可能把未完成项误记为已关闭 |
-| `P0-03` | `P0-003` RiskEngine 超仓 → **VERIFIED** | `P0-03` 生产 `settlement_id` 来源 → **BLOCKED** | 同上 |
-| `P0-RISK-003` | Gas 费保护硬编码 `0` → **FIXED（待 VERIFIED）** | 盘中平仓 Realized PnL 缺失 → **OPEN** | 两个完全不同的问题 |
+| 冲突键 | 旧 P0 清单（2 位，2026-08/09） | 重映射新编号（3 位） | Round 08 §二-M（2 位，2026-11） | 冲突后果 |
+|---|---|---|---|---|
+| `P0-02` | `P0-02` Docker Secret → **VERIFIED** | `P0-831` | `P0-02` Server 接入 FillWal → **IN_PROGRESS** | 可能把未完成项误记为已关闭 |
+| `P0-03` | `P0-03` RiskEngine 超仓 → **VERIFIED** | `P0-003` | `P0-03` 生产 `settlement_id` 来源 → **BLOCKED** | 同上 |
+| `P0-RISK-003` | Gas 费保护硬编码 `0` → **FIXED（待 VERIFIED）** | — | 盘中平仓 Realized PnL 缺失 → **OPEN** | 两个完全不同的问题 |
 
-**建议**：排期表统一写成 `P0-02[R10]`、`P0-003[legacy]`、`P0-RISK-003[Gas]`、`P0-RISK-003[Intraday]`。
+> 🔴 **禁止写 `P0-002`**：该编号不存在于台账。旧清单 `P0-02` 的重映射新编号是 `P0-831`，不是 `P0-002`。
+> 旧 P0 清单为 2 位（`P0-01~07`）→ 重映射新编号为 3 位（`P0-001`、`P0-831`、`P0-003~007`）。
+> Round 08 §二-M 另用 2 位（`P0-01/02/03`），与旧清单同号不同义。
+
+**建议**：排期表统一写成 `P0-02[R10]`、`P0-831[legacy]`、`P0-003[legacy]`、`P0-RISK-003[Gas]`、`P0-RISK-003[Intraday]`。
 
 出处：`BUG_TRACKER.md:14-27`、`:60`、`:153`、`:1068-1097`；`MASTER_TASKS.md:92-98`。
 
@@ -56,15 +61,16 @@ pytest          未运行（本机缺 pytest / psycopg2 / testing.postgresql）
 
 ---
 
-## 1. P0 主表（尚未 `VERIFIED` / `CLOSED`）
+## 1. P0 及 P0 候选主表（尚未完成独立验证或关闭）
 
 > 「可否独立实施」= OpenCode 在不新增外部账户/凭据/样本的前提下能否推进（仍需 Human / 审计授权）。
 > 「UMA」= 是否强依赖 UMA 生产结算结果源。
+> **统计**：正式 P0 13 项 + P0 候选 4 项 = **17 项**；其中 `OBS-FILL-01/02` 为 `CANDIDATE/TODO`，`OBS-FILL-05/06` 为代码级 `FIXED` 待验证。
 
 | # | Finding | 问题（简） | 台账状态 | 阻塞原因 | 前置依赖 | UMA | 可独立实施 | 验收证据现状 | 独立审查 / 终审 | LIVE | 出处 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 1 | `P0-RISK-001` | 日亏熔断生产零调用 | **PARTIAL**（M1 进程内接线 IMPLEMENTED） | 生产结算源 + 跨重启持久化未实现 | HA-007（UMA POC-1/2/3）、HA-006 持久化、T12-03/T12-04 | **是** | **否** | M1 单测 + mutation 已有；生产调用链缺失 | GPT/WorkBuddy → Human | 阻断 | `BT:17,234-256` |
-| 2 | `P0-RISK-002` | 结算窗口未注册 + 未知即放行 | **OPEN** | 生产装配未注册；`None` 时 fail-open | 权威结算时间源（市场 `endDate`/CLOB metadata 可能足够）、fail-closed 接线 | **否 / 部分**（时间源不必是 UMA） | **是**（需授权） | 无生产注册证据；三场景测试未实施 | GPT/WorkBuddy → Human | 阻断 | `BT:18,260-275`；`MT:100-115` |
+| 2 | `P0-RISK-002` | 结算窗口未注册 + 未知即放行 | **OPEN** | 生产装配未注册；`None` 时 fail-open | 权威结算时间源（市场 `endDate`/CLOB metadata **待核实**）、fail-closed 接线 | **否 / 部分**（时间源待核实；若含 `umaEndDate` 争议期则部分依赖 UMA 时间语义） | **是**（需授权） | 无生产注册证据；三场景测试未实施 | GPT/WorkBuddy → Human | 阻断 | `BT:18,260-275`；`MT:100-115` |
 | 3 | `P0-RISK-003`<br>[Intraday] | 盘中 SELL Fill 的 Realized PnL 绕过日亏 | **OPEN** | 仅设计；FIFO/均价成本 + 风控接入未定 | 成本核算设计授权（不混入 M1） | **否** | **是**（先设计，需授权） | 无 | GPT/WorkBuddy → Human | 阻断 | `MT:92-98`；`BT:19,603` |
 | 4 | `P0-RISK-004` | Poller 预结算旁路绕过 `report_pnl` | **FIXED**（待独立定级） | Phase 1 已移除旁路；最终状态未判 | 独立审查；生产结算源仍缺 | **部分**（生产源） | 审查可推进 / 源不可 | 端到端单测 + mutation 已有 | GPT/WorkBuddy → Human | 阻断至 VERIFIED | `BT:20,279-309` |
 | 5 | `P0-EXEC-004` | 实时成交链不生效 | **FIXED**（09-17，待 VERIFIED） | 待独立三重证据 | G6 / 独立审查 | 否 | 审查可推进 | 09-17 修复记录 | GPT/WorkBuddy → Human | 阻断至 VERIFIED | `BT:154` |
@@ -79,13 +85,13 @@ pytest          未运行（本机缺 pytest / psycopg2 / testing.postgresql）
 | 14 | `OBS-FILL-06` | 订单方向无持久权威源 | **FIXED**（代码级，待独立验证） | 待独立验证 | MT-P3-02-01 | 否 | 验证可推进 | 方向持久化记录 | GPT/WorkBuddy → Human | 候选阻断 | `BT:590` |
 | 15 | `P0-01`[R10] | `AlreadyApplied` 未验证成交集合身份 | **FIXED_PENDING_REVIEW** | 待独立复审 | Batch A 复审 | 否 | 复审可推进 | 源码 diff + 定向/重放测试（实施者报告） | GPT/WorkBuddy → Human | 阻断至 VERIFIED | `BT:1068-1080` |
 | 16 | `P0-02`[R10] | Server 未证明接入 FillWal | **IN_PROGRESS** | completeness reconciliation + 进程级启动测试未完成 | MT-P3-04 装配完成 | 否 | **是** | 装配/replay/挂载/门禁已有 | GPT/WorkBuddy → Human | 阻断 | `BT:1082-1089` |
-| 17 | `P0-03`[R10] | 生产 `settlement_id` 来源未证明 | **BLOCKED** | 无生产事件源/样本 | T12-03 适配器 + T12-04 生产者 + G6 | **是** | **否** | 一手样本已有（T12-06 过复审）；生产源未证 | GPT/WorkBuddy → Human | 阻断 | `BT:1091-1097,1465` |
+| 17 | `P0-03`[R10] | 生产 `settlement_id` 来源未证明 | **BLOCKED** | 无生产事件源/样本 | T12-03 适配器 + T12-04 生产者 + G6 | **部分**（事件源三层 CLOB/gamma/链上，UMA 为最终性关键） | **否** | 一手样本已有（T12-06 过复审）；生产源未证 | GPT/WorkBuddy → Human | 阻断 | `BT:1091-1097,1465` |
 
-> 说明：`P0-RISK-001` 与 `P0-03[R10]` 是 UMA 强耦合项；`P0-RISK-002` **不应默认归入 UMA 阻塞**（结算时间 vs 结算结果）。
+> 说明：`P0-RISK-001` 与 `P0-03[R10]` 是 UMA 强耦合项；`P0-RISK-002` **不应默认归入 UMA 阻塞**（结算时间 vs 结算结果），但其时间语义（`endDate` vs 含 `umaEndDate` 争议期）**待核实**；`P0-03[R10]` 的 UMA 关联标为「部分」（事件源三层，UMA 为最终性关键）。
 
 ### 1.1 已 `VERIFIED`、禁止回退（不列入清零范围）
 
-- 旧 P0 清单中的 `P0-001`~`P0-007` 及 `P0-07`/`P0-11`（TradingGate）均记录为 `VERIFIED`（2026-09-09）。
+- 旧 P0 清单中的 `P0-001`、`P0-831`、`P0-003`~`P0-007` 及 `P0-07`/`P0-11`（TradingGate）均记录为 `VERIFIED`（2026-09-09）。
 - Round 05 晋升的 9 项（`R5-001+A7`、`R5-002+A8`、`R5-003`、`R5-004`、`R5-007/R5-008`、`A2`、`A4`、`A5`、`A6`）禁止回退。
 - `P0-015` 等于 2026-09-16 `VERIFIED`；`P0-013/014` 已闭环。
 
@@ -114,8 +120,8 @@ pytest          未运行（本机缺 pytest / psycopg2 / testing.postgresql）
 
 | 外部输入 | 用途 | 影响 Finding | 当前状态 | 提供方 |
 |---|---|---|---|---|
-| D1：dust / archived / redeemable 账户对拍 | 证明 v2 默认过滤是否漏报 | `T12-10`（A1/A2/A3） | 待拍板/待提供 | Human |
-| D1：收费成交 + BUY/SELL 资金流水 | 证明 fee 扣取/rebate 时机 | `P1-02` / `T12-09`（B1/B4） | 待拍板/待提供 | Human |
+| D1-A：dust / archived / redeemable 账户对拍 | 证明 v2 默认过滤是否漏报 | `T12-10`（A1/A2/A3） | 待拍板/待提供 | Human |
+| D1-B：收费成交 + BUY/SELL 资金流水 | 证明 fee 扣取/rebate 时机 | `P1-02` / `T12-09`（B1/B4） | 待拍板/待提供 | Human |
 | D2：`market_resolved` WS 挂机 | 证明实时结算事件形态 | `T12-08`（C3） | 待拍板 | Human / 挂机 |
 | B5：L2 API 凭据 | 读逐笔 fee 字段 | `P1-02` / `T12-09` | 无凭据，实测 401 | Human |
 | C2：当前未决争议 / `reproposed_price≠price` 样本 | 证明争议改判路径 | `T12-08` | 缺 | 外部样本 |
@@ -129,7 +135,7 @@ pytest          未运行（本机缺 pytest / psycopg2 / testing.postgresql）
 
 ### 第 0 层：不依赖新外部输入（仍需授权）
 
-- `P0-RISK-002`：结算窗口 fail-closed 接线（时间源可先用市场 metadata，需核实）。
+- `P0-RISK-002`：结算窗口 fail-closed 接线（时间源待核实；若含 `umaEndDate` 争议期则部分依赖 UMA）。
 - `P0-RISK-003[Intraday]`：成本核算设计（先设计，不实施）。
 - `P0-BUYNO-001`、`P0-GAMMA-001`、`P0-FORECAST-001`：Python 上游/策略修复。
 - `P0-02[R10]`：completeness reconciliation + 进程级启动测试。
@@ -138,7 +144,7 @@ pytest          未运行（本机缺 pytest / psycopg2 / testing.postgresql）
 
 ### 第 1 层：依赖账户/样本/凭据
 
-- `T12-10`（A1/A2/A3/A5）、`P1-02`（B1/B4/B5）、`T12-08`（C2/C3）。
+- `T12-10`（D1-A / A1/A2/A3/A5）、`P1-02`（D1-B / B1/B4/B5）、`T12-08`（C2/C3）。
 
 ### 第 2 层：强依赖 UMA
 
