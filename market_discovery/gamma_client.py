@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import random
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
@@ -27,6 +28,21 @@ GAMMA_API_BASE = "https://gamma-api.polymarket.com"
 DEFAULT_TIMEOUT = 15  # 秒
 
 
+class GammaUnavailableError(RuntimeError):
+    """Gamma API 不可用，且未允许 mock 降级。"""
+
+
+def _allow_mock_fallback_from_env(default: bool) -> bool:
+    """ALLOW_MOCK_FALLBACK=1/true/yes（忽略大小写）= True。
+
+    环境变量存在时优先于构造参数；不存在时使用传入的默认值。
+    """
+    raw = os.environ.get("ALLOW_MOCK_FALLBACK")
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes"}
+
+
 class GammaClient:
     """Polymarket Gamma API 客户端。
 
@@ -35,6 +51,8 @@ class GammaClient:
         tag: 市场标签过滤，默认 weather。
         timeout: 单次请求超时（秒）。
         force_mock: True 时跳过网络直接返回 mock 数据。
+        allow_mock_fallback: True 时 API 异常/空列表降级 mock；默认 False（fail-closed）。
+            环境变量 ALLOW_MOCK_FALLBACK=1/true/yes 可覆盖。
         mock_seed: mock 数据随机种子（可复现）。
     """
 
@@ -45,11 +63,15 @@ class GammaClient:
         timeout: float = DEFAULT_TIMEOUT,
         force_mock: bool = False,
         mock_seed: Optional[int] = None,
+        allow_mock_fallback: bool = False,
     ):
         self.base_url = base_url.rstrip("/")
         self.tag = tag
         self.timeout = timeout
         self.force_mock = force_mock
+        self.allow_mock_fallback = _allow_mock_fallback_from_env(
+            allow_mock_fallback
+        )
         self._mock_rng = random.Random(mock_seed)
         self._mock_round = 0  # 模拟轮次计数，驱动"新盘出现"
         self._last_mock: List[MarketInfo] = []
@@ -59,19 +81,30 @@ class GammaClient:
     # ----------------------------------------------------------------
 
     async def fetch_weather_markets(self) -> List[MarketInfo]:
-        """拉取天气盘列表。真实 API 失败时自动降级 mock。"""
+        """拉取天气盘列表。
+
+        默认 fail-closed：API 异常或空列表抛 GammaUnavailableError。
+        仅当 allow_mock_fallback=True（或 ALLOW_MOCK_FALLBACK=1/true/yes）时降级 mock。
+        force_mock=True 时直接返回 mock（测试/本地回放）。
+        """
         if self.force_mock:
             return self.fetch_mock_markets()
 
         try:
             markets = await self._fetch_from_gamma()
-            if not markets:
-                logger.warning("Gamma API 返回空列表，降级 mock 数据")
-                return self.fetch_mock_markets()
-            return markets
         except Exception as e:
-            logger.warning("Gamma API 请求失败 (%s)，降级 mock 数据", e)
-            return self.fetch_mock_markets()
+            if self.allow_mock_fallback:
+                logger.error("Gamma API 请求失败 (%s)，返回 mock 假数据", e)
+                return self.fetch_mock_markets()
+            raise GammaUnavailableError(f"Gamma API 请求失败: {e}") from e
+
+        if not markets:
+            if self.allow_mock_fallback:
+                logger.error("Gamma API 返回空列表，返回 mock 假数据")
+                return self.fetch_mock_markets()
+            raise GammaUnavailableError("Gamma API 返回空列表")
+
+        return markets
 
     async def is_api_reachable(self) -> bool:
         """探测真实 API 是否可达（供启动时提示模式）。"""
@@ -179,6 +212,7 @@ class GammaClient:
                 volume=round(self._mock_rng.uniform(5000, 120000), 2),
                 liquidity=round(self._mock_rng.uniform(2000, 30000), 2),
                 tags=["weather", event],
+                is_mock=True,
             )
 
         # 第 0 轮: 固定基础盘

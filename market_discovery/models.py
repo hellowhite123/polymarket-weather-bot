@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import json
+import math
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
@@ -26,19 +28,46 @@ def _iso_to_ts(iso_str: Optional[str]) -> Optional[float]:
         return None
 
 
-def _parse_prices(raw) -> List[float]:
-    """解析 outcomePrices（可能是 ["0.55","0.45"] 或 ["55","45"] 百分比）。"""
-    if not raw:
+def _decode_json_list(raw, field: str) -> list:
+    """把可能是 JSON 字符串的列表字段解码为 list。
+
+    Gamma API 对 outcomes / clobTokenIds / outcomePrices 可能返回
+    序列化 JSON 字符串（如 '["Yes", "No"]'），不能逐字符遍历。
+    """
+    if raw is None:
         return []
-    out = []
-    for p in raw:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (json.JSONDecodeError, TypeError) as exc:
+            snippet = raw[:80]
+            raise ValueError(f"{field} JSON 解析失败: {snippet!r}") from exc
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(f"{field} 类型不支持: {type(raw).__name__}")
+    return list(raw)
+
+
+def _parse_prices(raw) -> List[float]:
+    """解析 outcomePrices（JSON 字符串 / list / 百分比）。
+
+    任何无法解析的元素都抛 ValueError，不再静默填 0.5。
+    """
+    if raw is None or raw == "":
+        return []
+    values = _decode_json_list(raw, "outcomePrices")
+    out: List[float] = []
+    for idx, p in enumerate(values):
         try:
             v = float(p)
-            if v > 1.0:  # 百分比格式
-                v /= 100.0
-            out.append(max(0.0, min(1.0, v)))
-        except (ValueError, TypeError):
-            out.append(0.5)
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                f"outcomePrices[{idx}] 无法解析为数字: {p!r}"
+            ) from exc
+        if not math.isfinite(v):
+            raise ValueError(f"outcomePrices[{idx}] 非有限数: {p!r}")
+        if v > 1.0:  # 百分比格式
+            v /= 100.0
+        out.append(max(0.0, min(1.0, v)))
     return out
 
 
@@ -84,6 +113,7 @@ class MarketInfo:
     # 派生字段
     location: str = ""           # 城市名（从 question 提取，尽力而为）
     event_type: str = "rain"     # rain/temperature/snow/wind/humidity
+    is_mock: bool = False        # True = mock 假盘；网关/执行层必须据此拒单
 
     def __post_init__(self):
         if not self.location:
@@ -149,7 +179,7 @@ class MarketInfo:
             "condition_id", "yes_token_id", "no_token_id", "question", "outcomes",
             "outcome_prices", "end_date_utc", "start_date_utc", "active",
             "closed", "category", "tags", "volume", "liquidity",
-            "location", "event_type",
+            "location", "event_type", "is_mock",
         )
         kwargs = {k: data[k] for k in fields if k in data}
         # 兼容旧数据：只有 token_id（无 yes/no 拆分）时映射到 yes_token_id
@@ -173,26 +203,48 @@ class MarketInfo:
           endDate / startDate / active / closed / category / tags /
           volume / liquidity
         """
-        token_ids = raw.get("clobTokenIds") or raw.get("tokenIds") or []
+        condition_id = str(raw.get("conditionId") or raw.get("id") or "")
+        token_ids = _decode_json_list(
+            raw.get("clobTokenIds") or raw.get("tokenIds") or [],
+            "clobTokenIds",
+        )
         if len(token_ids) < 2:
             raise ValueError(
-                f"二元市场缺少 YES/NO token: "
-                f"condition_id={raw.get('conditionId') or raw.get('id')}"
+                f"二元市场缺少 YES/NO token: condition_id={condition_id}"
             )
-        outcomes = [str(o) for o in (raw.get("outcomes") or ["Yes", "No"])]
+        outcomes = [
+            str(o)
+            for o in _decode_json_list(
+                raw.get("outcomes") or ["Yes", "No"],
+                "outcomes",
+            )
+        ]
         if len(outcomes) != 2:
             raise ValueError(f"目前只支持二元市场 outcomes={outcomes}")
+        try:
+            outcome_prices = _parse_prices(raw.get("outcomePrices"))
+        except ValueError as exc:
+            raise ValueError(
+                f"market {condition_id} outcomePrices 解析失败: {exc}"
+            ) from exc
+        if not outcome_prices:
+            raise ValueError(f"market {condition_id} 缺少 outcomePrices")
+        if len(outcome_prices) != len(outcomes):
+            raise ValueError(
+                f"market {condition_id} outcomePrices 数量 "
+                f"{len(outcome_prices)} != outcomes 数量 {len(outcomes)}"
+            )
         tags = [
             t.get("label") if isinstance(t, dict) else str(t)
             for t in (raw.get("tags") or [])
         ]
         return cls(
-            condition_id=str(raw.get("conditionId") or raw.get("id") or ""),
+            condition_id=condition_id,
             yes_token_id=str(token_ids[0]),
             no_token_id=str(token_ids[1]),
             question=str(raw.get("question") or ""),
             outcomes=outcomes,
-            outcome_prices=_parse_prices(raw.get("outcomePrices")),
+            outcome_prices=outcome_prices,
             end_date_utc=_iso_to_ts(raw.get("endDate")),
             start_date_utc=_iso_to_ts(raw.get("startDate")),
             active=bool(raw.get("active", True)),

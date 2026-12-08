@@ -17,8 +17,13 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from market_discovery.gamma_client import GammaClient
-from market_discovery.models import MarketInfo, infer_event_type, extract_location
+from market_discovery.gamma_client import GammaClient, GammaUnavailableError
+from market_discovery.models import (
+    MarketInfo,
+    infer_event_type,
+    extract_location,
+    _parse_prices,
+)
 from market_discovery.registry import MarketRegistry
 from market_discovery.scanner import MarketScanner
 
@@ -89,6 +94,7 @@ def test_p0_yes_no_tokens():
         "conditionId": "c1",
         "clobTokenIds": ["YES123", "NO456"],
         "outcomes": ["Yes", "No"],
+        "outcomePrices": ["0.55", "0.45"],
         "endDate": "2099-01-01T00:00:00Z",
     })
     check("yes_token_id 正确", m.yes_token_id == "YES123", m.yes_token_id)
@@ -131,6 +137,162 @@ def test_gamma_mock():
     check("fetch_weather_markets 返回非空", len(markets) > 0)
     all_valid = all(m.end_date_utc is not None and m.token_id for m in markets)
     check("所有市场含 token/截止时间", all_valid)
+
+
+# ----------------------------------------------------------------
+# 2b. P0-GAMMA-001 修复
+# ----------------------------------------------------------------
+
+def _gamma_raw(
+    condition_id: str = "gamma-1",
+    outcome_prices='["0.55", "0.45"]',
+    outcomes=("Yes", "No"),
+    clob_token_ids=("YES-1", "NO-1"),
+):
+    """构造 Gamma 形状的 raw dict；字段可传 JSON 字符串或 list。"""
+    raw = {
+        "conditionId": condition_id,
+        "clobTokenIds": clob_token_ids,
+        "outcomes": outcomes,
+        "endDate": "2099-01-01T00:00:00Z",
+    }
+    if outcome_prices is not None:
+        raw["outcomePrices"] = outcome_prices
+    return raw
+
+
+def test_p0_gamma_001():
+    print("\n== 2b. P0-GAMMA-001 修复 ==")
+
+    # --- _parse_prices ---
+    check("_parse_prices list", _parse_prices(["0.55", "0.45"]) == [0.55, 0.45])
+    check("_parse_prices JSON 字符串",
+          _parse_prices('["0.55", "0.45"]') == [0.55, 0.45])
+    check("_parse_prices 百分比",
+          _parse_prices('["55", "45"]') == [0.55, 0.45])
+    check("_parse_prices None", _parse_prices(None) == [])
+    check("_parse_prices 空 list", _parse_prices([]) == [])
+    check("_parse_prices 空字符串", _parse_prices("") == [])
+
+    for label, raw in (
+        ("bad json", "bad json"),
+        ("bad item", ["abc"]),
+        ("non-finite", ["nan"]),
+    ):
+        try:
+            _parse_prices(raw)
+            check(f"_parse_prices {label} raise", False, "未抛异常")
+        except ValueError:
+            check(f"_parse_prices {label} raise", True)
+
+    parsed = _parse_prices('["0.55", "0.45"]')
+    check("JSON 字符串恰好 2 个值", len(parsed) == 2, f"n={len(parsed)}")
+
+    # --- from_gamma 真实 Gamma 形状（字段本身是 JSON 字符串）---
+    m = MarketInfo.from_gamma(_gamma_raw(
+        clob_token_ids='["YES-1", "NO-1"]',
+        outcomes='["Yes", "No"]',
+    ))
+    check("from_gamma JSON 字符串 tokens",
+          m.yes_token_id == "YES-1" and m.no_token_id == "NO-1")
+    check("from_gamma JSON 字符串 outcomes", m.outcomes == ["Yes", "No"],
+          str(m.outcomes))
+    check("from_gamma JSON 字符串 prices", m.outcome_prices == [0.55, 0.45],
+          str(m.outcome_prices))
+    check("from_gamma 真实盘 is_mock False", m.is_mock is False)
+
+    # 缺 outcomePrices -> raise，消息含 condition_id
+    try:
+        MarketInfo.from_gamma(_gamma_raw(
+            condition_id="missing-1", outcome_prices=None,
+        ))
+        check("from_gamma 缺 prices raise", False, "未抛异常")
+    except ValueError as e:
+        check("from_gamma 缺 prices raise", "missing-1" in str(e), str(e))
+
+    # 16 个垃圾值 -> raise（长度校验）
+    try:
+        MarketInfo.from_gamma(_gamma_raw(outcome_prices=["0.5"] * 16))
+        check("from_gamma 16 prices raise", False, "未抛异常")
+    except ValueError:
+        check("from_gamma 16 prices raise", True)
+
+    # --- 客户端 fail-closed ---
+    async def boom():
+        raise RuntimeError("network down")
+
+    async def empty():
+        return []
+
+    async def run_client(env_value, fetch_impl, **kwargs):
+        old = os.environ.get("ALLOW_MOCK_FALLBACK")
+        if env_value is None:
+            os.environ.pop("ALLOW_MOCK_FALLBACK", None)
+        else:
+            os.environ["ALLOW_MOCK_FALLBACK"] = env_value
+        try:
+            client = GammaClient(**kwargs)
+            client._fetch_from_gamma = fetch_impl
+            try:
+                return await client.fetch_weather_markets(), None
+            except Exception as exc:
+                return None, exc
+        finally:
+            if old is None:
+                os.environ.pop("ALLOW_MOCK_FALLBACK", None)
+            else:
+                os.environ["ALLOW_MOCK_FALLBACK"] = old
+
+    markets, err = asyncio.run(run_client(None, boom))
+    check("默认无 env + API 异常 -> GammaUnavailableError",
+          isinstance(err, GammaUnavailableError), repr(err))
+    markets, err = asyncio.run(run_client(None, empty))
+    check("默认无 env + 空列表 -> GammaUnavailableError",
+          isinstance(err, GammaUnavailableError), repr(err))
+
+    markets, err = asyncio.run(run_client("1", boom))
+    check("ALLOW_MOCK_FALLBACK=1 + 异常 -> mock",
+          err is None and markets and all(x.is_mock for x in markets),
+          repr(err))
+    markets, err = asyncio.run(run_client("YES", empty))
+    check("ALLOW_MOCK_FALLBACK=YES + 空列表 -> mock",
+          err is None and markets and all(x.is_mock for x in markets),
+          repr(err))
+
+    # 降级日志必须明确写「mock 假数据」
+    from unittest.mock import patch
+    import market_discovery.gamma_client as gc
+    old = os.environ.get("ALLOW_MOCK_FALLBACK")
+    os.environ["ALLOW_MOCK_FALLBACK"] = "1"
+    try:
+        client = GammaClient(mock_seed=7)
+        client._fetch_from_gamma = boom
+        with patch.object(gc.logger, "error") as log_error:
+            markets = asyncio.run(client.fetch_weather_markets())
+        logged = " ".join(
+            str(a) for call in log_error.call_args_list for a in call.args
+        )
+        check("降级日志含「mock 假数据」", "mock 假数据" in logged, logged)
+    finally:
+        if old is None:
+            os.environ.pop("ALLOW_MOCK_FALLBACK", None)
+        else:
+            os.environ["ALLOW_MOCK_FALLBACK"] = old
+
+    # force_mock=True 不得触网
+    async def must_not_call():
+        raise AssertionError("force_mock 不应触网")
+
+    client = GammaClient(force_mock=True, mock_seed=7)
+    client._fetch_from_gamma = must_not_call
+    markets = asyncio.run(client.fetch_weather_markets())
+    check("force_mock=True 直接 mock",
+          bool(markets) and all(x.is_mock for x in markets))
+
+    # --- is_mock 持久化 ---
+    d = markets[0].to_dict()
+    restored = MarketInfo.from_dict(d)
+    check("is_mock to_dict/from_dict 往返", restored.is_mock is True)
 
 
 # ----------------------------------------------------------------
@@ -247,7 +409,7 @@ def test_cli():
             capture_output=True, text=True,
         )
         check("CLI --run-once 退出码 0", r1.returncode == 0,
-              f"code={r1.returncode} stderr={r1.stderr[:200]}")
+              f"code={r1.returncode} stderr={(r1.stderr or '')[:200]}")
         check("CLI 生成注册表文件", os.path.exists(path))
 
         r2 = subprocess.run(
@@ -256,7 +418,7 @@ def test_cli():
             capture_output=True, text=True,
         )
         check("CLI --status 退出码 0", r2.returncode == 0,
-              f"code={r2.returncode} stderr={r2.stderr[:200]}")
+              f"code={r2.returncode} stderr={(r2.stderr or '')[:200]}")
 
 
 # ----------------------------------------------------------------
@@ -406,6 +568,7 @@ def main():
     test_models()
     test_p0_yes_no_tokens()
     test_gamma_mock()
+    test_p0_gamma_001()
     test_registry()
     test_scanner()
     test_cli()
