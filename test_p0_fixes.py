@@ -18,8 +18,22 @@ from strategy_engine.probability import (
     probability_below,
     EventProbability,
 )
+from strategy_engine.strategies.forecast_utils import (
+    extract_probability,
+    TEMPERATURE_STD_C,
+    WIND_STD_KPH,
+)
+from strategy_engine.models import MarketSnapshot
 from strategy_engine.backtest.market_simulator import MarketSimulator
 from strategy_engine.backtest.models import HistoricalEvent, EventOutcome
+from market_discovery.models import MarketInfo
+from weather_data_ingestion.models import (
+    WeatherForecast,
+    ForecastPeriod,
+    Temperature,
+    Precipitation,
+    Wind,
+)
 
 PASS = 0
 FAIL = 0
@@ -133,7 +147,6 @@ def test_forecast_asof():
 def test_r2_yes_no_routing():
     print("\n== R2-P0-01: YES/NO token 路由 ==")
     from strategy_engine.models import MarketSnapshot, SignalDirection
-
     market = MarketSnapshot(
         condition_id="c1",
         yes_token_id="YES123",
@@ -155,6 +168,109 @@ def test_r2_yes_no_routing():
     check("token_id 兼容 = YES token", market.token_id == "YES123")
 
 
+def _make_forecast(
+    temp_c: float = 23.5,
+    rain_prob: float = 0.7,
+    wind_kph: float = 45.0,
+    humidity: float = 80.0,
+):
+    now = datetime.now(timezone.utc)
+    period = ForecastPeriod(
+        valid_time=(now + timedelta(hours=1)).isoformat(),
+        temperature=Temperature(value_c=temp_c),
+        precipitation=Precipitation(probability=rain_prob),
+        wind=Wind(speed_kph=wind_kph),
+        humidity=humidity,
+    )
+    return WeatherForecast(location_name="New York", periods=[period])
+
+
+def test_forecast_probability_contract():
+    print("\n== T17-01: extract_probability 概率契约 ==")
+    fc = _make_forecast()
+
+    expected_temp = probability_above(23.5, TEMPERATURE_STD_C, 30.0)
+    p = extract_probability(
+        fc, "temperature", 24,
+        market_question="Will the high temperature exceed 30°C?",
+    )
+    check("temperature 概率化",
+          p is not None and abs(p - expected_temp) < 1e-9,
+          f"{p} vs {expected_temp}")
+    check("temperature 在 [0,1]",
+          p is not None and 0.0 <= p <= 1.0, str(p))
+
+    p_f = extract_probability(
+        fc, "temperature", 24,
+        market_question="Will the high temperature exceed 86°F?",
+    )
+    check("°F -> °C 转换",
+          p_f is not None and abs(p_f - expected_temp) < 1e-6,
+          f"{p_f} vs {expected_temp}")
+
+    p_at_least = extract_probability(
+        fc, "temperature", 24,
+        market_question="Will the high temperature be at least 30°C?",
+    )
+    check("at least 解析",
+          p_at_least is not None and abs(p_at_least - expected_temp) < 1e-9,
+          str(p_at_least))
+
+    p_none = extract_probability(
+        fc, "temperature", 24,
+        market_question="Will it be warm?",
+    )
+    check("temperature 无阈值 None", p_none is None, str(p_none))
+
+    expected_wind = probability_above(45.0, WIND_STD_KPH, 25.0 * 1.609344)
+    p_wind = extract_probability(
+        fc, "wind", 24,
+        market_question="Will the wind speed exceed 25 mph?",
+    )
+    check("wind mph 转换",
+          p_wind is not None and abs(p_wind - expected_wind) < 1e-9,
+          f"{p_wind} vs {expected_wind}")
+    check("wind 在 [0,1]",
+          p_wind is not None and 0.0 <= p_wind <= 1.0, str(p_wind))
+
+    p_hum = extract_probability(
+        fc, "humidity", 24,
+        market_question="Will humidity exceed 70%?",
+    )
+    check("humidity 本轮 None", p_hum is None, str(p_hum))
+
+    p_rain = extract_probability(fc, "rain", 24)
+    check("rain 回归 0.7",
+          p_rain is not None and abs(p_rain - 0.7) < 1e-9, str(p_rain))
+
+    for et in ("rain", "temperature", "wind", "humidity", "snow", "unknown"):
+        result = extract_probability(
+            fc, et, 24, market_question="exceed 30°C",
+        )
+        check(f"{et} 返回 [0,1] 或 None",
+              result is None or (0.0 <= result <= 1.0), str(result))
+
+    # 无市场问题：非 rain 一律 fail-closed
+    check("temperature 无 question None",
+          extract_probability(fc, "temperature", 24) is None)
+    check("wind 无 question None",
+          extract_probability(fc, "wind", 24) is None)
+
+
+def test_market_question_passthrough():
+    print("\n== T17-01: MarketSnapshot.question 透传 ==")
+    info = MarketInfo(
+        condition_id="c1",
+        yes_token_id="YES",
+        no_token_id="NO",
+        question="Will the high temperature exceed 30°C?",
+        end_date_utc=9999999999.0,
+    )
+    snap = MarketSnapshot(**info.to_market_snapshot())
+    check("question 透传", snap.question == info.question, snap.question)
+    check("question 默认空", MarketSnapshot().question == "")
+
+
 def main():
     print("P0 修复回归测试开始")
     test_probability_functions()
@@ -163,6 +279,8 @@ def main():
     test_no_future_snapshot_all_future()
     test_forecast_asof()
     test_r2_yes_no_routing()
+    test_forecast_probability_contract()
+    test_market_question_passthrough()
     print(f"\n结果: {PASS} 通过, {FAIL} 失败")
     return 1 if FAIL else 0
 

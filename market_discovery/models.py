@@ -167,6 +167,7 @@ class MarketInfo:
             "no_price": round(1.0 - yes, 6),
             "market_volume": self.volume,
             "spread": 0.0,
+            "question": self.question,
         }
 
     def to_dict(self) -> Dict:

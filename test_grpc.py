@@ -456,6 +456,26 @@ async def run_async_tests():
     await test_end_to_end_aggregation_to_execution()
 
 
+def test_buy_no_limit_price_plumbing():
+    """T17-02: BUY_NO target_price -> proto 的管道断言。
+
+    源码级静态断言，非运行时 E2E。本测试只验证 target_price 未被转换/丢弃；
+    不验证它是否应为 NO 价格。语义结论见 T17-02 报告。
+    """
+    order = make_order(direction=SignalDirection.BUY_NO, target_price=0.35)
+    proto = order_to_proto(order)
+    assert abs(proto.target_price - 0.35) < 1e-9
+    restored = order_from_proto(proto)
+    assert abs(restored.target_price - 0.35) < 1e-9
+
+    from pathlib import Path
+    svc = Path("polymarket-rust/polymarket-rust/src/grpc/service.rs").read_text(
+        encoding="utf-8"
+    )
+    assert "set_limit_price(&order.order_id, order.target_price)" in svc
+    print("  PASS: BUY_NO target_price 透传（语义结论见 T17-02 报告）")
+
+
 def main():
     print("=" * 60)
     print("  gRPC 桥接层测试")
@@ -466,6 +486,7 @@ def main():
     test_order_from_proto()
     test_risk_state_roundtrip()
     test_order_roundtrip_all_directions()
+    test_buy_no_limit_price_plumbing()
 
     asyncio.run(run_async_tests())
 

@@ -163,7 +163,10 @@ class MultiSourceStrategy(BaseStrategy):
         source_probs: Dict[str, float] = {}
         for fc in forecasts:
             prob = extract_probability(
-                fc, event_type.value, target_hours_ahead
+                fc,
+                event_type.value,
+                target_hours_ahead,
+                market_question=market.question,
             )
             if prob is None:
                 logger.debug(

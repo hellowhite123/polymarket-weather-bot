@@ -92,6 +92,7 @@ class MarketSnapshot:
     yes_ask: float = 0.0
     no_bid: float = 0.0
     no_ask: float = 0.0
+    question: str = ""               # 市场问题文本（供概率阈值解析）
 
     def __post_init__(self):
         # 双向兼容：token_id 与 yes_token_id 保持同步

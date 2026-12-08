@@ -124,7 +124,10 @@ class NowcastCorrectionStrategy(BaseStrategy):
 
         # Step 2: 从预报提取目标概率
         forecast_prob = extract_probability(
-            forecast, event_type.value, target_hours_ahead
+            forecast,
+            event_type.value,
+            target_hours_ahead,
+            market_question=market.question,
         )
         if forecast_prob is None:
             logger.debug(

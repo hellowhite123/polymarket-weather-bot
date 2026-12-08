@@ -2,19 +2,76 @@
 
 从 WeatherForecast 对象中提取目标时间窗口内的天气概率,
 被预报偏差策略和多源验证策略共同复用。
+
+P0-FORECAST-001 / T-17：temperature / wind 走 probability.py 概率化；
+humidity 因 std 未裁定，本轮 fail-closed 返回 None。
 """
 
 import logging
+import re
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import Optional
+
+from ..probability import probability_above
 
 logger = logging.getLogger(__name__)
+
+# 经验标准差：沿用 nowcast_correction.py:362 / :374 现有值。
+# 经验常量，待预报模型提供 sigma 后替换；不得视为科学依据。
+TEMPERATURE_STD_C = 1.5  # 沿用 nowcast_correction.py:362；待模型 sigma 接入后替换
+WIND_STD_KPH = 5.0       # 沿用 nowcast_correction.py:374；经验常量
+
+_ABOVE_WORDS = r"\b(?:exceed|above|over|higher\s+than|at\s+least)\b"
+_TEMP_THRESHOLD_RE = re.compile(
+    _ABOVE_WORDS + r"\s+(-?\d+(?:\.\d+)?)\s*(?:°\s*)?([CF])\b",
+    re.IGNORECASE,
+)
+_WIND_THRESHOLD_RE = re.compile(
+    _ABOVE_WORDS + r"\s+(-?\d+(?:\.\d+)?)\s*(mph|kph|km/h|kmh)\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_threshold(question: str, event_type_str: str) -> Optional[float]:
+    """从市场问题解析事件阈值，统一到预报量纲（°C / kph）。
+
+    覆盖：exceed / above / over / higher than / at least；
+    单位：°C / °F / mph / kph。
+    解析不到返回 None（由调用方 fail-closed）。
+    """
+    if not question:
+        return None
+
+    if event_type_str == "temperature":
+        m = _TEMP_THRESHOLD_RE.search(question)
+        if not m:
+            return None
+        value = float(m.group(1))
+        unit = m.group(2).upper()
+        if unit == "F":
+            # °F -> °C: (F - 32) * 5 / 9
+            value = (value - 32.0) * 5.0 / 9.0
+        return value
+
+    if event_type_str == "wind":
+        m = _WIND_THRESHOLD_RE.search(question)
+        if not m:
+            return None
+        value = float(m.group(1))
+        unit = m.group(2).lower()
+        if unit == "mph":
+            # mph -> km/h: 1 mph = 1.609344 km/h
+            value = value * 1.609344
+        return value
+
+    return None
 
 
 def extract_probability(
     forecast,
     event_type_str: str,
     target_hours_ahead: int = 24,
+    market_question: str = "",
 ) -> Optional[float]:
     """从 WeatherForecast 中提取目标时间窗口的气象概率。
 
@@ -22,9 +79,10 @@ def extract_probability(
         forecast: WeatherForecast 对象
         event_type_str: 事件类型 "rain"/"temperature"/"wind"/"humidity"
         target_hours_ahead: 目标时间窗口（小时），从当前时间起算
+        market_question: 市场问题文本；用于解析 temperature/wind 的事件阈值
 
     Returns:
-        概率值 (0.0~1.0)，或 None（无数据）
+        概率值 (0.0~1.0)，或 None（无数据/无法概率化）
     """
     now = datetime.now(timezone.utc)
     window_end = now + timedelta(hours=target_hours_ahead)
@@ -72,7 +130,17 @@ def extract_probability(
         ]
         if not temps:
             return None
-        return sum(temps) / len(temps)
+        mean = sum(temps) / len(temps)
+        threshold = _parse_threshold(market_question, "temperature")
+        if threshold is None:
+            logger.warning(
+                "temperature 无法从市场问题解析阈值，返回 None: question=%r",
+                market_question,
+            )
+            return None
+        return probability_above(
+            mean=mean, std=TEMPERATURE_STD_C, threshold=threshold
+        )
 
     elif event_type_str == "wind":
         speeds = [
@@ -83,20 +151,25 @@ def extract_probability(
         ]
         if not speeds:
             return None
-        return max(speeds)
+        mean = sum(speeds) / len(speeds)
+        threshold = _parse_threshold(market_question, "wind")
+        if threshold is None:
+            logger.warning(
+                "wind 无法从市场问题解析阈值，返回 None: question=%r",
+                market_question,
+            )
+            return None
+        return probability_above(
+            mean=mean, std=WIND_STD_KPH, threshold=threshold
+        )
 
     elif event_type_str == "humidity":
-        humidities = []
-        for p in target_periods:
-            if (
-                p.temperature is not None
-                and hasattr(p.temperature, "humidity")
-                and p.temperature.humidity is not None
-            ):
-                humidities.append(p.temperature.humidity / 100.0)
-        if not humidities:
-            return None
-        return sum(humidities) / len(humidities)
+        # T-17: 湿度 std 尚未由 Human 裁定；本轮 fail-closed，不返回物理量。
+        logger.warning(
+            "humidity 概率化待 Human 裁定 std，本轮返回 None: question=%r",
+            market_question,
+        )
+        return None
 
     else:
         # 默认：降水概率

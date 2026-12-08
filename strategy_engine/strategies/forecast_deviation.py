@@ -133,7 +133,9 @@ class ForecastDeviationStrategy(BaseStrategy):
         """评估单个预报-市场对。"""
 
         # Step 1: 提取气象概率
-        model_prob = self._extract_probability(forecast, event_type, target_hours_ahead)
+        model_prob = self._extract_probability(
+            forecast, event_type, target_hours_ahead, market
+        )
         if model_prob is None:
             logger.debug(
                 "无法从预报提取概率: %s, event=%s", forecast.location_name, event_type.value
@@ -230,13 +232,17 @@ class ForecastDeviationStrategy(BaseStrategy):
         forecast,
         event_type: EventType,
         target_hours_ahead: int,
+        market=None,
     ) -> Optional[float]:
         """从 WeatherForecast 中提取目标时间窗口的气象概率。
 
-        委托给 forecast_utils.extract_probability, 保持向后兼容。
+        委托给 forecast_utils.extract_probability；market.question 用于阈值解析。
         """
         return extract_probability(
-            forecast, event_type.value, target_hours_ahead
+            forecast,
+            event_type.value,
+            target_hours_ahead,
+            market_question=market.question if market is not None else "",
         )
 
     # ----- 信号生成辅助 -----
