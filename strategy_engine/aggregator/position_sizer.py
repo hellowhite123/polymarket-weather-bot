@@ -2,11 +2,12 @@
 
 两种模式:
 
-  Kelly 分数:
-    预测市场二元结构 -- 买 YES token 成本 = price, 赢得 1 (净利 1-price)
-    赔率 b = (1 - price) / price
-    Kelly 最优比例 f* = (b*p - (1-p)) / b
-    实际仓位 = kelly_fraction * f* * base_capital / price
+  Kelly 分数（T-18 统一语义：price = 目标 token 市价）:
+    买 YES: p_win = P(YES),       cost = yes_price
+    买 NO : p_win = 1 - P(YES),   cost = no_price
+    赔率 b = (1 - cost) / cost
+    Kelly 最优比例 f* = (b*p_win - (1-p_win)) / b
+    实际仓位 = kelly_fraction * f* * base_capital / cost
     (kelly_fraction 通常取 0.25 ~ 0.5, 防止过拟合和方差爆炸)
 
   固定比例:
@@ -57,7 +58,7 @@ class PositionSizer:
 
         Args:
             model_probability: 模型预测概率 P(YES)（0~1）
-            market_price: 市场隐含价格（YES token）
+            market_price: 目标 token 当前市价（BUY_YES→yes_price；BUY_NO→no_price）
             confidence: 模型可靠程度/仓位缩放因子（0~1），仅作保守缩放，
                         不作为概率本身（P0-08 修复）
             direction: 交易方向
@@ -89,41 +90,46 @@ class PositionSizer:
     def _kelly(
         self, p: float, price: float, direction: SignalDirection
     ) -> Tuple[float, dict]:
-        """Kelly 公式仓位计算。
+        """Kelly 公式仓位计算（T-18 统一目标 token 语义）。
 
-        买 YES: 成本 price, 赔率 b = (1-price)/price
-        买 NO:  成本 (1-price), 赔率 b = price/(1-price)
+        p = P(YES)；price = 目标 token 市价。
+        BUY_YES: p_win = p,       cost = price
+        BUY_NO : p_win = 1 - p,   cost = price（price 已是 no_price）
+        赔率 b = (1 - cost) / cost；f* = (b*p_win - (1-p_win)) / b。
         """
-        if direction == SignalDirection.BUY_YES:
-            b = (1.0 - price) / price
-        else:
-            # 买 NO: 成本 = no_price = 1 - yes_price
-            # 赢得 1, 净利 = 1 - (1-price) = price
-            # 赔率 b = price / (1 - price)
-            b = price / (1.0 - price)
+        p_win = p if direction == SignalDirection.BUY_YES else (1.0 - p)
+        cost = price
+        if cost <= 0.0 or cost >= 1.0:
+            return 0.0, {"reason": f"无效目标 token 价格 {cost}"}
 
+        b = (1.0 - cost) / cost
         if b <= 0:
             return 0.0, {"reason": f"赔率 b={b} <= 0"}
 
-        q = 1.0 - p
-        f_star = (b * p - q) / b
+        q = 1.0 - p_win
+        f_star = (b * p_win - q) / b
 
         if f_star <= 0:
-            return 0.0, {
+            detail = {
                 "reason": f"Kelly f*={f_star:.4f} <= 0 (预期负收益)",
                 "b": b, "p": p, "f_star": f_star,
             }
+            if direction == SignalDirection.BUY_NO:
+                detail["p_win"] = p_win
+            return 0.0, detail
 
         f = self.kelly_fraction * f_star
-        # 数量 = 资金 * f / 单位成本
-        cost = price if direction == SignalDirection.BUY_YES else (1.0 - price)
+        # 数量 = 资金 * f / 目标 token 单位成本
         quantity = self.base_capital * f / cost
 
-        return quantity, {
+        detail = {
             "b": b, "p": p, "f_star": f_star,
             "kelly_fraction": self.kelly_fraction,
             "f_applied": f, "cost": cost,
         }
+        if direction == SignalDirection.BUY_NO:
+            detail["p_win"] = p_win
+        return quantity, detail
 
     def _fixed(
         self,
@@ -131,15 +137,11 @@ class PositionSizer:
         price: float,
         direction: SignalDirection,
     ) -> Tuple[float, dict]:
-        """固定比例仓位计算。
+        """固定比例仓位计算（T-18 统一目标 token 语义）。
 
-        R2-P1-12 修复：BUY_NO 的单位成本是 (1 - price)，不能都用 YES price。
+        price = 目标 token 市价；BUY_YES=yes_price，BUY_NO=no_price。
         """
-        cost = (
-            price
-            if direction == SignalDirection.BUY_YES
-            else (1.0 - price)
-        )
+        cost = price
         quantity = (
             self.base_capital
             * self.fixed_fraction

@@ -185,6 +185,12 @@ class ForecastDeviationStrategy(BaseStrategy):
         direction = self._determine_direction(deviation, mu)
         confidence = self._calculate_confidence(sigma_level)
         quantity = self._calculate_quantity(deviation, sigma_level)
+        # T-18：target_price / market_price 均为「目标 token 价格」。
+        target_price = (
+            round(1.0 - model_prob, 4)
+            if direction == SignalDirection.BUY_NO
+            else round(model_prob, 4)
+        )
 
         if confidence < self.params.min_confidence:
             logger.debug("置信度 %.3f < 最小阈值 %.3f，丢弃信号", confidence, self.params.min_confidence)
@@ -201,7 +207,7 @@ class ForecastDeviationStrategy(BaseStrategy):
             condition_id=market.condition_id,
             yes_token_id=market.yes_token_id,
             no_token_id=market.no_token_id,
-            target_price=round(model_prob, 4),
+            target_price=target_price,
             market_price=round(market.price_for(direction), 4),
             quantity=quantity,
             confidence=confidence,

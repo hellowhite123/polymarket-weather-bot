@@ -244,13 +244,14 @@ def test_fixed_fraction():
 
 
 def test_kelly_buy_no():
-    """买 NO 的 Kelly 计算 (赔率方向反转)。"""
+    """买 NO 的 Kelly：p=P(YES)，price=no_price（T-18 统一语义）。"""
     sizer = PositionSizer(method="kelly", kelly_fraction=0.25, base_capital=1000.0)
-    # 买 NO: 成本=1-price=0.70, 赢得 1, 赔率 b=price/(1-price)=0.30/0.70=0.4286
-    # p=0.80 -> f*=(0.4286*0.80-0.20)/0.4286=(0.3429-0.20)/0.4286=0.3333
-    qty, detail = sizer.size(0.80, 0.30, 1.0, SignalDirection.BUY_NO)
+    # p=0.35 (P(YES)) -> p_win=0.65, no_price=0.50
+    # b=(1-0.50)/0.50=1.0, f*=(1.0*0.65-0.35)/1.0=0.30, qty=0.25*0.30*1000/0.50=150
+    qty, detail = sizer.size(0.35, 0.50, 1.0, SignalDirection.BUY_NO)
     assert qty > 0
-    assert abs(detail["f_star"] - 0.3333) < 0.01
+    assert abs(qty - 150.0) < 1e-6
+    assert abs(detail["f_star"] - 0.30) < 1e-9
     print(f"  PASS: Kelly买NO qty={qty:.2f} f*={detail['f_star']:.4f} "
           f"b={detail['b']:.4f}")
 

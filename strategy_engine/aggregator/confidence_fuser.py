@@ -51,6 +51,15 @@ class ConfidenceFuser:
         if not signals:
             return 0.0, 0.0, [], 0.0
 
+        # T-18：target_price / market_price 均为「目标 token 价格」；
+        # BUY_NO 信号必须已在策略层换算为 NO 价，禁止在此对 P(YES) 取反。
+        directions = {s.direction for s in signals}
+        if len(directions) > 1:
+            logger.warning(
+                "fuse: token=%s 混入不同方向 %s；target_price 语义可能不一致",
+                resolution.token_id, directions,
+            )
+
         # 综合置信度: 加权平均
         total_weight = sum(self._weight(s.strategy) for s in signals)
         if total_weight <= 0:

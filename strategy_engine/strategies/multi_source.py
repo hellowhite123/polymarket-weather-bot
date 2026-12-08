@@ -273,6 +273,13 @@ class MultiSourceStrategy(BaseStrategy):
         confidence = self._calculate_confidence(
             dev_sigma, div_sigma, div_is_extreme
         )
+        # T-18：target_price / market_price 均为「目标 token 价格」。
+        # source_probs 都是 P(YES)；方向确定后统一换算，避免下游融合混淆。
+        target_price = (
+            round(1.0 - fused_prob, 4)
+            if direction == SignalDirection.BUY_NO
+            else round(fused_prob, 4)
+        )
         # R5-002：advisory sizing 使用**滚动残差 σ（概率量纲）**做无量纲化，
         # 以及该方向的 execution cost（YES→price, NO→1-price）。
         # 注意：上方 `dev_sigma` 是 `is_extreme` 返回的 sigma_level（z 值），
@@ -303,7 +310,7 @@ class MultiSourceStrategy(BaseStrategy):
             condition_id=market.condition_id,
             yes_token_id=market.yes_token_id,
             no_token_id=market.no_token_id,
-            target_price=round(fused_prob, 4),
+            target_price=target_price,
             market_price=round(market.price_for(direction), 4),
             quantity=quantity,
             confidence=confidence,

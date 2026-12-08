@@ -301,14 +301,22 @@ class BacktestEngine:
             direction = SignalDirection.BUY_YES if deviation > 0 else SignalDirection.BUY_NO
             confidence = min(0.95, abs(deviation) * 3.0)
 
+            # T-18：target_price / market_price 均为「目标 token 价格」。
+            if direction == SignalDirection.BUY_NO:
+                target_price = max(0.01, min(0.99, 1.0 - model_prob))
+                market_price = no_price
+            else:
+                target_price = max(0.01, min(0.99, model_prob))
+                market_price = yes_price
+
             signal = TradingSignal(
                 strategy="backtest_simple",
                 direction=direction,
                 token_id=event.token_id,
                 event_type=EventType(event.event_type),
                 location=event.location,
-                target_price=max(0.01, min(0.99, model_prob)),
-                market_price=yes_price,
+                target_price=target_price,
+                market_price=market_price,
                 confidence=confidence,
                 deviation=deviation,
                 sigma_level=abs(deviation) / 0.1,  # 简化 sigma
