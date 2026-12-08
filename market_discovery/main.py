@@ -34,7 +34,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from market_discovery.gamma_client import GammaClient
+from market_discovery.gamma_client import GammaClient, GammaUnavailableError
 from market_discovery.models import MarketInfo
 from market_discovery.registry import MarketRegistry, DEFAULT_REGISTRY_PATH
 from market_discovery.scanner import MarketScanner
@@ -215,11 +215,20 @@ def main():
     if args.status:
         cmd_status(args)
         return 0
-    if args.daemon:
-        asyncio.run(cmd_daemon(args))
-        return 0
-    # 默认行为: 单次扫描
-    return asyncio.run(cmd_run_once(args))
+
+    try:
+        if args.daemon:
+            asyncio.run(cmd_daemon(args))
+            return 0
+        # 默认行为: 单次扫描
+        return asyncio.run(cmd_run_once(args))
+    except GammaUnavailableError as exc:
+        print(
+            f"Gamma API 不可用：{exc}\n"
+            "本地调试请加 --mock，或设置 ALLOW_MOCK_FALLBACK=1",
+            file=sys.stderr,
+        )
+        return 2
 
 
 if __name__ == "__main__":

@@ -1033,7 +1033,7 @@ class MarketDiscoveryPanel(QWidget):
 
             scanner = MarketScanner(
                 registry_path=self.REGISTRY_PATH,
-                client=GammaClient(),  # 真实 API，失败自动降级 mock
+                client=GammaClient(),  # 真实 API；默认 fail-closed（GammaUnavailableError）；本地调试 ALLOW_MOCK_FALLBACK=1 或 force_mock=True
             )
             new_markets = _asyncio.run(scanner.scan_once())
             self.scan_done.emit((new_markets, scanner.registry.summary()))
