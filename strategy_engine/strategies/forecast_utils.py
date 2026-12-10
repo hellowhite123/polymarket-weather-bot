@@ -20,6 +20,10 @@ logger = logging.getLogger(__name__)
 # 经验常量，待预报模型提供 sigma 后替换；不得视为科学依据。
 TEMPERATURE_STD_C = 1.5  # 沿用 nowcast_correction.py:362；待模型 sigma 接入后替换
 WIND_STD_KPH = 5.0       # 沿用 nowcast_correction.py:374；经验常量
+# 湿度 std：Human 裁定（2026-12-10）取实况端值 0.19（更宽）。
+# 阶段1估算依据：预报端 std=0.0935（NOAA 07-29 存档 182h）/ 实况端 std=0.1925（KNYC 近 7 天 170 条）；
+# 30 天 as-of 样本积累后重校准（阶段2）。
+HUMIDITY_STD_PCT = 0.19
 
 _ABOVE_WORDS = r"\b(?:exceed|above|over|higher\s+than|at\s+least)\b"
 _TEMP_THRESHOLD_RE = re.compile(
@@ -28,6 +32,11 @@ _TEMP_THRESHOLD_RE = re.compile(
 )
 _WIND_THRESHOLD_RE = re.compile(
     _ABOVE_WORDS + r"\s+(-?\d+(?:\.\d+)?)\s*(mph|kph|km/h|kmh)\b",
+    re.IGNORECASE,
+)
+# 湿度：数值 + 可选 %/%RH/rh 后缀（真实问句常无 % 符号，如 "exceed 70"）
+_HUM_THRESHOLD_RE = re.compile(
+    _ABOVE_WORDS + r"\s+(-?\d+(?:\.\d+)?)\s*(?:%|percent|rh|relative\s+humidity)?\b",
     re.IGNORECASE,
 )
 
@@ -63,6 +72,16 @@ def _parse_threshold(question: str, event_type_str: str) -> Optional[float]:
             # mph -> km/h: 1 mph = 1.609344 km/h
             value = value * 1.609344
         return value
+
+    if event_type_str == "humidity":
+        m = _HUM_THRESHOLD_RE.search(question)
+        if not m:
+            return None
+        value = float(m.group(1))
+        # 量纲统一到预报湿度（0~1 比例）：阈值 70/70% 均视为百分数
+        if value > 1.0:
+            value /= 100.0
+        return min(1.0, max(0.0, value))
 
     return None
 
@@ -164,12 +183,25 @@ def extract_probability(
         )
 
     elif event_type_str == "humidity":
-        # T-17: 湿度 std 尚未由 Human 裁定；本轮 fail-closed，不返回物理量。
-        logger.warning(
-            "humidity 概率化待 Human 裁定 std，本轮返回 None: question=%r",
-            market_question,
+        # 湿度在 ForecastPeriod 顶层（0~1 比例，NOAA/彩云源均如此），不在 temperature 内。
+        humidities = [
+            p.humidity
+            for p in target_periods
+            if p.humidity is not None
+        ]
+        if not humidities:
+            return None
+        mean = sum(humidities) / len(humidities)
+        threshold = _parse_threshold(market_question, "humidity")
+        if threshold is None:
+            logger.warning(
+                "humidity 无法从市场问题解析阈值，返回 None: question=%r",
+                market_question,
+            )
+            return None
+        return probability_above(
+            mean=mean, std=HUMIDITY_STD_PCT, threshold=threshold
         )
-        return None
 
     else:
         # 默认：降水概率

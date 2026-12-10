@@ -22,6 +22,7 @@ from strategy_engine.strategies.forecast_utils import (
     extract_probability,
     TEMPERATURE_STD_C,
     WIND_STD_KPH,
+    HUMIDITY_STD_PCT,
 )
 from strategy_engine.models import MarketSnapshot
 from strategy_engine.backtest.market_simulator import MarketSimulator
@@ -172,7 +173,7 @@ def _make_forecast(
     temp_c: float = 23.5,
     rain_prob: float = 0.7,
     wind_kph: float = 45.0,
-    humidity: float = 80.0,
+    humidity: float = 0.80,   # 0~1 比例（ForecastPeriod.humidity 口径，NOAA/彩云源一致）
 ):
     now = datetime.now(timezone.utc)
     period = ForecastPeriod(
@@ -237,7 +238,24 @@ def test_forecast_probability_contract():
         fc, "humidity", 24,
         market_question="Will humidity exceed 70%?",
     )
-    check("humidity 本轮 None", p_hum is None, str(p_hum))
+    # T-20（2026-12-10 Human 裁定 HUMIDITY_STD_PCT=0.19）：湿度启用概率化
+    # fixture: humidity=0.80（均值），阈值 70% → probability_above(0.80, 0.19, 0.70)
+    expected_hum = probability_above(0.80, HUMIDITY_STD_PCT, 0.70)
+    check("humidity 概率化",
+          p_hum is not None and abs(p_hum - expected_hum) < 1e-9,
+          f"{p_hum} vs {expected_hum}")
+    check("humidity 在 [0,1]",
+          p_hum is not None and 0.0 <= p_hum <= 1.0, str(p_hum))
+    # 无 % 符号的问句也能解析
+    p_hum2 = extract_probability(
+        fc, "humidity", 24,
+        market_question="Will humidity exceed 70",
+    )
+    check("humidity 无%符号解析", p_hum2 is not None and abs(p_hum2 - expected_hum) < 1e-9,
+          str(p_hum2))
+    # 无阈值 → fail-closed None
+    p_hum3 = extract_probability(fc, "humidity", 24, market_question="Will it be humid?")
+    check("humidity 无阈值 None", p_hum3 is None, str(p_hum3))
 
     p_rain = extract_probability(fc, "rain", 24)
     check("rain 回归 0.7",
