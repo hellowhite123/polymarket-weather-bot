@@ -21,12 +21,15 @@ use tracing_subscriber::EnvFilter;
 
 use polymarket_rust::clob::client::ClobConfig;
 use polymarket_rust::fast::executor::FastExecutor;
+use polymarket_rust::fast::fill_records::FillLedger;
+use polymarket_rust::fast::fill_wal::FillWal;
 use polymarket_rust::fast::market_events::MarketEventPoller;
 use polymarket_rust::fast::risk_engine::{RiskConfig, RiskEngine};
 use polymarket_rust::fast::settlement_repo::SettlementRepo;
 use polymarket_rust::fast::startup_gate::{
-    evaluate_early_startup, evaluate_startup, open_and_replay_fill_wal, recovery_steps,
-    DeploymentEnv, EarlyStartupInputs, StartupError, StartupInputs, StepStatus,
+    evaluate_early_startup, evaluate_startup, open_and_replay_fill_wal, reconcile_wal_completeness,
+    recovery_steps, DeploymentEnv, EarlyStartupInputs, ExchangeTradesProvider, StartupError,
+    StartupInputs, StepStatus, UnavailableExchangeTradesProvider,
 };
 use polymarket_rust::fast::state_sync::StateSync;
 use polymarket_rust::fast::trading_gate::{TradingGate, TradingGateState};
@@ -35,6 +38,99 @@ use polymarket_rust::grpc::{consume_trade_events, serve, ExecutionServiceImpl};
 use polymarket_rust::order::OrderFlow;
 use polymarket_rust::types::Chain;
 use polymarket_rust::wallet::WalletManager;
+
+struct FillWalBootstrapOutcome {
+    wal: Option<Arc<FillWal>>,
+    step: StepStatus,
+}
+
+impl std::fmt::Debug for FillWalBootstrapOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FillWalBootstrapOutcome")
+            .field("has_wal", &self.wal.is_some())
+            .field("step", &self.step)
+            .finish()
+    }
+}
+
+/// P0-02 / T-21：FillWal 启动装配（open → replay → 校验 → 恢复 → completeness）。
+///
+/// - production：任一步失败返回 `Err`，调用方必须 Halt + 拒绝 READY；
+/// - paper/test：返回 `step=Failed/Unavailable`，允许继续但不得视为完整。
+fn bootstrap_fill_wal(
+    path: Option<&str>,
+    ledger: &FillLedger,
+    provider: &dyn ExchangeTradesProvider,
+    env: DeploymentEnv,
+) -> Result<FillWalBootstrapOutcome, StartupError> {
+    let Some(path) = path else {
+        if env.is_production() {
+            return Err(StartupError::WalUnavailable(
+                "production 缺少 TRADING_FILL_WAL_PATH（禁止无 WAL 运行）".into(),
+            ));
+        }
+        return Ok(FillWalBootstrapOutcome {
+            wal: None,
+            step: StepStatus::Unavailable("TRADING_FILL_WAL_PATH 未配置".into()),
+        });
+    };
+
+    let boot = match open_and_replay_fill_wal(path) {
+        Ok(boot) => boot,
+        Err(e) => {
+            if env.is_production() {
+                return Err(e);
+            }
+            return Ok(FillWalBootstrapOutcome {
+                wal: None,
+                step: StepStatus::Failed(format!("{e}")),
+            });
+        }
+    };
+
+    if let Err(e) = ledger.rebuild_from_wal_facts(&boot.report.facts) {
+        let detail = format!("FillWal replay 事实恢复失败（疑似冲突）: {e}");
+        if env.is_production() {
+            return Err(StartupError::WalUnavailable(detail));
+        }
+        return Ok(FillWalBootstrapOutcome {
+            wal: None,
+            step: StepStatus::Failed(detail),
+        });
+    }
+
+    if let Err(e) = ledger.verify_matches_wal(&boot.report.facts) {
+        let detail = format!("WAL/FillLedger 恢复集合不一致: {e}");
+        if env.is_production() {
+            return Err(StartupError::WalUnavailable(detail));
+        }
+        return Ok(FillWalBootstrapOutcome {
+            wal: None,
+            step: StepStatus::Failed(detail),
+        });
+    }
+
+    let completeness = reconcile_wal_completeness(&boot.report, provider);
+    let step = completeness.status();
+    if let StepStatus::Failed(ref detail) = step {
+        if env.is_production() {
+            return Err(StartupError::WalUnavailable(detail.clone()));
+        }
+        tracing::warn!("{detail}");
+    } else {
+        tracing::info!(
+            "completeness reconciliation 通过: groups={}, complete={}, facts={}",
+            completeness.groups,
+            completeness.complete,
+            boot.report.facts.len()
+        );
+    }
+
+    Ok(FillWalBootstrapOutcome {
+        wal: Some(boot.wal),
+        step,
+    })
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -138,81 +234,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     service.set_risk_engine(risk_engine.clone());
     tracing::info!("RiskEngine 已接入 place_order pre-check");
 
-    // ★ P0-02：FillWal 启动装配（open → replay → 校验 → 恢复内存 → 挂载）。
+    // ★ P0-02 / T-21：FillWal 启动装配（open → replay → 校验 → 恢复 → completeness → 挂载）。
     // production 必须有 WAL；任一步失败不得 READY。
-    let mut wal_step = StepStatus::Unavailable("TRADING_FILL_WAL_PATH 未配置".into());
-    match env::var("TRADING_FILL_WAL_PATH")
+    let wal_path = env::var("TRADING_FILL_WAL_PATH")
         .ok()
         .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty())
-    {
-        Some(path) => match open_and_replay_fill_wal(&path) {
-            Ok(boot) => {
-                let mut restored_ok = false;
-                match service
-                    .fill_ledger()
-                    .rebuild_from_wal_facts(&boot.report.facts)
-                {
-                    Ok(restored) => {
-                        tracing::info!(
-                            "FillWal 已恢复: path={}, facts={}, restored={restored}",
-                            path,
-                            boot.report.facts.len()
-                        );
-                        restored_ok = true;
-                    }
-                    Err(e) => {
-                        let detail = format!("FillWal replay 事实恢复失败（疑似冲突）: {e}");
-                        tracing::error!("{detail}");
-                        trading_gate.halt(detail.clone());
-                        if deployment_env.is_production() {
-                            return Err(StartupError::WalUnavailable(detail).into());
-                        }
-                    }
+        .filter(|p| !p.is_empty());
+    let exchange_provider = UnavailableExchangeTradesProvider;
+    let wal_step = match bootstrap_fill_wal(
+        wal_path.as_deref(),
+        service.fill_ledger().as_ref(),
+        &exchange_provider,
+        deployment_env,
+    ) {
+        Ok(outcome) => {
+            if let Some(wal) = outcome.wal {
+                service.set_fill_wal(wal);
+            }
+            match &outcome.step {
+                StepStatus::Ok => {
+                    tracing::info!("FillWal 启动装配完成：completeness 通过");
                 }
-                if restored_ok {
-                    // P0-02：Replay 成功 ≠ 恢复完整；必须核对 WAL 与 Ledger 集合一致。
-                    match service.fill_ledger().verify_matches_wal(&boot.report.facts) {
-                        Ok(()) => {
-                            service.set_fill_wal(boot.wal.clone());
-                            wal_step = StepStatus::Unavailable(format!(
-                                "replay 通过且 FillLedger 集合一致（{} 条事实）；\
-                                 completeness reconciliation BLOCKED（缺交易所成交数据源）",
-                                boot.report.facts.len()
-                            ));
-                        }
-                        Err(e) => {
-                            let detail = format!("WAL/FillLedger 恢复集合不一致: {e}");
-                            tracing::error!("{detail}（FAIL-CLOSED）");
-                            trading_gate.halt(detail.clone());
-                            if deployment_env.is_production() {
-                                return Err(StartupError::WalUnavailable(detail).into());
-                            }
-                            wal_step = StepStatus::Failed(detail);
-                        }
-                    }
+                StepStatus::Failed(e) => {
+                    tracing::warn!("FillWal 启动装配未通过（非 production 继续）: {e}");
+                }
+                StepStatus::Unavailable(e) => {
+                    tracing::warn!("FillWal 未启用: {e}");
                 }
             }
-            Err(e) => {
-                tracing::error!("FillWal 启动失败: {e}");
-                trading_gate.halt(format!("fill_wal_bootstrap: {e}"));
-                if deployment_env.is_production() {
-                    return Err(e.into());
-                }
-            }
-        },
-        None => {
-            if deployment_env.is_production() {
-                let e = StartupError::WalUnavailable(
-                    "production 缺少 TRADING_FILL_WAL_PATH（禁止无 WAL 运行）".into(),
-                );
-                tracing::error!("{e}");
-                trading_gate.halt(format!("fill_wal_bootstrap: {e}"));
-                return Err(e.into());
-            }
-            tracing::warn!("TRADING_FILL_WAL_PATH 未配置：非 production 允许无 WAL（仅内存）");
+            outcome.step
         }
-    }
+        Err(e) => {
+            tracing::error!("FillWal 启动失败: {e}");
+            trading_gate.halt(format!("fill_wal_bootstrap: {e}"));
+            return Err(e.into());
+        }
+    };
     service.set_require_fill_wal(deployment_env.is_production());
 
     // ★ MT-P3-03/04：结算 D1 仓储。production 缺失/初始化失败/Halt 不可读 → fail-closed。

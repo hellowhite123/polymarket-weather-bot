@@ -16,7 +16,10 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::fast::fill_wal::{FillWal, WalReplayReport};
+use crate::fast::fill_wal::{
+    reconcile_token_completeness, FillWal, IngestCompleteness, WalReplayReport,
+};
+use crate::fast::state_sync::RemoteTrade;
 
 /// production READY 前必须具备的恢复步骤（不得缺失/重复/未知）。
 pub const REQUIRED_STEPS: [&str; 5] = [
@@ -302,6 +305,100 @@ pub fn recovery_steps(
 pub struct WalBootstrap {
     pub wal: Arc<FillWal>,
     pub report: WalReplayReport,
+}
+
+/// 交易所成交查询结果（T-21：注入而非硬编码）。
+#[derive(Debug, Clone)]
+pub struct ExchangeTrades {
+    pub trades: Vec<RemoteTrade>,
+    pub history_complete: bool,
+}
+
+/// 交易所成交查询注入点。
+///
+/// 生产实现后续接 L2 API（B5 凭据到位后）；测试用 mock。
+/// 查询失败/权限不足必须返回 `Err`，由 completeness 判为 `Unknown` 并 fail-closed。
+pub trait ExchangeTradesProvider {
+    fn fetch_trades(&self, account_id: &str, token_id: &str) -> Result<ExchangeTrades, String>;
+}
+
+/// 生产默认实现：B5 未配置 → Unknown → fail-closed。
+pub struct UnavailableExchangeTradesProvider;
+
+impl ExchangeTradesProvider for UnavailableExchangeTradesProvider {
+    fn fetch_trades(&self, _account_id: &str, _token_id: &str) -> Result<ExchangeTrades, String> {
+        Err("B5 L2 凭据未配置：无法查询交易所成交".into())
+    }
+}
+
+/// 按 WAL facts 的 `(account_id, token_id)` 分组对账结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletenessReport {
+    pub groups: usize,
+    pub complete: usize,
+    pub failures: Vec<String>,
+}
+
+impl CompletenessReport {
+    pub fn status(&self) -> StepStatus {
+        if self.failures.is_empty() {
+            StepStatus::Ok
+        } else {
+            StepStatus::Failed(format!(
+                "completeness reconciliation 失败（groups={}, complete={}, failures={}）: {}",
+                self.groups,
+                self.complete,
+                self.failures.len(),
+                self.failures.join(" | ")
+            ))
+        }
+    }
+}
+
+/// 对 WAL facts 中出现的每个 `(account_id, token_id)` 调用交易所对账。
+///
+/// 空 WAL → `groups=0, complete=0, failures=[]`（视为 Ok）。
+pub fn reconcile_wal_completeness(
+    report: &WalReplayReport,
+    provider: &dyn ExchangeTradesProvider,
+) -> CompletenessReport {
+    let mut groups: BTreeMap<(String, String), ()> = BTreeMap::new();
+    for fact in &report.facts {
+        groups.insert((fact.account_id.clone(), fact.token_id.clone()), ());
+    }
+
+    let mut complete = 0usize;
+    let mut failures = Vec::new();
+    for (account_id, token_id) in groups.keys() {
+        let outcome = match provider.fetch_trades(account_id, token_id) {
+            Ok(exchange) => reconcile_token_completeness(
+                account_id,
+                token_id,
+                report,
+                Ok(&exchange.trades),
+                exchange.history_complete,
+            ),
+            Err(err) => reconcile_token_completeness(
+                account_id,
+                token_id,
+                report,
+                Err(err.as_str()),
+                false,
+            ),
+        };
+        match outcome {
+            IngestCompleteness::Complete { .. } => complete += 1,
+            IngestCompleteness::Gap { reason } | IngestCompleteness::Unknown { reason } => {
+                failures.push(reason)
+            }
+        }
+    }
+
+    CompletenessReport {
+        groups: groups.len(),
+        complete,
+        failures,
+    }
 }
 
 /// 打开 WAL → 全量 replay + 校验 → 返回可挂载实例。
