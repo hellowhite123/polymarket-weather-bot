@@ -657,6 +657,9 @@ pub fn open_and_replay_fill_wal(path: impl AsRef<Path>) -> Result<WalBootstrap, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fast::fill_wal::{FillFact, TokenIngestWatermark};
+    use crate::fast::pg_test_support::ensure_schema;
+    use crate::fast::risk_engine::{RiskConfig, RiskEngine};
 
     fn steps_ok() -> Vec<RecoveryStep> {
         vec![
@@ -1165,5 +1168,334 @@ mod tests {
             matches!(err, ProjectionError::ConflictingFill { .. }),
             "expected ConflictingFill, got {err:?}"
         );
+    }
+
+    // ========================================================================
+    // T-22 / MT-P3-04：启动恢复三项（fill_projection / runtime_pnl / settlement）
+    // ========================================================================
+
+    async fn t22_setup() -> (SettlementRepo, FillProjectionRepo) {
+        let dsn = crate::fast::pg_test_support::dsn()
+            .expect("PG 环境缺失：TRADING_DATABASE_URL 未设置");
+        let settlement = SettlementRepo::from_conn_str(&dsn, 4).expect("build settlement pool");
+        ensure_schema(settlement.pool()).await;
+        let projection =
+            FillProjectionRepo::from_conn_str(&dsn, 4).expect("build projection pool");
+        (settlement, projection)
+    }
+
+    fn t22_fact(account: &str, token: &str, trade_id: &str, price: f64) -> FillFact {
+        FillFact {
+            account_id: account.into(),
+            trade_id: trade_id.into(),
+            exchange_order_id: format!("ex-{trade_id}"),
+            client_order_id: Some(format!("cli-{trade_id}")),
+            direction: Some("BUY_YES".into()),
+            token_id: token.into(),
+            side: "BUY".into(),
+            limit_price: price,
+            filled_price: price,
+            size: 10.0,
+            fee: 0.0,
+            fee_rate_bps: Some(0),
+            filled_at: 1_700_000_000,
+        }
+    }
+
+    fn t22_wal_report(facts: Vec<FillFact>, last_seq: u64) -> WalReplayReport {
+        let mut report = WalReplayReport::default();
+        let mut watermarks: std::collections::HashMap<(String, String), TokenIngestWatermark> =
+            std::collections::HashMap::new();
+        for f in &facts {
+            let entry = watermarks
+                .entry((f.account_id.clone(), f.token_id.clone()))
+                .or_insert_with(|| TokenIngestWatermark {
+                    account_id: f.account_id.clone(),
+                    token_id: f.token_id.clone(),
+                    last_seq,
+                    last_trade_id: f.trade_id.clone(),
+                    last_filled_at: f.filled_at,
+                    unique_trades: 0,
+                });
+            entry.unique_trades += 1;
+            entry.last_trade_id = f.trade_id.clone();
+        }
+        report.facts = facts;
+        report.watermarks = watermarks;
+        report
+    }
+
+    fn t22_gate(steps: Vec<RecoveryStep>) -> StartupInputs {
+        StartupInputs {
+            env: DeploymentEnv::Production,
+            db_url_configured: true,
+            repository_ready: true,
+            gate_state_readable: true,
+            halted: false,
+            steps,
+        }
+    }
+
+    /// 场景 1：三项 recovery 全绿 → production 可进入 READY 判定。
+    #[tokio::test]
+    async fn t22_all_recovery_green_allows_ready() {
+        let (settlement, projection) = t22_setup().await;
+        let account = "acct-t22-green";
+        let wal = WalReplayReport::default();
+        let input = StartupRecoveryInput {
+            wal_report: Some(&wal),
+            projection_repo: Some(&projection),
+            settlement_repo: Some(&settlement),
+            account_id: account,
+        };
+        let r = run_startup_recovery(&input).await;
+        assert_eq!(r.fill_projection, StepStatus::Ok, "{:?}", r.fill_projection);
+        assert_eq!(r.runtime_pnl, StepStatus::Ok, "{:?}", r.runtime_pnl);
+        assert_eq!(r.settlement, StepStatus::Ok, "{:?}", r.settlement);
+        assert_eq!(r.daily_pnl, Some(0.0));
+
+        let steps = recovery_steps(
+            true,
+            "",
+            StepStatus::Ok,
+            r.fill_projection,
+            r.runtime_pnl,
+            r.settlement,
+        );
+        assert_eq!(evaluate_startup(&t22_gate(steps)), Ok(()));
+    }
+
+    /// 场景 2：WAL 有未投影 facts → 投影执行 + 水位推进 + 重启幂等。
+    #[tokio::test]
+    async fn t22_unprojected_wal_facts_are_projected_and_watermark_advanced() {
+        let (_settlement, projection) = t22_setup().await;
+        let account = "acct-t22-proj";
+        let token = "tok-t22-proj";
+        let fact = t22_fact(account, token, "tr-t22-proj-1", 0.5);
+        let report = t22_wal_report(vec![fact.clone()], 42);
+
+        let (status, stats) = recover_fill_projection(&projection, &report).await;
+        assert_eq!(status, StepStatus::Ok, "{status:?}");
+        assert_eq!(stats.inserted, 1, "首次恢复应补投影 1 笔");
+        assert_eq!(
+            projection
+                .load_ingest_watermark(account, token)
+                .await
+                .unwrap(),
+            Some(42),
+            "投影成功后必须推进水位"
+        );
+
+        // 重启幂等：同一事实再次恢复只做幂等校验，不重复插入；水位单调前进。
+        let report2 = t22_wal_report(vec![fact], 43);
+        let (status2, stats2) = recover_fill_projection(&projection, &report2).await;
+        assert_eq!(status2, StepStatus::Ok, "{status2:?}");
+        assert_eq!(stats2.inserted, 0);
+        assert_eq!(stats2.idempotent, 1);
+        assert_eq!(
+            projection
+                .load_ingest_watermark(account, token)
+                .await
+                .unwrap(),
+            Some(43)
+        );
+    }
+
+    /// 场景 3：投影冲突（ProjectionError）→ production Halt / 拒绝 READY。
+    #[tokio::test]
+    async fn t22_projection_conflict_fails_closed() {
+        let (_settlement, projection) = t22_setup().await;
+        let account = "acct-t22-conflict";
+        let token = "tok-t22-conflict";
+        projection
+            .project(&[t22_fact(account, token, "tr-t22-conflict-1", 0.5)])
+            .await
+            .expect("seed projection");
+
+        let report = t22_wal_report(vec![t22_fact(account, token, "tr-t22-conflict-1", 0.7)], 7);
+        let (status, _) = recover_fill_projection(&projection, &report).await;
+        match &status {
+            StepStatus::Failed(e) => assert!(e.contains("投影失败"), "{e}"),
+            other => panic!("投影冲突必须 fail-closed，实际 {other:?}"),
+        }
+
+        let steps = recovery_steps(
+            true,
+            "",
+            StepStatus::Ok,
+            status,
+            StepStatus::Ok,
+            StepStatus::Ok,
+        );
+        match evaluate_startup(&t22_gate(steps)) {
+            Err(StartupError::RecoveryIncomplete { blockers }) => {
+                assert!(blockers
+                    .iter()
+                    .any(|b| b.contains("fill_projection_recovery: failed")));
+            }
+            other => panic!("投影冲突必须阻止 READY，实际 {other:?}"),
+        }
+    }
+
+    /// 场景 4：accounting_effects 与当日一致 → PnL 恢复值正确喂入 DailyLossLimit。
+    #[tokio::test]
+    async fn t22_runtime_pnl_restored_and_fed_to_risk_engine() {
+        let (settlement, _projection) = t22_setup().await;
+        let account = "acct-t22-pnl";
+        let token = "tok-t22-pnl";
+        let client = settlement.pool().get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO settlements (
+                     settlement_id, platform, account_id, token_id, outcome,
+                     settlement_ts, pnl_delta, status, condition_id,
+                     winning_asset_id, id_algo_version
+                 ) VALUES (
+                     'stl-t22-pnl', 'polymarket', $1, $2, 1.0,
+                     now(), '-25'::numeric, 'ACCOUNTED', 'cid-t22-pnl', $2, 1
+                 )",
+                &[&account, &token],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO accounting_effects (
+                     settlement_id, account_id, token_id, outcome, pnl_delta, settlement_ts
+                 ) VALUES ('stl-t22-pnl', $1, $2, 1.0, '-25'::numeric, now())",
+                &[&account, &token],
+            )
+            .await
+            .unwrap();
+
+        let (status, pnl) = recover_runtime_pnl(&settlement, account).await;
+        assert_eq!(status, StepStatus::Ok, "{status:?}");
+        let restored = pnl.expect("daily pnl");
+        assert!((restored + 25.0).abs() < 1e-9, "restored={restored}");
+
+        let risk = RiskEngine::new(RiskConfig::default());
+        let _ = risk.report_pnl(restored);
+        assert!(
+            (risk.daily_pnl() + 25.0).abs() < 1e-9,
+            "daily_pnl={}",
+            risk.daily_pnl()
+        );
+    }
+
+    /// 场景 5：settlements ACCOUNTED 缺 effect → Halt，且禁止自动补建。
+    #[tokio::test]
+    async fn t22_accounted_missing_effect_halts_without_backfill() {
+        let (settlement, _projection) = t22_setup().await;
+        let account = "acct-t22-missing-effect";
+        let token = "tok-t22-missing-effect";
+        let client = settlement.pool().get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO settlements (
+                     settlement_id, platform, account_id, token_id, outcome,
+                     settlement_ts, pnl_delta, status, condition_id,
+                     winning_asset_id, id_algo_version
+                 ) VALUES (
+                     'stl-t22-missing', 'polymarket', $1, $2, 1.0,
+                     now(), '5'::numeric, 'ACCOUNTED', 'cid-t22-missing', $2, 1
+                 )",
+                &[&account, &token],
+            )
+            .await
+            .unwrap();
+
+        let (status, _pnl) = recover_runtime_pnl(&settlement, account).await;
+        match &status {
+            StepStatus::Failed(e) => assert!(e.contains("缺 accounting_effects"), "{e}"),
+            other => panic!("ACCOUNTED 缺 effect 必须 fail-closed，实际 {other:?}"),
+        }
+
+        let n: i64 = client
+            .query_one(
+                "SELECT count(*) FROM accounting_effects WHERE account_id = $1",
+                &[&account],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(n, 0, "禁止自动补建 accounting_effects");
+
+        let steps = recovery_steps(
+            true,
+            "",
+            StepStatus::Ok,
+            StepStatus::Ok,
+            status,
+            StepStatus::Ok,
+        );
+        match evaluate_startup(&t22_gate(steps)) {
+            Err(StartupError::RecoveryIncomplete { blockers }) => {
+                assert!(blockers
+                    .iter()
+                    .any(|b| b.contains("runtime_pnl_recovery: failed")));
+            }
+            other => panic!("账务不确定必须阻止 READY，实际 {other:?}"),
+        }
+    }
+
+    /// 场景 6：存在到期 PENDING/RETRYABLE → step failed + 拒绝 READY，且不发起重试。
+    #[tokio::test]
+    async fn t22_pending_settlement_blocks_and_does_not_retry() {
+        let (settlement, _projection) = t22_setup().await;
+        let account = "acct-t22-pending";
+        let token = "tok-t22-pending";
+        let client = settlement.pool().get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO settlements (
+                     settlement_id, platform, account_id, token_id, settlement_ts,
+                     status, condition_id, winning_asset_id, id_algo_version,
+                     next_attempt_at
+                 ) VALUES (
+                     'stl-t22-pending', 'polymarket', $1, $2, now(),
+                     'PENDING', 'cid-t22-pending', $2, 1, now() - interval '1 minute'
+                 )",
+                &[&account, &token],
+            )
+            .await
+            .unwrap();
+
+        let status = recover_settlement(&settlement, account).await;
+        match &status {
+            StepStatus::Failed(e) => assert!(e.contains("到期未完成 settlement"), "{e}"),
+            other => panic!("未完成 settlement 必须阻止 READY，实际 {other:?}"),
+        }
+
+        let row = client
+            .query_one(
+                "SELECT status, attempt_count FROM settlements
+                  WHERE account_id = $1 AND settlement_id = 'stl-t22-pending'",
+                &[&account],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, String>("status"), "PENDING");
+        assert_eq!(
+            row.get::<_, i32>("attempt_count"),
+            0,
+            "启动扫描不得发起 settlement 重试"
+        );
+
+        let steps = recovery_steps(
+            true,
+            "",
+            StepStatus::Ok,
+            StepStatus::Ok,
+            StepStatus::Ok,
+            status,
+        );
+        match evaluate_startup(&t22_gate(steps)) {
+            Err(StartupError::RecoveryIncomplete { blockers }) => {
+                assert!(blockers
+                    .iter()
+                    .any(|b| b.contains("settlement_recovery: failed")));
+            }
+            other => panic!("未完成 settlement 必须阻止 READY，实际 {other:?}"),
+        }
     }
 }
