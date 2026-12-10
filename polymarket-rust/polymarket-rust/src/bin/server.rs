@@ -21,15 +21,16 @@ use tracing_subscriber::EnvFilter;
 
 use polymarket_rust::clob::client::ClobConfig;
 use polymarket_rust::fast::executor::FastExecutor;
+use polymarket_rust::fast::fill_projection::FillProjectionRepo;
 use polymarket_rust::fast::fill_records::FillLedger;
-use polymarket_rust::fast::fill_wal::FillWal;
+use polymarket_rust::fast::fill_wal::{FillWal, WalReplayReport};
 use polymarket_rust::fast::market_events::MarketEventPoller;
-use polymarket_rust::fast::risk_engine::{RiskConfig, RiskEngine};
+use polymarket_rust::fast::risk_engine::{BreachLevel, RiskConfig, RiskEngine};
 use polymarket_rust::fast::settlement_repo::SettlementRepo;
 use polymarket_rust::fast::startup_gate::{
     evaluate_early_startup, evaluate_startup, open_and_replay_fill_wal, reconcile_wal_completeness,
-    recovery_steps, DeploymentEnv, EarlyStartupInputs, ExchangeTradesProvider, StartupError,
-    StartupInputs, StepStatus, UnavailableExchangeTradesProvider,
+    recovery_steps, run_startup_recovery, DeploymentEnv, EarlyStartupInputs, ExchangeTradesProvider,
+    StartupError, StartupInputs, StartupRecoveryInput, StepStatus, UnavailableExchangeTradesProvider,
 };
 use polymarket_rust::fast::state_sync::StateSync;
 use polymarket_rust::fast::trading_gate::{TradingGate, TradingGateState};
@@ -42,6 +43,8 @@ use polymarket_rust::wallet::WalletManager;
 struct FillWalBootstrapOutcome {
     wal: Option<Arc<FillWal>>,
     step: StepStatus,
+    /// T-22：WAL replay 报告，供后续 fill_projection recovery 使用。
+    report: Option<WalReplayReport>,
 }
 
 impl std::fmt::Debug for FillWalBootstrapOutcome {
@@ -49,6 +52,7 @@ impl std::fmt::Debug for FillWalBootstrapOutcome {
         f.debug_struct("FillWalBootstrapOutcome")
             .field("has_wal", &self.wal.is_some())
             .field("step", &self.step)
+            .field("has_report", &self.report.is_some())
             .finish()
     }
 }
@@ -72,6 +76,7 @@ fn bootstrap_fill_wal(
         return Ok(FillWalBootstrapOutcome {
             wal: None,
             step: StepStatus::Unavailable("TRADING_FILL_WAL_PATH 未配置".into()),
+            report: None,
         });
     };
 
@@ -84,6 +89,7 @@ fn bootstrap_fill_wal(
             return Ok(FillWalBootstrapOutcome {
                 wal: None,
                 step: StepStatus::Failed(format!("{e}")),
+                report: None,
             });
         }
     };
@@ -96,6 +102,7 @@ fn bootstrap_fill_wal(
         return Ok(FillWalBootstrapOutcome {
             wal: None,
             step: StepStatus::Failed(detail),
+            report: None,
         });
     }
 
@@ -107,6 +114,7 @@ fn bootstrap_fill_wal(
         return Ok(FillWalBootstrapOutcome {
             wal: None,
             step: StepStatus::Failed(detail),
+            report: None,
         });
     }
 
@@ -129,6 +137,7 @@ fn bootstrap_fill_wal(
     Ok(FillWalBootstrapOutcome {
         wal: Some(boot.wal),
         step,
+        report: Some(boot.report),
     })
 }
 
@@ -241,6 +250,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty());
     let exchange_provider = UnavailableExchangeTradesProvider;
+    let mut wal_report: Option<WalReplayReport> = None;
     let wal_step = match bootstrap_fill_wal(
         wal_path.as_deref(),
         service.fill_ledger().as_ref(),
@@ -251,6 +261,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(wal) = outcome.wal {
                 service.set_fill_wal(wal);
             }
+            wal_report = outcome.report;
             match &outcome.step {
                 StepStatus::Ok => {
                     tracing::info!("FillWal 启动装配完成：completeness 通过");
@@ -278,7 +289,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|u| !u.trim().is_empty());
     let mut repository_ready = false;
     let mut gate_state_readable = false;
-    let _settlement_repo = match db_url.as_deref() {
+    let settlement_repo = match db_url.as_deref() {
         Some(url) => match SettlementRepo::from_conn_str(url, 8) {
             Ok(repo) => {
                 let repo = Arc::new(repo);
@@ -322,6 +333,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             None
         }
     };
+
+    // T-22-01：FillProjectionRepo（投影恢复用）。初始化失败时由 recovery 步骤 fail-closed。
+    let projection_repo = db_url.as_deref().and_then(|url| {
+        match FillProjectionRepo::from_conn_str(url, 4) {
+            Ok(repo) => Some(repo),
+            Err(e) => {
+                tracing::error!("FillProjectionRepo 初始化失败（投影恢复将 fail-closed）: {e}");
+                None
+            }
+        }
+    });
 
     // P1-05：Early Gate 只检查恢复所需基础设施，不要求恢复步骤已完成。
     if deployment_env.is_production() {
@@ -512,8 +534,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     }
 
-    // SRV-002：READY 前的完整恢复门禁。WAL/投影/PnL/未完成 settlement 恢复
-    // 在 MT-P3-04 完成前显式为 Unavailable；production 必须因此 fail-closed。
+    // SRV-002：READY 前的完整恢复门禁。T-22 / MT-P3-04 起，WAL/投影/PnL/未完成
+    // settlement 恢复均来自真实检查；任一步 Failed → production fail-closed。
     let state_sync_ok = pos_report.in_sync
         && order_report.in_sync
         && reserve_rebuild_ok
@@ -523,7 +545,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "positions_in_sync={}, orders_in_sync={}, reserve_rebuild_ok={}, unresolved={}",
         pos_report.in_sync, order_report.in_sync, reserve_rebuild_ok, unresolved_total
     );
-    let steps = recovery_steps(state_sync_ok, &state_sync_detail, wal_step);
+
+    // T-22 / MT-P3-04：启动恢复三项（验证并报告，不自动修复账务）。
+    let account_id = address.to_lowercase();
+    let recovery_input = StartupRecoveryInput {
+        wal_report: wal_report.as_ref(),
+        projection_repo: projection_repo.as_ref(),
+        settlement_repo: settlement_repo.as_deref(),
+        account_id: &account_id,
+    };
+    let recovery_result = run_startup_recovery(&recovery_input).await;
+    if let Some(total) = recovery_result.daily_pnl {
+        let level = risk_engine.report_pnl(total);
+        tracing::info!("runtime_pnl_recovery: 恢复当日 PnL={total:.6}, breach={level:?}");
+        if level == BreachLevel::Halted {
+            trading_gate.halt(format!(
+                "runtime_pnl_recovery: 恢复后日亏达到 Halt 阈值 (daily_pnl={total:.6})"
+            ));
+        }
+    }
+    let steps = recovery_steps(
+        state_sync_ok,
+        &state_sync_detail,
+        wal_step,
+        recovery_result.fill_projection,
+        recovery_result.runtime_pnl,
+        recovery_result.settlement,
+    );
     if !deployment_env.is_production() {
         for step in &steps {
             if !matches!(step.status, StepStatus::Ok) {
@@ -1055,7 +1103,14 @@ mod tests {
         assert_eq!(outcome.step, StepStatus::Ok);
         assert!(outcome.wal.is_some());
 
-        let steps = recovery_steps(true, "", outcome.step);
+        let steps = recovery_steps(
+            true,
+            "",
+            outcome.step,
+            StepStatus::Ok,
+            StepStatus::Ok,
+            StepStatus::Ok,
+        );
         let input = StartupInputs {
             env: DeploymentEnv::Production,
             db_url_configured: true,
@@ -1064,15 +1119,13 @@ mod tests {
             halted: false,
             steps,
         };
-        match evaluate_startup(&input) {
-            Err(StartupError::RecoveryIncomplete { blockers }) => {
-                assert!(
-                    !blockers.iter().any(|b| b.contains("fill_wal_replay")),
-                    "completeness 通过后 fill_wal_replay 不应成为 blocker: {blockers:?}"
-                );
-            }
-            other => panic!("expected RecoveryIncomplete (other MT-P3-04 steps), got {other:?}"),
-        }
+        // T-22 后三项 recovery 已接线；本测试只证明 completeness 通过时
+        // fill_wal_replay 不再是 blocker（其余步骤以 Ok 注入）。
+        assert_eq!(
+            evaluate_startup(&input),
+            Ok(()),
+            "completeness 通过且其余恢复步骤 Ok 时应允许进入 READY"
+        );
     }
 
     #[test]

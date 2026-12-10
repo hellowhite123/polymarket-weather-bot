@@ -7,18 +7,23 @@
 //!   失败或未实现，均返回 [`StartupError`]，调用方**不得**继续进入 READY；
 //! - paper / test 保留内存模式，但 production 绝不静默退化。
 //!
-//! 本模块只做**决策**，不做恢复；恢复链的真实执行仍属 MT-P3-04。未实现的步骤
-//! 以 [`StepStatus::Unavailable`] 显式登记，从而使 production fail-closed，而不是
-//! 以“未检查”冒充“已恢复”。
+//! 本模块负责启动恢复的**决策与验证**（T-22 / MT-P3-04）：fill projection、
+//! runtime PnL、未完成 settlement 三项均执行真实检查，发现不一致即 fail-closed。
+//! recovery 只验证并报告，不自动修复账务；未实现/无法验证的步骤以
+//! [`StepStatus::Failed`] 显式登记，绝不静默放行。
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
+use chrono::Utc;
+
+use crate::fast::fill_projection::{FillProjectionRepo, ProjectionReport};
 use crate::fast::fill_wal::{
     reconcile_token_completeness, FillWal, IngestCompleteness, WalReplayReport,
 };
+use crate::fast::settlement_repo::SettlementRepo;
 use crate::fast::state_sync::RemoteTrade;
 
 /// production READY 前必须具备的恢复步骤（不得缺失/重复/未知）。
@@ -268,31 +273,35 @@ fn validate_step_set(steps: &[RecoveryStep]) -> Result<Vec<String>, StartupError
 
 /// 当前仓库真实具备的恢复能力清单。
 ///
+/// - `fill_wal_replay` / `fill_projection_recovery` / `runtime_pnl_recovery` /
+///   `settlement_recovery` 由启动恢复装配的真实结果驱动（T-22 / MT-P3-04）；
 /// - `state_sync_ok` 由启动对账结果驱动；
-/// - 其余步骤在 MT-P3-04 完成前**显式**为 `Unavailable`，因此 production 必然
-///   fail-closed（这是预期行为，不得以“未检查”放行）。
+/// - 任一步 `Failed` 都会成为 production blocker（fail-closed）。
 pub fn recovery_steps(
     state_sync_ok: bool,
     state_sync_detail: &str,
     wal_replay: StepStatus,
+    fill_projection: StepStatus,
+    runtime_pnl: StepStatus,
+    settlement: StepStatus,
 ) -> Vec<RecoveryStep> {
     vec![
         RecoveryStep {
             name: "fill_wal_replay",
             status: wal_replay,
         },
-        RecoveryStep::unavailable(
-            "fill_projection_recovery",
-            "MT-P3-04 未实现：FillProjectionRepo 未接线、fill_ingest_state 缺失",
-        ),
-        RecoveryStep::unavailable(
-            "runtime_pnl_recovery",
-            "MT-P3-04 未实现：accounting_effects 驱动的运行期 PnL 恢复未接入",
-        ),
-        RecoveryStep::unavailable(
-            "settlement_recovery",
-            "MT-P3-04 未实现：未完成 settlement 扫描/恢复未接入",
-        ),
+        RecoveryStep {
+            name: "fill_projection_recovery",
+            status: fill_projection,
+        },
+        RecoveryStep {
+            name: "runtime_pnl_recovery",
+            status: runtime_pnl,
+        },
+        RecoveryStep {
+            name: "settlement_recovery",
+            status: settlement,
+        },
         if state_sync_ok {
             RecoveryStep::ok("state_sync")
         } else {
@@ -398,6 +407,233 @@ pub fn reconcile_wal_completeness(
         groups: groups.len(),
         complete,
         failures,
+    }
+}
+
+/// T-22：启动恢复三项的输入（PG 仓库 + WAL 报告 + 账户）。
+pub struct StartupRecoveryInput<'a> {
+    pub wal_report: Option<&'a WalReplayReport>,
+    pub projection_repo: Option<&'a FillProjectionRepo>,
+    pub settlement_repo: Option<&'a SettlementRepo>,
+    pub account_id: &'a str,
+}
+
+/// T-22：启动恢复三项结论。`daily_pnl` 仅在 runtime PnL 查询成功时存在。
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartupRecoveryResult {
+    pub fill_projection: StepStatus,
+    pub runtime_pnl: StepStatus,
+    pub settlement: StepStatus,
+    pub daily_pnl: Option<f64>,
+}
+
+/// T-22：执行三项启动恢复（验证并报告；任何不一致 fail-closed）。
+pub async fn run_startup_recovery(input: &StartupRecoveryInput<'_>) -> StartupRecoveryResult {
+    let fill_projection = match (input.projection_repo, input.wal_report) {
+        (Some(repo), Some(report)) => recover_fill_projection(repo, report).await.0,
+        _ => StepStatus::Failed(
+            "未配置 PostgreSQL/FillWal，无法验证 fill 投影恢复（fail-closed）".into(),
+        ),
+    };
+
+    let (runtime_pnl, daily_pnl) = match input.settlement_repo {
+        Some(repo) => recover_runtime_pnl(repo, input.account_id).await,
+        None => (
+            StepStatus::Failed(
+                "未配置 PostgreSQL，无法验证 runtime PnL 恢复（fail-closed）".into(),
+            ),
+            None,
+        ),
+    };
+
+    let settlement = match input.settlement_repo {
+        Some(repo) => recover_settlement(repo, input.account_id).await,
+        None => StepStatus::Failed(
+            "未配置 PostgreSQL，无法扫描未完成 settlement（fail-closed）".into(),
+        ),
+    };
+
+    StartupRecoveryResult {
+        fill_projection,
+        runtime_pnl,
+        settlement,
+        daily_pnl,
+    }
+}
+
+/// T-22-01：按 `(account_id, token_id)` 水位幂等补投影，并在成功后推进水位。
+///
+/// `FillFact` 不携带 source seq，无法精确切片“超出水位”的单条事实；因此当 WAL
+/// 水位高于已投影水位时，对该组 facts 执行幂等 `project()`：已存在 fill 只校验
+/// 不覆盖，仅新增缺失事实，重复启动 `inserted=0`。
+pub async fn recover_fill_projection(
+    repo: &FillProjectionRepo,
+    report: &WalReplayReport,
+) -> (StepStatus, ProjectionReport) {
+    let mut stats = ProjectionReport::default();
+    if report.facts.is_empty() {
+        return (StepStatus::Ok, stats);
+    }
+    if report.watermarks.is_empty() {
+        return (
+            StepStatus::Failed(
+                "WAL 报告缺少 (account_id, token_id) 水位，无法判断投影进度".into(),
+            ),
+            stats,
+        );
+    }
+
+    let mut keys: Vec<(String, String)> = report.watermarks.keys().cloned().collect();
+    keys.sort();
+
+    let mut advanced = 0usize;
+    let mut skipped = 0usize;
+    for (account_id, token_id) in keys {
+        let Some(wm) = report
+            .watermarks
+            .get(&(account_id.clone(), token_id.clone()))
+        else {
+            continue;
+        };
+        let wal_seq = match i64::try_from(wm.last_seq) {
+            Ok(v) => v,
+            Err(_) => {
+                return (
+                    StepStatus::Failed(format!(
+                        "WAL source seq 超出 i64: account={account_id} token={token_id} seq={}",
+                        wm.last_seq
+                    )),
+                    stats,
+                )
+            }
+        };
+        let stored = match repo.load_ingest_watermark(&account_id, &token_id).await {
+            Ok(v) => v.unwrap_or(0),
+            Err(e) => {
+                return (
+                    StepStatus::Failed(format!("读取投影水位失败（fail-closed）: {e}")),
+                    stats,
+                )
+            }
+        };
+        if stored >= wal_seq {
+            skipped += 1;
+            continue;
+        }
+
+        let facts: Vec<_> = report
+            .facts
+            .iter()
+            .filter(|f| f.account_id == account_id && f.token_id == token_id)
+            .cloned()
+            .collect();
+        if facts.is_empty() {
+            return (
+                StepStatus::Failed(format!(
+                    "WAL 水位存在但无对应 facts（account={account_id} token={token_id} seq={}）",
+                    wm.last_seq
+                )),
+                stats,
+            );
+        }
+
+        match repo.project(&facts).await {
+            Ok(r) => {
+                stats.inserted += r.inserted;
+                stats.idempotent += r.idempotent;
+                stats.orders_touched += r.orders_touched;
+            }
+            Err(e) => {
+                return (
+                    StepStatus::Failed(format!(
+                        "WAL 投影失败（fail-closed，不自动修复）account={account_id} token={token_id}: {e}"
+                    )),
+                    stats,
+                )
+            }
+        }
+
+        if let Err(e) = repo
+            .advance_ingest_watermark(&account_id, &token_id, wm.last_seq, &wm.last_trade_id)
+            .await
+        {
+            return (
+                StepStatus::Failed(format!("推进投影水位失败（fail-closed）: {e}")),
+                stats,
+            );
+        }
+        advanced += 1;
+    }
+
+    tracing::info!(
+        "fill_projection_recovery: groups={}, advanced={}, skipped={}, inserted={}, idempotent={}",
+        report.watermarks.len(),
+        advanced,
+        skipped,
+        stats.inserted,
+        stats.idempotent
+    );
+    (StepStatus::Ok, stats)
+}
+
+/// T-22-02：从 `accounting_effects` 重建 UTC 当日 PnL。
+///
+/// 同时校验 `settlements.status='ACCOUNTED'` 必须有对应 effect；缺失 → fail-closed，
+/// 绝不补建。`daily_pnl` 即使一致性失败也会返回已知汇总，供调用方记录/喂入。
+pub async fn recover_runtime_pnl(
+    repo: &SettlementRepo,
+    account_id: &str,
+) -> (StepStatus, Option<f64>) {
+    let (missing_total, missing_sample) =
+        match repo.accounted_settlements_missing_effects(account_id).await {
+            Ok(v) => v,
+            Err(e) => {
+                return (
+                    StepStatus::Failed(format!(
+                        "ACCOUNTED 结算一致性检查失败（fail-closed）: {e}"
+                    )),
+                    None,
+                )
+            }
+        };
+    let utc_day = Utc::now().format("%Y-%m-%d").to_string();
+    let total = match repo.daily_pnl_utc(account_id, &utc_day).await {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StepStatus::Failed(format!("runtime PnL 重建失败（fail-closed）: {e}")),
+                None,
+            )
+        }
+    };
+
+    if missing_total > 0 {
+        return (
+            StepStatus::Failed(format!(
+                "账务不确定：{missing_total} 笔 ACCOUNTED settlement 缺 accounting_effects（禁止自动补建），样本: {}",
+                missing_sample.join(", ")
+            )),
+            Some(total),
+        );
+    }
+
+    tracing::info!(
+        "runtime_pnl_recovery: account={account_id}, utc_day={utc_day}, daily_pnl={total:.6}"
+    );
+    (StepStatus::Ok, Some(total))
+}
+
+/// T-22-03：只扫描并报告到期未完成 settlement；启动路径不发起任何重试。
+pub async fn recover_settlement(repo: &SettlementRepo, account_id: &str) -> StepStatus {
+    match repo.due_unfinished_settlements(account_id).await {
+        Ok((0, _)) => StepStatus::Ok,
+        Ok((total, sample)) => StepStatus::Failed(format!(
+            "存在 {total} 笔到期未完成 settlement（PENDING/RETRYABLE；启动路径不自动重试），样本: {}",
+            sample.join(", ")
+        )),
+        Err(e) => StepStatus::Failed(format!(
+            "未完成 settlement 扫描失败（fail-closed）: {e}"
+        )),
     }
 }
 
@@ -599,19 +835,56 @@ mod tests {
     }
 
     #[test]
-    fn current_recovery_steps_block_production() {
-        let i = StartupInputs {
+    fn recovery_steps_are_wired_and_fail_closed() {
+        // T-22：三项 recovery 已接线；全 Ok 时 production 不应再因 Unavailable 被拒。
+        let ok_steps = recovery_steps(
+            true,
+            "",
+            StepStatus::Ok,
+            StepStatus::Ok,
+            StepStatus::Ok,
+            StepStatus::Ok,
+        );
+        assert!(
+            ok_steps
+                .iter()
+                .all(|s| !matches!(s.status, StepStatus::Unavailable(_))),
+            "T-22 后 recovery_steps 不得再产生 Unavailable: {ok_steps:?}"
+        );
+        let ok = StartupInputs {
             env: DeploymentEnv::Production,
             db_url_configured: true,
             repository_ready: true,
             gate_state_readable: true,
             halted: false,
-            steps: recovery_steps(true, "", StepStatus::Ok),
+            steps: ok_steps,
         };
-        match evaluate_startup(&i) {
+        assert_eq!(evaluate_startup(&ok), Ok(()));
+
+        // 三项任一 Failed → production 必须拒绝 READY。
+        let failed_steps = recovery_steps(
+            true,
+            "",
+            StepStatus::Ok,
+            StepStatus::Failed("projection conflict".into()),
+            StepStatus::Failed("accounted missing effect".into()),
+            StepStatus::Failed("pending settlement".into()),
+        );
+        let blocked = StartupInputs {
+            steps: failed_steps,
+            ..ok
+        };
+        match evaluate_startup(&blocked) {
             Err(StartupError::RecoveryIncomplete { blockers }) => {
-                assert_eq!(blockers.len(), 3, "3 项 MT-P3-04 恢复未实现: {blockers:?}");
-                assert!(blockers.iter().all(|b| b.contains("unavailable")));
+                assert!(blockers
+                    .iter()
+                    .any(|b| b.contains("fill_projection_recovery: failed")));
+                assert!(blockers
+                    .iter()
+                    .any(|b| b.contains("runtime_pnl_recovery: failed")));
+                assert!(blockers
+                    .iter()
+                    .any(|b| b.contains("settlement_recovery: failed")));
             }
             other => panic!("production 必须 fail-closed，实际 {other:?}"),
         }
@@ -664,7 +937,14 @@ mod tests {
                 repository_ready: false,
                 gate_state_readable: false,
                 halted: false,
-                steps: recovery_steps(false, "not in sync", StepStatus::Ok),
+                steps: recovery_steps(
+                    false,
+                    "not in sync",
+                    StepStatus::Ok,
+                    StepStatus::Ok,
+                    StepStatus::Ok,
+                    StepStatus::Ok,
+                ),
             };
             assert_eq!(evaluate_startup(&i), Ok(()), "{env:?} 不应被生产门禁阻断");
         }

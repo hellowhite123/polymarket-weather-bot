@@ -754,6 +754,88 @@ impl SettlementRepo {
             .map_err(|e| SettlementRepoError::Db(format!("daily_pnl 解析失败: {e}")))
     }
 
+    /// T-22-02：ACCOUNTED 结算缺失 `accounting_effects` 的只读审计查询。
+    ///
+    /// 返回 `(总数, 样本 settlement_id)`；调用方必须 fail-closed，禁止补建 effect。
+    pub async fn accounted_settlements_missing_effects(
+        &self,
+        account_id: &str,
+    ) -> Result<(i64, Vec<String>), SettlementRepoError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+        let rows = client
+            .query(
+                "SELECT s.settlement_id, COUNT(*) OVER() AS total
+                   FROM settlements s
+                   LEFT JOIN accounting_effects e
+                     ON e.account_id = s.account_id
+                    AND e.settlement_id = s.settlement_id
+                  WHERE s.account_id = $1
+                    AND s.status = 'ACCOUNTED'
+                    AND e.settlement_id IS NULL
+                  ORDER BY s.settlement_id
+                  LIMIT 20",
+                &[&account_id],
+            )
+            .await
+            .map_err(|e| {
+                SettlementRepoError::Db(format!("ACCOUNTED effect 审计查询失败: {e}"))
+            })?;
+        if rows.is_empty() {
+            return Ok((0, Vec::new()));
+        }
+        let total: i64 = rows[0].get("total");
+        let sample = rows
+            .iter()
+            .map(|r| r.get::<_, String>("settlement_id"))
+            .collect();
+        Ok((total, sample))
+    }
+
+    /// T-22-03：扫描到期的未完成 settlement（只读；启动路径不发起重试）。
+    ///
+    /// 返回 `(总数, 样本 "settlement_id(status)")`。
+    pub async fn due_unfinished_settlements(
+        &self,
+        account_id: &str,
+    ) -> Result<(i64, Vec<String>), SettlementRepoError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+        let rows = client
+            .query(
+                "SELECT settlement_id, status, COUNT(*) OVER() AS total
+                   FROM settlements
+                  WHERE account_id = $1
+                    AND status IN ('PENDING', 'RETRYABLE')
+                    AND next_attempt_at IS NOT NULL
+                    AND next_attempt_at <= now()
+                  ORDER BY next_attempt_at, settlement_id
+                  LIMIT 20",
+                &[&account_id],
+            )
+            .await
+            .map_err(|e| SettlementRepoError::Db(format!("未完成 settlement 扫描失败: {e}")))?;
+        if rows.is_empty() {
+            return Ok((0, Vec::new()));
+        }
+        let total: i64 = rows[0].get("total");
+        let sample = rows
+            .iter()
+            .map(|r| {
+                let sid: String = r.get("settlement_id");
+                let status: String = r.get("status");
+                format!("{sid}({status})")
+            })
+            .collect();
+        Ok((total, sample))
+    }
+
     /// 持久化 Halt 闩锁。
     pub async fn persist_halt(
         &self,

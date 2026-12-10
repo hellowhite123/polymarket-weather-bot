@@ -361,6 +361,64 @@ impl FillProjectionRepo {
         report.orders_touched = touched_orders.len();
         Ok(report)
     }
+
+    /// T-22-01：读取 `(account_id, token_id)` 的 WAL 投影水位；无记录返回 `None`。
+    pub async fn load_ingest_watermark(
+        &self,
+        account_id: &str,
+        token_id: &str,
+    ) -> Result<Option<i64>, ProjectionError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| ProjectionError::Unavailable(e.to_string()))?;
+        let row = client
+            .query_opt(
+                "SELECT last_ingested_source_seq
+                   FROM fill_ingest_state
+                  WHERE account_id = $1 AND token_id = $2",
+                &[&account_id, &token_id],
+            )
+            .await
+            .map_err(|e| ProjectionError::Db(format!("读取 fill_ingest_state 失败: {e}")))?;
+        Ok(row.map(|r| r.get::<_, i64>("last_ingested_source_seq")))
+    }
+
+    /// T-22-01：投影成功后推进水位；只允许单调前进，禁止回退。
+    pub async fn advance_ingest_watermark(
+        &self,
+        account_id: &str,
+        token_id: &str,
+        source_seq: u64,
+        trade_id: &str,
+    ) -> Result<(), ProjectionError> {
+        let seq = i64::try_from(source_seq)
+            .map_err(|_| ProjectionError::Db(format!("source_seq 超出 i64: {source_seq}")))?;
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| ProjectionError::Unavailable(e.to_string()))?;
+        client
+            .execute(
+                "INSERT INTO fill_ingest_state (
+                     account_id, token_id, last_ingested_source_seq,
+                     last_ingested_trade_id, updated_at
+                 )
+                 VALUES ($1, $2, $3, $4, now())
+                 ON CONFLICT (account_id, token_id) DO UPDATE
+                    SET last_ingested_source_seq = EXCLUDED.last_ingested_source_seq,
+                        last_ingested_trade_id = EXCLUDED.last_ingested_trade_id,
+                        updated_at = now()
+                  WHERE fill_ingest_state.last_ingested_source_seq
+                        < EXCLUDED.last_ingested_source_seq",
+                &[&account_id, &token_id, &seq, &trade_id],
+            )
+            .await
+            .map_err(|e| ProjectionError::Db(format!("推进 fill_ingest_state 失败: {e}")))?;
+        Ok(())
+    }
 }
 
 /// DEC-0008 / T-04：投影数值规范化必须与 `FillFact` 身份（Digest）一致。
