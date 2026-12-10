@@ -6,10 +6,18 @@
 use deadpool_postgres::Pool;
 use std::path::PathBuf;
 
+/// RUST-SKIP-001 / T-21 方案 A：PG 依赖测试禁止静默 skip。
+///
+/// 未配置 `TRADING_DATABASE_URL` 时直接 panic，让测试显式失败而不是
+/// 以 `ok` 假阳性通过。
 pub fn dsn() -> Option<String> {
-    std::env::var("TRADING_DATABASE_URL")
+    let dsn = std::env::var("TRADING_DATABASE_URL")
         .ok()
-        .filter(|s| !s.trim().is_empty())
+        .filter(|s| !s.trim().is_empty());
+    if dsn.is_none() {
+        panic!("PG 环境缺失：TRADING_DATABASE_URL 未设置（PG 测试必须显式失败，禁止静默 skip）");
+    }
+    dsn
 }
 
 pub(crate) fn migrations_dir() -> PathBuf {

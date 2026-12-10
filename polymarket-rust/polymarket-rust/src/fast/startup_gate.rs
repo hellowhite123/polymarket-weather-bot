@@ -698,6 +698,96 @@ mod tests {
         }
     }
 
+    fn remote_trade(trade_id: &str) -> RemoteTrade {
+        RemoteTrade {
+            id: trade_id.into(),
+            taker_order_id: format!("ex-{trade_id}"),
+            maker_order_id: String::new(),
+            side: "BUY".into(),
+            price: serde_json::json!("0.5"),
+            size: serde_json::json!("1.0"),
+            asset_id: "tok".into(),
+        }
+    }
+
+    struct MockProvider {
+        result: Result<Vec<RemoteTrade>, String>,
+    }
+
+    impl ExchangeTradesProvider for MockProvider {
+        fn fetch_trades(
+            &self,
+            _account_id: &str,
+            _token_id: &str,
+        ) -> Result<ExchangeTrades, String> {
+            match &self.result {
+                Ok(trades) => Ok(ExchangeTrades {
+                    trades: trades.clone(),
+                    history_complete: true,
+                }),
+                Err(err) => Err(err.clone()),
+            }
+        }
+    }
+
+    #[test]
+    fn completeness_complete_gap_and_unknown() {
+        let path = tmp_wal_path("completeness");
+        {
+            let wal = FillWal::open(&path).unwrap();
+            wal.append_fill(&wal_fact("tr-1")).unwrap();
+        }
+        let report = open_and_replay_fill_wal(&path).unwrap().report;
+
+        let complete = reconcile_wal_completeness(
+            &report,
+            &MockProvider {
+                result: Ok(vec![remote_trade("tr-1")]),
+            },
+        );
+        assert_eq!(complete.groups, 1);
+        assert_eq!(complete.complete, 1);
+        assert_eq!(complete.status(), StepStatus::Ok);
+
+        let gap = reconcile_wal_completeness(
+            &report,
+            &MockProvider {
+                result: Ok(vec![remote_trade("tr-1"), remote_trade("tr-missing")]),
+            },
+        );
+        assert_eq!(gap.complete, 0);
+        assert!(matches!(gap.status(), StepStatus::Failed(_)));
+        assert!(
+            gap.failures.iter().any(|r| r.contains("tr-missing")),
+            "{:?}",
+            gap.failures
+        );
+
+        let unknown = reconcile_wal_completeness(
+            &report,
+            &MockProvider {
+                result: Err("401 unauthorized".into()),
+            },
+        );
+        assert!(matches!(unknown.status(), StepStatus::Failed(_)));
+        assert!(
+            unknown.failures.iter().any(|r| r.contains("401")),
+            "{:?}",
+            unknown.failures
+        );
+
+        let empty = reconcile_wal_completeness(
+            &WalReplayReport::default(),
+            &MockProvider {
+                result: Ok(vec![]),
+            },
+        );
+        assert_eq!(empty.groups, 0);
+        assert_eq!(empty.status(), StepStatus::Ok);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn wal_bootstrap_replays_existing_facts() {
         let path = tmp_wal_path("replay");
@@ -756,5 +846,44 @@ mod tests {
         let boot = open_and_replay_fill_wal(&path).expect("应自动创建目录");
         assert!(boot.report.facts.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn t21_pg_projection_matches_wal_facts_and_conflicts() {
+        use crate::fast::fill_projection::{FillProjectionRepo, ProjectionError};
+        use crate::fast::fill_records::FillLedger;
+        use crate::fast::pg_test_support::ensure_schema;
+        use crate::fast::settlement_repo::SettlementRepo;
+
+        // T-21 硬要求：PG 测试不得静默 skip；无 env 直接失败。
+        let dsn = std::env::var("TRADING_DATABASE_URL")
+            .expect("PG 环境缺失：TRADING_DATABASE_URL 未设置（T-21 禁止静默 skip）");
+        let settlement = SettlementRepo::from_conn_str(&dsn, 4).expect("build settlement pool");
+        ensure_schema(settlement.pool()).await;
+        let repo = FillProjectionRepo::from_conn_str(&dsn, 4).expect("build projection repo");
+
+        let fact = wal_fact("tr-pg-1");
+        let ledger = FillLedger::new();
+        ledger
+            .rebuild_from_wal_facts(&[fact.clone()])
+            .expect("rebuild ledger from WAL");
+        ledger
+            .verify_matches_wal(&[fact.clone()])
+            .expect("WAL facts 与 Ledger 集合一致");
+
+        let report = repo.project(&[fact.clone()]).await.expect("project WAL facts");
+        assert_eq!(report.inserted, 1, "首次投影应插入 1 笔");
+
+        let mut conflict = fact;
+        conflict.filled_price = 0.7;
+        conflict.limit_price = 0.7;
+        let err = repo
+            .project(&[conflict])
+            .await
+            .expect_err("同 trade_id 不同价格必须 Conflict");
+        assert!(
+            matches!(err, ProjectionError::ConflictingFill { .. }),
+            "expected ConflictingFill, got {err:?}"
+        );
     }
 }

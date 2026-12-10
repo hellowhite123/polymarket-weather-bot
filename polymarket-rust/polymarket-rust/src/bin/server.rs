@@ -905,7 +905,14 @@ fn parse_require_settlement_identity(raw: Option<&str>) -> Result<bool, String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_require_settlement_identity, resolve_password};
+    use super::{bootstrap_fill_wal, parse_require_settlement_identity, resolve_password};
+    use polymarket_rust::fast::fill_records::FillLedger;
+    use polymarket_rust::fast::fill_wal::{FillFact, FillWal};
+    use polymarket_rust::fast::startup_gate::{
+        evaluate_startup, recovery_steps, DeploymentEnv, ExchangeTrades, ExchangeTradesProvider,
+        StartupError, StartupInputs, StepStatus,
+    };
+    use polymarket_rust::fast::state_sync::RemoteTrade;
 
     #[test]
     fn require_settlement_identity_flag_semantics() {
@@ -957,5 +964,245 @@ mod tests {
     #[test]
     fn both_missing_returns_empty_for_upper_layer_fail_closed() {
         assert_eq!(resolve_password(None, String::new()).unwrap(), "");
+    }
+
+    // ========================================================================
+    // T-21 / P0-02：FillWal completeness 接线 + 启动门禁
+    // ========================================================================
+
+    fn t21_fact(trade_id: &str, token_id: &str, price: f64, size: f64) -> FillFact {
+        FillFact {
+            account_id: "acct-t21".into(),
+            trade_id: trade_id.into(),
+            exchange_order_id: format!("ex-{trade_id}"),
+            client_order_id: Some(format!("cli-{trade_id}")),
+            direction: Some("BUY_YES".into()),
+            token_id: token_id.into(),
+            side: "BUY".into(),
+            limit_price: price,
+            filled_price: price,
+            size,
+            fee: 0.0,
+            fee_rate_bps: Some(0),
+            filled_at: 1_700_000_000,
+        }
+    }
+
+    fn t21_remote(trade_id: &str, token_id: &str, price: f64, size: f64) -> RemoteTrade {
+        RemoteTrade {
+            id: trade_id.into(),
+            taker_order_id: format!("ex-{trade_id}"),
+            maker_order_id: String::new(),
+            side: "BUY".into(),
+            price: serde_json::json!(price.to_string()),
+            size: serde_json::json!(size.to_string()),
+            asset_id: token_id.into(),
+        }
+    }
+
+    fn t21_wal(facts: &[FillFact]) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fills.wal");
+        let wal = FillWal::open(&path).unwrap();
+        for fact in facts {
+            wal.append_fill(fact).unwrap();
+        }
+        (dir, path)
+    }
+
+    struct T21MockProvider {
+        result: Result<Vec<RemoteTrade>, String>,
+    }
+
+    impl ExchangeTradesProvider for T21MockProvider {
+        fn fetch_trades(
+            &self,
+            _account_id: &str,
+            _token_id: &str,
+        ) -> Result<ExchangeTrades, String> {
+            match &self.result {
+                Ok(trades) => Ok(ExchangeTrades {
+                    trades: trades.clone(),
+                    history_complete: true,
+                }),
+                Err(err) => Err(err.clone()),
+            }
+        }
+    }
+
+    fn t21_bootstrap(
+        path: Option<&str>,
+        provider: &T21MockProvider,
+        env: DeploymentEnv,
+    ) -> Result<super::FillWalBootstrapOutcome, StartupError> {
+        let ledger = FillLedger::new();
+        bootstrap_fill_wal(path, &ledger, provider, env)
+    }
+
+    #[test]
+    fn t21_complete_wal_yields_ok_step_and_gate_can_continue() {
+        let fact = t21_fact("tr-ok", "tok-1", 0.5, 10.0);
+        let (_dir, path) = t21_wal(&[fact]);
+        let provider = T21MockProvider {
+            result: Ok(vec![t21_remote("tr-ok", "tok-1", 0.5, 10.0)]),
+        };
+        let outcome = t21_bootstrap(
+            Some(path.to_str().unwrap()),
+            &provider,
+            DeploymentEnv::Production,
+        )
+        .expect("complete WAL should bootstrap");
+        assert_eq!(outcome.step, StepStatus::Ok);
+        assert!(outcome.wal.is_some());
+
+        let steps = recovery_steps(true, "", outcome.step);
+        let input = StartupInputs {
+            env: DeploymentEnv::Production,
+            db_url_configured: true,
+            repository_ready: true,
+            gate_state_readable: true,
+            halted: false,
+            steps,
+        };
+        match evaluate_startup(&input) {
+            Err(StartupError::RecoveryIncomplete { blockers }) => {
+                assert!(
+                    !blockers.iter().any(|b| b.contains("fill_wal_replay")),
+                    "completeness 通过后 fill_wal_replay 不应成为 blocker: {blockers:?}"
+                );
+            }
+            other => panic!("expected RecoveryIncomplete (other MT-P3-04 steps), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn t21_completeness_gap_blocks_production_and_fails_paper() {
+        let fact = t21_fact("tr-1", "tok-1", 0.5, 10.0);
+        let (_dir, path) = t21_wal(&[fact]);
+        let provider = T21MockProvider {
+            result: Ok(vec![
+                t21_remote("tr-1", "tok-1", 0.5, 10.0),
+                t21_remote("tr-missing", "tok-1", 0.5, 5.0),
+            ]),
+        };
+
+        let err = t21_bootstrap(
+            Some(path.to_str().unwrap()),
+            &provider,
+            DeploymentEnv::Production,
+        )
+        .expect_err("gap must block production");
+        match err {
+            StartupError::WalUnavailable(detail) => {
+                assert!(detail.contains("tr-missing"), "{detail}");
+            }
+            other => panic!("expected WalUnavailable, got {other:?}"),
+        }
+
+        let paper = t21_bootstrap(
+            Some(path.to_str().unwrap()),
+            &provider,
+            DeploymentEnv::Paper,
+        )
+        .expect("paper should continue with Failed step");
+        match paper.step {
+            StepStatus::Failed(detail) => assert!(detail.contains("tr-missing"), "{detail}"),
+            other => panic!("expected Failed step, got {other:?}"),
+        }
+        assert!(paper.wal.is_some(), "paper 应仍挂载 WAL 以便继续");
+    }
+
+    #[test]
+    fn t21_completeness_unknown_blocks_production_and_fails_paper() {
+        let fact = t21_fact("tr-1", "tok-1", 0.5, 10.0);
+        let (_dir, path) = t21_wal(&[fact]);
+        let provider = T21MockProvider {
+            result: Err("401 unauthorized".into()),
+        };
+
+        let err = t21_bootstrap(
+            Some(path.to_str().unwrap()),
+            &provider,
+            DeploymentEnv::Production,
+        )
+        .expect_err("unknown must block production");
+        match err {
+            StartupError::WalUnavailable(detail) => assert!(detail.contains("401"), "{detail}"),
+            other => panic!("expected WalUnavailable, got {other:?}"),
+        }
+
+        let paper = t21_bootstrap(
+            Some(path.to_str().unwrap()),
+            &provider,
+            DeploymentEnv::Paper,
+        )
+        .expect("paper should continue with Failed step");
+        match paper.step {
+            StepStatus::Failed(detail) => assert!(detail.contains("401"), "{detail}"),
+            other => panic!("expected Failed step, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn t21_corrupt_wal_blocks_production() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fills.wal");
+        {
+            let wal = FillWal::open(&path).unwrap();
+            wal.append_fill(&t21_fact("tr-corrupt", "tok-1", 0.5, 10.0))
+                .unwrap();
+        }
+        // 篡改已写入事实但不更新 sha256 → checksum 不匹配，必须 fail-closed。
+        let content = std::fs::read_to_string(&path).unwrap();
+        let tampered = content.replace("\"size\":10.0", "\"size\":99.0");
+        assert_ne!(content, tampered, "篡改必须命中 size 字段");
+        std::fs::write(&path, tampered).unwrap();
+        let provider = T21MockProvider {
+            result: Ok(vec![]),
+        };
+
+        let err = t21_bootstrap(
+            Some(path.to_str().unwrap()),
+            &provider,
+            DeploymentEnv::Production,
+        )
+        .expect_err("corrupt WAL must block production");
+        match err {
+            StartupError::WalUnavailable(detail) => {
+                assert!(detail.contains("checksum"), "{detail}")
+            }
+            other => panic!("expected WalUnavailable, got {other:?}"),
+        }
+
+        let paper = t21_bootstrap(
+            Some(path.to_str().unwrap()),
+            &provider,
+            DeploymentEnv::Paper,
+        )
+        .expect("paper should continue with Failed step");
+        match paper.step {
+            StepStatus::Failed(detail) => assert!(detail.contains("checksum"), "{detail}"),
+            other => panic!("expected Failed step, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn t21_missing_wal_path_blocks_production() {
+        let provider = T21MockProvider {
+            result: Ok(vec![]),
+        };
+        let err = t21_bootstrap(None, &provider, DeploymentEnv::Production)
+            .expect_err("production without WAL path must fail");
+        match err {
+            StartupError::WalUnavailable(detail) => {
+                assert!(detail.contains("TRADING_FILL_WAL_PATH"), "{detail}")
+            }
+            other => panic!("expected WalUnavailable, got {other:?}"),
+        }
+
+        let paper = t21_bootstrap(None, &provider, DeploymentEnv::Paper)
+            .expect("paper may run without WAL");
+        assert!(matches!(paper.step, StepStatus::Unavailable(_)));
+        assert!(paper.wal.is_none());
     }
 }

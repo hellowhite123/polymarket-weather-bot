@@ -1618,8 +1618,9 @@ mod tests {
     use crate::fast::pg_test_support::{dsn, ensure_schema};
 
     async fn test_repo() -> Option<SettlementRepo> {
-        let dsn = dsn()?;
-        let mut repo = SettlementRepo::from_conn_str(&dsn, 4).ok()?;
+        // T-21 / RUST-SKIP-001：缺失 PG 时 panic，不返回 None 静默跳过。
+        let dsn = dsn().expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        let mut repo = SettlementRepo::from_conn_str(&dsn, 4).expect("构建 PG 连接池失败");
         ensure_schema(&repo.pool).await;
         // 既有测试断言以请求 sid 为键；夹具沿用请求 sid（生产默认派生）。
         repo.set_force_request_settlement_id(true);
@@ -1689,10 +1690,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_first_settlement_writes_effect_settlement_and_fill() {
-        let Some(repo) = test_repo().await else {
-            eprintln!("SKIP: TRADING_DATABASE_URL 未设置");
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-first";
         let mut facts = vec![
             fact(account, "tr-d1-1", "cli-d1-1", "tok-d1", 0.5, 10.0),
@@ -1744,9 +1744,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_duplicate_settlement_is_idempotent_and_conflict_rejected() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-idem";
         let facts = vec![fact(account, "tr-idem", "cli-idem", "tok-idem", 0.4, 5.0)];
         let ts = 1_700_001_200;
@@ -1795,9 +1795,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_concurrent_duplicate_settlement_exactly_one_effect() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let dsn = dsn().unwrap();
         let mut other = SettlementRepo::from_conn_str(&dsn, 4).unwrap();
         other.set_force_request_settlement_id(true);
@@ -2071,9 +2071,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_mid_transaction_failure_rolls_back_everything() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-rollback";
         // 先占用 client_order_id，且 token 与本次不同 → 事务中途冲突
         let existing = vec![fact(
@@ -2134,9 +2134,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_ambiguous_commit_is_recoverable_by_query() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-ambig";
         let facts = vec![fact(
             account,
@@ -2180,9 +2180,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_daily_pnl_uses_accounting_effects_only() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-daily";
         let f1 = vec![fact(account, "tr-day1", "cli-day1", "tok-day1", 0.5, 1.0)];
         let f2 = vec![fact(account, "tr-day2", "cli-day2", "tok-day2", 0.5, 1.0)];
@@ -2216,9 +2216,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_retryable_and_failed_are_persisted() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-retry";
         let facts = vec![fact(
             account,
@@ -2307,9 +2307,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_persisted_halt_restore_and_controlled_clear() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-gate";
         assert!(repo.load_gate_state(account).await.unwrap().is_none());
 
@@ -2373,9 +2373,9 @@ mod tests {
     /// P1-03：mark_retryable / mark_failed 必须在 0 行时返回 NotFound（不得静默成功）。
     #[tokio::test]
     async fn test_mark_retryable_and_failed_check_affected_rows() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-affected";
 
         assert!(matches!(
@@ -2416,9 +2416,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_missing_direction_rejected_before_db_write() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-nodir";
         let mut f = fact(account, "tr-nodir", "cli-nodir", "tok-nodir", 0.5, 1.0);
         f.direction = None;
@@ -2476,10 +2476,9 @@ mod tests {
     /// SR-001：COMMIT 之前的确定失败不得被归类为 ambiguity。
     #[tokio::test]
     async fn test_commit_failure_before_commit_is_definite_not_ambiguous() {
-        let Some(repo) = test_repo().await else {
-            eprintln!("SKIP: TRADING_DATABASE_URL 未设置");
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-precommit";
         let mut f = fact(account, "tr-pre", "cli-pre", "tok-pre", 0.5, 1.0);
         // NUMERIC(10,4) 溢出 → 事务内 DB 错误（COMMIT 之前）→ 确定失败 + 回滚。
@@ -2509,10 +2508,9 @@ mod tests {
     /// P0-01：`AlreadyApplied` 必须比较完整成交集合，而不是只比较数量/总 PnL。
     #[tokio::test]
     async fn test_already_applied_requires_identical_fill_set() {
-        let Some(repo) = test_repo().await else {
-            eprintln!("SKIP: TRADING_DATABASE_URL 未设置");
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-fillset";
         let sid = "stl-fillset";
         let ts = 1_700_005_000;
@@ -2582,9 +2580,9 @@ mod tests {
     /// P0-01：DB 多出成交记录时也不得判定为同一结算。
     #[tokio::test]
     async fn test_already_applied_rejects_extra_db_fill() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-extra";
         let sid = "stl-extra";
         let ts = 1_700_005_100;
@@ -2685,9 +2683,9 @@ mod tests {
     /// P2-03 / P2-04：结算投影的订单字段与状态语义。
     #[tokio::test]
     async fn test_projected_order_status_and_exchange_id() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-orderproj";
         let facts = vec![fact(account, "tr-op", "cli-op", "tok-op", 0.5, 10.0)];
         repo.commit_settlement_seeded(&request(
@@ -2744,9 +2742,9 @@ mod tests {
     /// P0-01：同 token 不同 settlement_id 必须 fail-closed。
     #[tokio::test]
     async fn test_different_settlement_same_token_is_rejected() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-r6-token";
         let ts = 1_700_008_000;
         let f1 = vec![fact(account, "tr-tok-1", "cli-tok-1", "tok-r6", 0.5, 10.0)];
@@ -2770,9 +2768,9 @@ mod tests {
     /// P1-08：effect 与 settlement 的关联被破坏时必须 Conflict。
     #[tokio::test]
     async fn test_already_applied_rejects_effect_link_mismatch() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-link";
         let sid = "stl-link";
         let ts = 1_700_005_200;
@@ -2806,9 +2804,9 @@ mod tests {
     /// P1-14：DB 数值按字段精度（6 位小数）落库，舍入稳定。
     #[tokio::test]
     async fn test_numeric_precision_is_field_scaled_in_db() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-precision";
         let mut f = fact(
             account, "tr-prec", "cli-prec", "tok-prec", 0.1234567, 1.23456789,
@@ -2856,9 +2854,9 @@ mod tests {
     /// P1-09：重复 `trade_id` 的冲突比较必须覆盖 limit_price / filled_at / fee_rate_bps。
     #[tokio::test]
     async fn test_duplicate_trade_conflict_covers_limit_price() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-d1-dupfields";
         let ts = 1_700_005_400;
         let base = vec![fact(

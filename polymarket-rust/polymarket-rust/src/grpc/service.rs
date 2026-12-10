@@ -5004,8 +5004,10 @@ mod tests {
     use crate::fast::settlement_repo::{SettlementRepo, SettlementStatus};
 
     fn repo_for_tests() -> Option<Arc<SettlementRepo>> {
-        let dsn = crate::fast::pg_test_support::dsn()?;
-        let mut repo = SettlementRepo::from_conn_str(&dsn, 4).ok()?;
+        // T-21 / RUST-SKIP-001：缺失 PG 时 panic，不返回 None 静默跳过。
+        let dsn = crate::fast::pg_test_support::dsn()
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        let mut repo = SettlementRepo::from_conn_str(&dsn, 4).expect("构建 PG 连接池失败");
         repo.set_force_request_settlement_id(true);
         Some(Arc::new(repo))
     }
@@ -5095,10 +5097,7 @@ mod tests {
     async fn test_mt_p3_03_missing_identity_fails_closed_and_persists_halt() {
         use crate::fast::trading_gate::TradingGateState;
 
-        let Some(repo) = repo_for_tests() else {
-            eprintln!("SKIP: TRADING_DATABASE_URL 未设置");
-            return;
-        };
+        let repo = repo_for_tests().expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
 
         let mut service = ExecutionServiceImpl::new_mock();
@@ -5125,7 +5124,7 @@ mod tests {
     async fn test_mt_p3_03_unresolved_direction_fails_closed() {
         use crate::fast::trading_gate::TradingGateState;
 
-        let Some(repo) = repo_for_tests() else { return };
+        let repo = repo_for_tests().expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
 
         let mut service = ExecutionServiceImpl::new_mock();
@@ -5168,7 +5167,7 @@ mod tests {
         use crate::fast::fill_records::FillStatus;
         use crate::fast::trading_gate::TradingGateState;
 
-        let Some(repo) = repo_for_tests() else { return };
+        let repo = repo_for_tests().expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
 
         let mut service = ExecutionServiceImpl::new_mock();
@@ -5362,10 +5361,7 @@ mod tests {
     async fn test_batch1_pending_without_pending_fills_is_not_success_noop() {
         use crate::fast::trading_gate::TradingGateState;
 
-        let Some(repo) = repo_for_tests() else {
-            eprintln!("SKIP: TRADING_DATABASE_URL 未设置");
-            return;
-        };
+        let repo = repo_for_tests().expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
 
         let account = "acct-svc-pending-nofill";
@@ -5491,10 +5487,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_batch_b_halt_persisted_durable_with_repo() {
-        let Some(repo) = repo_for_tests() else {
-            eprintln!("SKIP: TRADING_DATABASE_URL 未设置");
-            return;
-        };
+        let repo = repo_for_tests().expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
 
         let account = "acct-svc-halt-durable";
@@ -5543,10 +5536,7 @@ mod tests {
     async fn test_r6_accounted_without_memory_facts_fails_closed() {
         use crate::fast::trading_gate::TradingGateState;
 
-        let Some(repo) = repo_for_tests() else {
-            eprintln!("SKIP: TRADING_DATABASE_URL 未设置");
-            return;
-        };
+        let repo = repo_for_tests().expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
 
         let account = "acct-r6-empty";

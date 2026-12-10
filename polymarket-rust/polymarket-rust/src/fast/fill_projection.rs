@@ -380,8 +380,9 @@ mod tests {
     use crate::fast::pg_test_support::{dsn, ensure_schema};
 
     async fn test_repo() -> Option<FillProjectionRepo> {
-        let dsn = dsn()?;
-        let repo = FillProjectionRepo::from_conn_str(&dsn, 4).ok()?;
+        // T-21 / RUST-SKIP-001：缺失 PG 时 panic，不返回 None 静默跳过。
+        let dsn = dsn().expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        let repo = FillProjectionRepo::from_conn_str(&dsn, 4).expect("构建 PG 连接池失败");
         ensure_schema(&repo.pool).await;
         Some(repo)
     }
@@ -412,10 +413,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_projection_inserts_and_is_idempotent() {
-        let Some(repo) = test_repo().await else {
-            eprintln!("SKIP: TRADING_DATABASE_URL 未设置");
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-proj-idem";
         let f1 = fact(account, "tr-p1", "cli-p1", 0.5, 10.0);
         let f2 = fact(account, "tr-p2", "cli-p1", 0.6, 5.0);
@@ -467,9 +467,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_projection_conflict_rejected_and_batch_atomic() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-proj-conflict";
         repo.project(&[fact(account, "tr-c1", "cli-c1", 0.5, 10.0)])
             .await
@@ -518,9 +518,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_projection_requires_direction_and_client_order_id() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-proj-missing";
 
         let mut no_direction = fact(account, "tr-m1", "cli-m1", 0.5, 1.0);
@@ -568,9 +568,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_projection_concurrent_and_restart_replay_no_duplicates() {
-        let Some(repo) = test_repo().await else {
-            return;
-        };
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         let account = "acct-proj-concurrent";
         let f = fact(account, "tr-cc", "cli-cc", 0.5, 7.0);
 
