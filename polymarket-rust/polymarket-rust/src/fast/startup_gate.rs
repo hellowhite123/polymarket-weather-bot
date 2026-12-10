@@ -1498,4 +1498,64 @@ mod tests {
             other => panic!("未完成 settlement 必须阻止 READY，实际 {other:?}"),
         }
     }
+
+    /// T-22-R1：PENDING + `next_attempt_at IS NULL`（生产初建态）必须被启动扫描报告，
+    /// 且扫描不自动重试。
+    #[tokio::test]
+    async fn t22_r1_null_next_attempt_settlement_is_reported() {
+        let (settlement, _projection) = t22_setup().await;
+        let account = "acct-t22-r1-null-next";
+        let token = "tok-t22-r1-null-next";
+        let client = settlement.pool().get().await.unwrap();
+        // 不赋值 next_attempt_at -> NULL，模拟 commit_settlement 初建 PENDING 行。
+        client
+            .execute(
+                "INSERT INTO settlements (
+                     settlement_id, platform, account_id, token_id, settlement_ts,
+                     status, condition_id, winning_asset_id, id_algo_version
+                 ) VALUES (
+                     'stl-t22-r1-null', 'polymarket', $1, $2, now(),
+                     'PENDING', 'cid-t22-r1-null', $2, 1
+                 )",
+                &[&account, &token],
+            )
+            .await
+            .unwrap();
+
+        let (total, sample) = settlement
+            .due_unfinished_settlements(account)
+            .await
+            .expect("scan unfinished settlements");
+        assert!(
+            total >= 1,
+            "PENDING + NULL next_attempt_at 必须被扫描报告: total={total}"
+        );
+        assert!(
+            sample.iter().any(|s| s.contains("stl-t22-r1-null")),
+            "样本必须包含 NULL next_attempt_at 行: {sample:?}"
+        );
+
+        // 红线复验：启动扫描不得自动重试。
+        let row = client
+            .query_one(
+                "SELECT status, attempt_count FROM settlements
+                  WHERE account_id = $1 AND settlement_id = 'stl-t22-r1-null'",
+                &[&account],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, String>("status"), "PENDING");
+        assert_eq!(
+            row.get::<_, i32>("attempt_count"),
+            0,
+            "启动扫描不得发起 settlement 重试"
+        );
+
+        // 启动恢复步骤必须 fail-closed。
+        let status = recover_settlement(&settlement, account).await;
+        match &status {
+            StepStatus::Failed(e) => assert!(e.contains("未完成 settlement"), "{e}"),
+            other => panic!("PENDING + NULL 必须阻止 READY，实际 {other:?}"),
+        }
+    }
 }

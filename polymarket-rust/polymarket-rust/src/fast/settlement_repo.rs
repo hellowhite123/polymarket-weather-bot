@@ -813,8 +813,7 @@ impl SettlementRepo {
                    FROM settlements
                   WHERE account_id = $1
                     AND status IN ('PENDING', 'RETRYABLE')
-                    AND next_attempt_at IS NOT NULL
-                    AND next_attempt_at <= now()
+                    AND (next_attempt_at IS NULL OR next_attempt_at <= now())
                   ORDER BY next_attempt_at, settlement_id
                   LIMIT 20",
                 &[&account_id],
