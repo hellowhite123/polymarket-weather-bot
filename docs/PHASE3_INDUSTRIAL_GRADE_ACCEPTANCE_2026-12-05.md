@@ -5,7 +5,7 @@
 > **Document commit**：`0b16b7e`（本文件首次入库）。
 > **Source document / dependency commit**：`83d8829`（P0 事实摘录表）。
 > **Code baseline**：`4587e1f`（T-23 内容提交的直接父提交；T-23 docs on top of `4587e1f`）。
-> **Current review HEAD**：`9c727e5`（2026-12-08，纯文档）。
+> **Current review HEAD**：`75cb77b`（T-23 内容提交 H，2026-12-12 纯文档；最终 HEAD H2 见交付报告）。
 > **总闸**：`LIVE = NO-GO`（不变）。
 > **用途**：把「工业级」从感觉变成可验收项；供 GPT / WorkBuddy 审查、Human 终审。
 
