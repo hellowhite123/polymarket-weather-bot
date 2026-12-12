@@ -197,6 +197,14 @@ class StrategyPipeline:
                 f"未支持的市场模式: '{market_mode}' (可选: mock / registry)"
             )
 
+        # T17-FC-001：缺数据 fail-closed，禁止 0.5 中性伪造。
+        forecasts, parsed_types, markets, _ = self._filter_probability_aligned(
+            forecasts, parsed_types, markets, target_hours
+        )
+        if not forecasts:
+            logger.warning("T17-FC-001：无可用概率化预报，返回空信号")
+            return []
+
         # Step 4: 运行策略评估
         signals = await self.deviation_strategy.evaluate_batch(
             forecasts=forecasts,
@@ -279,6 +287,14 @@ class StrategyPipeline:
             raise NotImplementedError(
                 f"未支持的市场模式: '{market_mode}' (可选: mock / registry)"
             )
+
+        # T17-FC-001：缺数据 fail-closed，禁止 0.5 中性伪造。
+        multi_forecasts, parsed_types, markets = self._filter_probability_multi(
+            multi_forecasts, parsed_types, markets, target_hours
+        )
+        if not multi_forecasts:
+            logger.warning("T17-FC-001：无可用多源概率，返回空信号")
+            return []
 
         # Step 4: 运行多源策略评估
         signals = await self.multi_source_strategy.evaluate_batch(
@@ -367,6 +383,14 @@ class StrategyPipeline:
             raise NotImplementedError(
                 f"未支持的市场模式: '{market_mode}' (可选: mock / registry)"
             )
+
+        # T17-FC-001：缺数据 fail-closed，禁止 0.5 中性伪造。
+        forecasts, parsed_types, markets, observations = self._filter_probability_aligned(
+            forecasts, parsed_types, markets, target_hours, observations
+        )
+        if not forecasts:
+            logger.warning("T17-FC-001：无可用概率化预报/观测，返回空信号")
+            return []
 
         # Step 5: 计算事件截止时间
         now = datetime.now(timezone.utc)
@@ -461,6 +485,14 @@ class StrategyPipeline:
             raise NotImplementedError(
                 f"未支持的市场模式: '{market_mode}' (可选: mock / registry)"
             )
+
+        # T17-FC-001：缺数据 fail-closed，禁止 0.5 中性伪造。
+        forecasts, parsed_types, markets, _ = self._filter_probability_aligned(
+            forecasts, parsed_types, markets, target_hours
+        )
+        if not forecasts:
+            logger.warning("T17-FC-001：无可用概率化预报，返回空信号")
+            return []
 
         # Step 5: 运行策略评估
         signals = await self.historical_strategy.evaluate_batch(
@@ -782,6 +814,107 @@ class StrategyPipeline:
 
         return forecasts
 
+    def _filter_probability_aligned(
+        self,
+        forecasts: list,
+        event_types: List[EventType],
+        markets: List[Optional[MarketSnapshot]],
+        target_hours: int,
+        observations: Optional[list] = None,
+    ) -> Tuple[list, List[EventType], List[MarketSnapshot], Optional[list]]:
+        """T17-FC-001：丢弃无法概率化的条目，禁止 0.5 中性伪造。
+
+        mock 市场/观测生成器在缺数据时返回 None；本方法按索引对齐过滤，
+        保证 evaluate_batch 的 zip 长度一致。返回
+        (forecasts, event_types, markets, observations)；
+        未传入 observations 时第四项为 None。
+        """
+        kept_f: list = []
+        kept_t: List[EventType] = []
+        kept_m: List[MarketSnapshot] = []
+        kept_o: Optional[list] = [] if observations is not None else None
+
+        for idx, (forecast, event_type, market) in enumerate(
+            zip(forecasts, event_types, markets)
+        ):
+            question = market.question if market is not None else ""
+            if market is None:
+                logger.warning(
+                    "T17-FC-001 fail-closed：缺市场数据，跳过 location=%s event=%s（禁止 0.5 中性回退）",
+                    getattr(forecast, "location_name", "unknown"),
+                    event_type.value,
+                )
+                continue
+            if extract_probability(
+                forecast, event_type.value, target_hours, market_question=question
+            ) is None:
+                logger.warning(
+                    "T17-FC-001 fail-closed：缺可概率化数据，跳过 location=%s event=%s（禁止 0.5 中性回退）",
+                    getattr(forecast, "location_name", "unknown"),
+                    event_type.value,
+                )
+                continue
+            if observations is not None and observations[idx] is None:
+                logger.warning(
+                    "T17-FC-001 fail-closed：缺观测数据，跳过 location=%s event=%s（禁止 0.5 中性回退）",
+                    getattr(forecast, "location_name", "unknown"),
+                    event_type.value,
+                )
+                continue
+
+            kept_f.append(forecast)
+            kept_t.append(event_type)
+            kept_m.append(market)
+            if kept_o is not None:
+                kept_o.append(observations[idx])
+
+        return kept_f, kept_t, kept_m, kept_o
+
+    def _filter_probability_multi(
+        self,
+        multi_forecasts: List[list],
+        event_types: List[EventType],
+        markets: List[Optional[MarketSnapshot]],
+        target_hours: int,
+    ) -> Tuple[List[list], List[EventType], List[MarketSnapshot]]:
+        """T17-FC-001：多源场景下丢弃有效源不足 2 个的组，禁止 0.5 中性伪造。"""
+        kept_groups: List[list] = []
+        kept_types: List[EventType] = []
+        kept_markets: List[MarketSnapshot] = []
+
+        for group, event_type, market in zip(multi_forecasts, event_types, markets):
+            if market is None:
+                logger.warning(
+                    "T17-FC-001 fail-closed：多源组无可用概率，跳过 event=%s（禁止 0.5 中性回退）",
+                    event_type.value,
+                )
+                continue
+            valid = [
+                p
+                for p in (
+                    extract_probability(
+                        fc,
+                        event_type.value,
+                        target_hours,
+                        market_question=market.question,
+                    )
+                    for fc in group
+                )
+                if p is not None
+            ]
+            if len(valid) < 2:
+                logger.warning(
+                    "T17-FC-001 fail-closed：多源有效概率不足 2 个（%d），跳过 event=%s（禁止 0.5 中性回退）",
+                    len(valid),
+                    event_type.value,
+                )
+                continue
+            kept_groups.append(group)
+            kept_types.append(event_type)
+            kept_markets.append(market)
+
+        return kept_groups, kept_types, kept_markets
+
     def _generate_mock_markets(
         self,
         forecasts: list,
@@ -789,20 +922,29 @@ class StrategyPipeline:
         target_hours: int,
         bias: float = 0.0,
         noise: float = 0.05,
-    ) -> List[MarketSnapshot]:
-        """用 Mock 数据源生成市场快照 (单源模式)。"""
+    ) -> List[Optional[MarketSnapshot]]:
+        """用 Mock 数据源生成市场快照 (单源模式)。
+
+        T17-FC-001：缺数据时返回 None（由调用方对齐过滤），禁止静默 0.5。
+        """
         if self.mock_provider is None:
             self.mock_provider = MockMarketProvider(
                 base_noise=noise, bias=bias, seed=42
             )
 
-        markets: List[MarketSnapshot] = []
+        markets: List[Optional[MarketSnapshot]] = []
         for i, forecast in enumerate(forecasts):
             model_prob = extract_probability(
                 forecast, event_types[i].value, target_hours
             )
             if model_prob is None:
-                model_prob = 0.5
+                logger.warning(
+                    "T17-FC-001 fail-closed：预报无法概率化，跳过 mock 市场 location=%s event=%s（禁止 0.5 中性回退）",
+                    getattr(forecast, "location_name", "unknown"),
+                    event_types[i].value,
+                )
+                markets.append(None)
+                continue
 
             location = get_location(forecast)
             token_id = f"mock_{location.replace(',', '_').replace(' ', '_')}_{event_types[i].value}"
@@ -822,18 +964,21 @@ class StrategyPipeline:
         target_hours: int,
         bias: float = 0.0,
         noise: float = 0.05,
-    ) -> List[MarketSnapshot]:
+    ) -> List[Optional[MarketSnapshot]]:
         """用 Mock 数据源生成市场快照 (多源模式)。
 
         用各源概率的简单平均作为 mock 市场的 base probability,
         然后加 bias 和 noise 偏移模拟市场定价偏差。
+
+        T17-FC-001：无任何可用源概率时返回 None（由调用方对齐过滤），
+        禁止静默 0.5。
         """
         if self.mock_provider is None:
             self.mock_provider = MockMarketProvider(
                 base_noise=noise, bias=bias, seed=42
             )
 
-        markets: List[MarketSnapshot] = []
+        markets: List[Optional[MarketSnapshot]] = []
         for i, forecasts in enumerate(multi_forecasts):
             # 提取各源概率, 取平均作为市场 base
             probs = []
@@ -842,7 +987,15 @@ class StrategyPipeline:
                 if p is not None:
                     probs.append(p)
 
-            avg_prob = sum(probs) / len(probs) if probs else 0.5
+            if not probs:
+                logger.warning(
+                    "T17-FC-001 fail-closed：多源均无可概率化数据，跳过 mock 市场 event=%s（禁止 0.5 中性回退）",
+                    event_types[i].value,
+                )
+                markets.append(None)
+                continue
+
+            avg_prob = sum(probs) / len(probs)
 
             location = get_location(forecasts[0])
             token_id = f"mock_ms_{location.replace(',', '_').replace(' ', '_')}_{event_types[i].value}"
@@ -1019,7 +1172,13 @@ class StrategyPipeline:
                 forecast, event_types[i].value, target_hours
             )
             if forecast_prob is None:
-                forecast_prob = 0.5
+                logger.warning(
+                    "T17-FC-001 fail-closed：预报无法概率化，跳过 mock 观测 location=%s event=%s（禁止 0.5 中性回退）",
+                    getattr(forecast, "location_name", "unknown"),
+                    event_types[i].value,
+                )
+                observations.append(None)
+                continue
 
             # 调整后的概率
             adjusted_prob = max(0.0, min(1.0, forecast_prob + precip_deviation))
@@ -1106,7 +1265,12 @@ class StrategyPipeline:
                 forecast, event_type.value, 24
             )
             if base_prob is None:
-                base_prob = 0.5
+                logger.warning(
+                    "T17-FC-001 fail-closed：预报无法概率化，跳过 mock 气候基线 location=%s event=%s（禁止 0.5 中性回退）",
+                    location,
+                    event_type.value,
+                )
+                continue
 
             # 为每个月生成历史数据
             for month in range(1, 13):

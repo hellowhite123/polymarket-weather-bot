@@ -301,6 +301,12 @@ async def cmd_run(args):
             bias=args.mock_bias, noise=args.mock_noise,
         )
         for i, (fc, mk) in enumerate(zip(forecasts, markets)):
+            if mk is None:
+                print(
+                    f"\n--- {fc.location_name} ({event_types[i].value}) ---"
+                    " 跳过：缺可概率化数据（T17-FC-001 fail-closed）"
+                )
+                continue
             print(f"\n--- {fc.location_name} ({event_types[i].value}) ---")
             print(f"  YES 价格:   {mk.yes_price:.4f}")
             print(f"  NO 价格:    {mk.no_price:.4f}")

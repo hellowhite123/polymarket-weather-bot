@@ -275,6 +275,77 @@ def test_forecast_probability_contract():
           extract_probability(fc, "wind", 24) is None)
 
 
+def test_t17_fc_001_no_silent_neutral_fallback():
+    print("\n== T17-FC-001: 缺数据禁止 0.5 中性回退 ==")
+    from strategy_engine.config import StrategyConfig
+    from strategy_engine.models import EventType
+    from strategy_engine.pipeline import StrategyPipeline
+
+    pipeline = StrategyPipeline(StrategyConfig())
+
+    fc_ok = _make_forecast(rain_prob=0.7)
+    markets_ok = pipeline._generate_mock_markets([fc_ok], [EventType.RAIN], 24)
+    check(
+        "有数据生成 mock 市场",
+        len(markets_ok) == 1 and markets_ok[0] is not None,
+        str(markets_ok),
+    )
+
+    fc_missing = _make_forecast(rain_prob=None)
+    markets_missing = pipeline._generate_mock_markets(
+        [fc_missing], [EventType.RAIN], 24
+    )
+    check(
+        "缺数据 market 返回 None（不再 0.5）",
+        markets_missing == [None],
+        str(markets_missing),
+    )
+
+    kept_f, kept_t, kept_m, _ = pipeline._filter_probability_aligned(
+        [fc_ok, fc_missing],
+        [EventType.RAIN, EventType.RAIN],
+        [markets_ok[0], None],
+        24,
+    )
+    check(
+        "对齐过滤仅保留有数据条目",
+        len(kept_f) == 1 and kept_f[0] is fc_ok and len(kept_t) == 1,
+        f"forecasts={len(kept_f)}, types={len(kept_t)}",
+    )
+    check(
+        "过滤后 market 非 None",
+        len(kept_m) == 1 and kept_m[0] is markets_ok[0],
+        str(kept_m),
+    )
+
+    multi_missing = pipeline._generate_mock_markets_multi(
+        [[fc_missing], [fc_missing]],
+        [EventType.RAIN, EventType.RAIN],
+        24,
+    )
+    check(
+        "多源缺数据 market 返回 None",
+        multi_missing == [None, None],
+        str(multi_missing),
+    )
+    groups, types, ms = pipeline._filter_probability_multi(
+        [[fc_missing], [fc_missing]],
+        [EventType.RAIN, EventType.RAIN],
+        multi_missing,
+        24,
+    )
+    check(
+        "多源缺数据全部过滤",
+        groups == [] and types == [] and ms == [],
+        f"groups={len(groups)}, types={len(types)}, markets={len(ms)}",
+    )
+
+    observations = pipeline._generate_mock_observations(
+        [fc_missing], [EventType.RAIN], 24
+    )
+    check("缺数据观测返回 None", observations == [None], str(observations))
+
+
 def test_market_question_passthrough():
     print("\n== T17-01: MarketSnapshot.question 透传 ==")
     info = MarketInfo(
@@ -298,6 +369,7 @@ def main():
     test_forecast_asof()
     test_r2_yes_no_routing()
     test_forecast_probability_contract()
+    test_t17_fc_001_no_silent_neutral_fallback()
     test_market_question_passthrough()
     print(f"\n结果: {PASS} 通过, {FAIL} 失败")
     return 1 if FAIL else 0
