@@ -548,10 +548,18 @@
   },
   "verdict": "PASS",
   "scope": {
-    "identity_level": "per-log",
-    "not": "per-condition settlement identity",
-    "rejudgement": "a re-judgement / second settlement of the same condition produces a second, different settlement_id",
-    "idempotency_warning": "using conditionId alone as the idempotency key would silently overwrite the earlier settlement_id",
-    "required": "maintain resolution_count per conditionId and alert when count > 1"
+    "identity_level": "per-log settlement action",
+    "not": "per-condition settlement result identity",
+    "rejudgement": "a re-judgement / second settlement of the same condition produces a second, different cse_id",
+    "idempotency_warning": "DEC-0012 blocks ledger/status overwrite via unique index + Conflict + Halt; the real gap is the evidence layer: without a per-log key, a second resolution cannot be appended and the rejudgement is unauditable. cse_id is for condition_resolution_events and does not replace the status-table key.",
+    "required": "persist cse_id per event; maintain resolution_count per conditionId and alert when count > 1",
+    "rejudgement_flow": "evidence appends 2nd cse_id -> status layer compares winner under same key -> Conflict + Halt + evidence -> human correction -> no second ledger entry"
+  },
+  "naming": {
+    "canonical": "chain_settlement_event_id",
+    "short": "cse_id",
+    "legacy_key": "settlement_id",
+    "settlement_id_reserved_for": "DEC-0012 PMSET1 ledger identifier (stl-…)",
+    "note": "Legacy key settlement_id in observations is retained for immutability; new code must use cse_id."
   }
 }

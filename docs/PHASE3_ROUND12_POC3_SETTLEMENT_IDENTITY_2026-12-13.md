@@ -1,6 +1,7 @@
-# POC-3 — settlement 身份稳定性（E2 跨确认深度 + E3 settlement_id 规范）
+# POC-3 — settlement 身份稳定性（E2 跨确认深度 + E3 chain_settlement_event_id (cse_id) 规范）
 
 - **日期**：2026-12-13
+- **规范状态**：`APPROVED`（2026-12-13 签发，见 §11）
 - **状态**：`FIXED_PENDING_REVIEW`（不判定 VERIFIED / CLOSED）
 - **总闸**：`LIVE = NO-GO`（不变）
 - **前置**：E1 `511349d` APPROVE；本轮不重跑 E1，§3 直接引用。
@@ -11,7 +12,7 @@
 - E3 正向稳定性：**PASS**（23 次观测 / 10 个 conditionId 组）
 - E3 负向敏感性：**PASS**（5 个单点扰动）
 - 二次结算检测器：**single_resolution**（A/B/C0~C6）
-- `settlement_id` 范围：**结算动作身份（per-log）**，非市场结算结果身份；改判会产生第二个 id，须持久化 `resolution_count` / `settlement_id_set` / `baseline` 并告警。
+- `chain_settlement_event_id`（`cse_id`）范围：**结算动作身份（per-log）**，非市场结算结果身份；`settlement_id` 专指 DEC-0012 账本标识（PMSET1，`stl-…`），二者不得混用。
 - 请求总数：实验 `84`（E2/E3）+ P3-2 裸 body 补证 `2` = **`86`**；实验分项 `{'eth_blockNumber': 30, 'getLogs': 44, 'eth_call': 10, 'getBlockByNumber': 0, 'retry': 0}`；按端点 `primary 74 / secondary 10`。
 
 ## 2. 样本 M 的识别
@@ -47,25 +48,27 @@
 
 > 只读 PoC 无法诱发 reorg。E2 证明的是「链在 N 之后继续推进 1 / 5 / 32 / 128 块的过程中，块 N 内该结算日志的内容不发生变化」；**这不构成 reorg 免疫性证明**，也不构成「深度 k 即安全」的阈值结论。真实 reorg 免疫需见证回滚事件或使用归档节点的 finality 接口，属 POC-3 范围外。
 
-## 5. settlement_id 规范
+## 5. chain_settlement_event_id (cse_id) 规范
+
+> **命名（2026-12-13 签发）**：链上事件标识的落地名为 `chain_settlement_event_id`（短名 `cse_id`）。算法、字段序、规范化规则与 POC-3 实测值一字未改，仅改名。`settlement_id` 一词此后**仅指 DEC-0012 账本标识**（PMSET1，`stl-…`），二者永久不得混用。历史样本 `04_settlement_id.json` 的 `settlement_id` 键为旧名，读取时按 `cse_id` 别名处理；新代码一律使用 `cse_id`。
 
 ```
-settlement_id = keccak256("polygon-mainnet|" + ctf_lower + "|" + tx_lower + "|" + log_index + "|" + condition_id_lower + "|" + outcome_slot_count + "|" + ",".join(payout_numerators))
+cse_id = keccak256("polygon-mainnet|" + ctf_lower + "|" + tx_lower + "|" + str(log_index) + "|" + condition_id_lower + "|" + str(outcome_slot_count) + "|" + ",".join(str(x) for x in payout_numerators))
 ```
 
-> reorg 后同一交易可被重打包进不同块，块号与块哈希不稳定；而 `txHash` 内容寻址（同内容同哈希）、`logIndex` 在 tx 内有序稳定，二者足以定位。
+> reorg 后同一交易可被重打包进不同块，块号与块哈希不稳定；而 `txHash` 内容寻址（同内容同哈希）、`logIndex` 在 tx 内有序稳定，二者足以定位。故不含 `blockNumber` / `blockHash`。
 
 ### 5.1 正向稳定性
 
 - 观测：E1 9 条 × 2 端点 = 18 + E2 5 = `23` 次。
-- 按 conditionId 分组：`10` 组；同组 settlement_id 全等 → **PASS**。
+- 按 conditionId 分组：`10` 组；同组 `cse_id` 全等 → **PASS**。
 
 ### 5.2 负向敏感性
 
 - A 的 5 个单点扰动（payout_numerators / log_index / condition_id / tx_hash / outcome_slot_count）结果见 `05_negative_tests.json`；
 - 判定：**PASS**（与基准及两两均不同）。
 
-| # | 扰动 | settlement_id | 与基准 |
+| # | 扰动 | cse_id | 与基准 |
 |---|---|---|---|
 | 0 | 基准 A | `0xda62e698d23aa894671748ce4e2fc9c00df46d197bc8b64626b6f9ff4cdeac14` | — |
 | 1 | `payout_numerators [0,1]→[1,0]` | `0x73c678cb8efbe7b9466998030d66185cdf5371a6d2f7f899a75147aa61303b36` | 不同 |
@@ -74,31 +77,27 @@ settlement_id = keccak256("polygon-mainnet|" + ctf_lower + "|" + tx_lower + "|" 
 | 4 | `tx_hash 末位改一位` | `0xa3d361433abd525b2d4e79f044fff8239c7cf257d6586befdbebb0fcff61213b` | 不同 |
 | 5 | `outcome_slot_count 2→3` | `0xe607346200f6135eb6b8171760b549684bdf984e7b1e9594d07effa416202ebf` | 不同 |
 
-### 5.3 适用范围：`settlement_id` 是「结算动作」身份，不是「市场结算结果」身份
+### 5.3 身份层级：`cse_id` 是「结算动作」身份，不是「市场结算结果」身份
 
-- `settlement_id` 唯一标识**一条** `ConditionResolution` 日志所代表的结算动作。
-- 同一 `conditionId` 若发生二次结算（UMA 改判、oracle 重报、条件重定价后重新结算），会产生**两个不同的 `settlement_id`**。
-- 因此**不得**把 `settlement_id` 当作「该市场已结算」的布尔标识；其正确语义是「第 k 次结算的动作指纹」。
+- `cse_id` 唯一标识**一条** `ConditionResolution` 日志所代表的结算动作。
+- 同一 `conditionId` 若发生二次结算（UMA 改判、oracle 重报、条件重定价后重新结算），会产生**两个不同的 `cse_id`**。
+- 因此**不得**把 `cse_id` 当作「该市场已结算」的布尔标识；其正确语义是「第 k 次结算的动作指纹」。
 - 本 PoC 未观测到真实二次结算案例（§6 全部 `single_resolution`），故该情形属**设计期断言**，不是本 PoC 的实测结论。
 
-### 5.4 下游幂等键选型（必须二选一并显式声明）
+### 5.4 与 DEC-0012 的分层（并存，不替代）
 
-| 幂等键 | 能否捕获改判 | 风险 |
-|---|---|---|
-| `settlement_id` | ✅ 数量由 1 变 2 即可触发 | 同一市场的逐次结算被当成独立事件，若下游做「一次性动作」（记账、发通知）可能重复执行 |
-| `conditionId` | ❌ 被后一次覆盖 | **静默丢失改判**，账目与告警同时失效 |
+| 层 | 表 | 键 | 标识名 | 归属 |
+|---|---|---|---|---|
+| 账本层 | `settlements` | `(account_id, condition_id)` | `settlement_id = "stl-…"` | DEC-0012，**不动** |
+| 状态层 | `condition_resolutions` | `(chain_id, protocol, condition_id)` | 主键；另加 `settled_by_event_id` 指向当前生效证据 | DEC-0012 v4 修正 6，**不动** |
+| 证据层 | `condition_resolution_events`（追加式，只插不改） | **`chain_settlement_event_id`** | `keccak256(…)` = 本规范 | **本规范** |
 
-**规定**：
+由此四条：
 
-1. 凡以 `conditionId` 作幂等键的链路，**必须**同时持久化：
-   - `resolution_count`（该 `conditionId` 已观测到的 `ConditionResolution` 条数）
-   - `settlement_id_set`（已观测 id 集合）
-   - `baseline`（首次观测的 `settlement_id` + `payout_numerators`）
-2. 以下任一成立即**必须告警**：
-   - `resolution_count` 增大；
-   - 出现新 `settlement_id` 且其 `payout_numerators` 与 `baseline` 不同。
-3. 凡以 `settlement_id` 作幂等键的链路，必须把「同一 `conditionId` 的多次结算」建模为**同一结算实体的状态迁移**，而非多个独立实体，否则会重复记账。
-4. 两种情况都必须落 `baseline` 并在每次复查时比对差异。
+1. **改名**：本规范的标识在落地时一律称 `chain_settlement_event_id`（短名 `cse_id`）；`settlement_id` 一词此后**仅指 DEC-0012 的账本标识**。算法、字段序、规范化规则一字不改，只改叫法。
+2. **修正「静默覆盖」表述**：DEC-0012 已用「唯一索引 + Conflict + Halt」**阻断**覆盖，不是静默覆盖。真正的缺口在**证据层**——状态表被 Halt 时，第二次 resolution 若没有 per-log 键就无处落档，改判只剩一条人工处置记录，事后无法审计。故 per-log 键是**给证据表的**，不替代状态表主键。
+3. **不存在二选一**：per-log 键（证据层）与 per-condition 状态键（状态层）各司其职，二者并存。
+4. **改判完整链路**：证据表追加第 2 条 `cse_id` → 状态表同键比对 winner 不一致 → Conflict + Halt + 留证 → 人工冲正 → 账本层不产生第二笔。
 
 ### 5.5 覆盖边界（不得外推）
 
@@ -108,8 +107,8 @@ settlement_id = keccak256("polygon-mainnet|" + ctf_lower + "|" + tx_lower + "|" 
 - **不覆盖**：`ConditionPreparation`（无 payouts）、UMA 侧提案/争议事件、CLOB `winner` / v2 `final_price` 的结算语义（T12-08：赢家权威不在本规范内）。
 - **未证**：reorg 免疫性（E2 仅证明内容随链推进不变，见 §4 边界声明）。
 
-> **规范状态**：`DRAFT`（范围界定已按复审 POC3-REV-001 补齐，待复审确认与 Human 签发）。
-> 本规范为 `settlement_id` 的**定义与用法约束**，不构成任何赢家判定依据。
+> **规范状态**：`APPROVED`（2026-12-13 签发；原 `DRAFT` 经复审 POC3-REV-001 补齐后转 `APPROVED`）。
+> 本规范为 `chain_settlement_event_id` 的**定义与用法约束**，不构成任何赢家判定依据。
 
 ## 6. 二次结算检测器
 
@@ -131,13 +130,13 @@ settlement_id = keccak256("polygon-mainnet|" + ctf_lower + "|" + tx_lower + "|" 
 
 - 链上事件不含语义标签；E1/E2 只做定点校验，索引来自 Gamma（本轮未使用 Gamma）。
 - 全部实验为 `O(市场数)` 定点查询，无按区块跨度线性扫描。
-- E1 的端点身份一致性 + E2 的时间推进内容不变性，共同支撑 settlement_id 的稳定性假设；但均不构成赢家权威。
+- E1 的端点身份一致性 + E2 的时间推进内容不变性，共同支撑 `cse_id` 的稳定性假设；但均不构成赢家权威。
 
 ## 8. 边界
 
 - 只读；无交易 / 签名 / 私钥 / PG 写入；本轮未用 Gamma。
 - E2 未证 reorg 免疫；M 为链层机制样本，不是气象市场。
-- 赢家权威仍为 CLOB `winner` / v2 `final_price`（T12-08）；链上 payouts 与 settlement_id 只用于身份与一致性。
+- 赢家权威仍为 CLOB `winner` / v2 `final_price`（T12-08）；链上 payouts 与 `cse_id` 只用于身份与一致性。
 - 副端点无 SLA，仅作交叉校验；不外推生产可用性。
 - `poc1_uma_events.py` 与 poc1/poc2/e1 样本零变动；`.env` 未提交。
 - `LIVE = NO-GO`；不判 `VERIFIED` / `CLOSED`。
@@ -171,3 +170,38 @@ settlement_id = keccak256("polygon-mainnet|" + ctf_lower + "|" + tx_lower + "|" 
 - `docs/PHASE3_ROUND12_E1_ENDPOINT_PROBE_2026-12-13.md`（E1 引用，`511349d`）
 - `scripts/poc1_uma_events.py`（只读 import，未改动）
 
+## 11. 签发记录
+
+- 签发日：2026-12-13
+- 依据：`2f2ee73` / `9b59e20` / `9fd7023`
+- 复审记录：`docs/PHASE3_ROUND12_POC3_REVIEW_2026-12-13.md` §6.1 / §8（审计记录，未纳入本提交）
+- 规范状态：`APPROVED`（`DRAFT` → `APPROVED`）
+- 本签发仅针对 `cse_id` 规范；POC-3 整体状态仍按复审记录，不产生 `VERIFIED` / `CLOSED`。
+
+标识（算法一字不改，仅改名）：
+
+```
+chain_settlement_event_id (cse_id) =
+  keccak256( platform | ctf_lower | tx_lower | log_index
+             | condition_id_lower | outcome_slot_count | payouts_csv )
+platform = "polygon-mainnet"
+ctf      = 0x4D97DCd97eC945f40cF65F87097ACe5EA0476045
+```
+
+不含 `blockNumber` / `blockHash`（reorg 后块号不稳定；`txHash` 内容寻址 + `logIndex` 稳定）。
+
+五条限定：
+
+1. 链：仅 Polygon mainnet。
+2. 事件：仅 CTF `ConditionResolution(bytes32,address,bytes32,uint256,uint256[])`（`0xb44d84d3…`）。
+3. 身份层级：per-log 结算动作身份，不是 per-condition 结算结果身份。
+4. 不裁定赢家：T12-08 不变。
+5. 命名：落地名 `chain_settlement_event_id`（`cse_id`）；`settlement_id` 专指 DEC-0012 账本标识（PMSET1），二者永久不得混用。
+
+与 DEC-0012 的分层（并存，不替代）：
+
+- 账本层 `settlements(account_id, condition_id)` → `settlement_id "stl-…"`
+- 状态层 `condition_resolutions(chain_id, protocol, condition_id)` → 另加 `settled_by_event_id`
+- 证据层 `condition_resolution_events`（追加式） → `chain_settlement_event_id`
+
+改判链路：证据追加第 2 条 `cse_id` → 状态层同键比对 winner 不一致 → Conflict + Halt + 留证 → 人工冲正 → 账本层不产生第二笔。
