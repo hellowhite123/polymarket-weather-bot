@@ -2,7 +2,7 @@
   "date": "2026-12-13",
   "mode": "POC-2",
   "event_slug": "highest-temperature-in-nyc-on-august-19",
-  "status": "success (Gamma Human-side table; script ERROR)",
+  "status": "success (Gamma script PASS; Human table PASS)",
   "rpc_host": "https://polygon-mainnet.g.alchemy.com",
   "fallback_allowed": false,
   "submarkets": [
@@ -246,7 +246,7 @@
     },
     "consistency": {
       "pass": true,
-      "detail": "script=ERROR; human_table=PASS"
+      "detail": "script=PASS (POC-2-R1); human_table=PASS"
     }
   },
   "current_block": 98961346,
@@ -534,6 +534,18 @@
         true
       ],
       "note": "Instruction-provided sample table only; not a script Gamma result."
+    },
+    "script_r1": {
+      "status": "PASS",
+      "count": 7,
+      "query_method": "single",
+      "onchain_requests": 0,
+      "negRisk_actual": [
+        true
+      ],
+      "question_id_match": 7,
+      "payout_consistency": 7,
+      "note": "R1 script-side Gamma via local proxy; original gamma.status=ERROR retained as historical evidence."
     }
   },
   "requests_total": 286

@@ -10,8 +10,8 @@
 
 ## 1. 结果摘要
 
-- 执行状态：**success (Gamma Human-side table; script ERROR)**
-- **POC-2-R1（2026-12-13）**：脚本侧 Gamma 仍 `ERROR`（未补证）；本次新增链上请求数 `0`；Human 侧样本表 §6.1 保留作对照。
+- 执行状态：**success (Gamma script PASS; Human table PASS)**
+- **POC-2-R1（2026-12-13）**：脚本侧 Gamma 已 PASS（count=7，逐条 `closed=true`，本地代理 `127.0.0.1:7897`）；questionID 三值 7/7；新增链上请求 0；`negRisk` 实际值与指令样本表差异见 §6.2。
 - RPC host：`https://polygon-mainnet.g.alchemy.com`（不含密钥）
 - 公共 fallback 允许：`False`（POC-2 全程 Alchemy）
 - 当前块高：`98961346`
@@ -284,7 +284,7 @@
 | 完备性（7 个全部找到 Resolution） | **PASS** | 7/7 resolved |
 | 唯一性（恰 1 个 YES winner） | **PASS** | yes_count=1, all_no=True |
 | 互斥完备（区间连续无缝隙） | **PASS** | contiguous 70..81+ |
-| 一致性（链上 winner ↔ Gamma） | **PASS** | script=ERROR; human_table=PASS |
+| 一致性（链上 winner ↔ Gamma） | **PASS** | script=PASS (POC-2-R1); human_table=PASS |
 
 ## 6. Gamma 对账
 
@@ -318,23 +318,25 @@
 
 ### 6.2 脚本侧 Gamma（POC-2-R1，2026-12-13）
 
-- 结果：`ERROR`（本次未补证；按指令不算失败）
-- 查询方式：`/markets?closed=true&condition_ids=<7 个逗号连接>` 多值 → **TimeoutError**；另逐条 `closed=true` 单查 7/7 → **均 ERROR**。实际未获得 count（视为 0）。
+- 结果：`PASS`；count = **7**
+- 查询方式：`closed=true` 多值（7 个逗号连接）返回 count=0；按指令改用 `closed=true` **逐条单查 7 条**，全部成功。因本机 DNS 被拦截，脚本侧通过本地 Clash 混合代理 `http://127.0.0.1:7897` 访问；仅网络出口修正，不改变 Gamma 口径。
 - 新增链上请求数：**0**（未执行任何 `eth_getLogs` / `eth_call`）。
-- questionID 三值：`expected == onchain` **7/7**；`observed = null`（Gamma 未取得）→ 三值一致 `false`（未补证）。未用 Human 表或链上结果回填。
-- 原始证据：`12_gamma_script_raw.json`（multi + 7 singles + 错误）；`13_gamma_script_map.json`（7 条三 id + match）。
+- questionID 三值：`expected == observed == onchain` **7/7 == true**。
+- 与链上 payouts：**7/7 MATCH**（index 3 YES，其余 NO）。
+- 原始证据：`12_gamma_script_raw.json`（multi count=0 + 7 singles）、`13_gamma_script_map.json`。
+- **negRisk 差异**：指令样本表标 `negRisk=false`；Gamma 实际返回 `negRisk=true`（negRisk 组）。本表按实际返回值记录 `true`，并显式标注，未用样本表回填。
 
 | # | closed | outcomePrices | umaResolutionStatus | negRisk | questionID | 与链上 payouts 一致 | question_id 三值一致 |
 |---|---|---|---|---|---|---|---|
-| 0 | null | null | null | null | null | UNKNOWN | false |
-| 1 | null | null | null | null | null | UNKNOWN | false |
-| 2 | null | null | null | null | null | UNKNOWN | false |
-| 3 | null | null | null | null | null | UNKNOWN | false |
-| 4 | null | null | null | null | null | UNKNOWN | false |
-| 5 | null | null | null | null | null | UNKNOWN | false |
-| 6 | null | null | null | null | null | UNKNOWN | false |
+| 0 | true | `["0","1"]` | resolved | true | `0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3000` | MATCH | true |
+| 1 | true | `["0","1"]` | resolved | true | `0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3001` | MATCH | true |
+| 2 | true | `["0","1"]` | resolved | true | `0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3002` | MATCH | true |
+| 3 | true | `["1","0"]` | resolved | true | `0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3003` | MATCH | true |
+| 4 | true | `["0","1"]` | resolved | true | `0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3004` | MATCH | true |
+| 5 | true | `["0","1"]` | resolved | true | `0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3005` | MATCH | true |
+| 6 | true | `["0","1"]` | resolved | true | `0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3006` | MATCH | true |
 
-> 本表为脚本侧结果，未使用 §6.1 Human 侧样本表回填；`question_id_expected` 与 `question_id_onchain` 的 7/7 相等仅作三值比对的部分证据，不能替代 `observed`。
+> 本表为脚本侧实际结果，未使用 §6.1 Human 侧样本表回填；`negRisk=true` 与指令样本表的 `false` 不一致，按实际值记录并留待复审。questionID 三值与链上 payouts 一致性均为 7/7。
 
 ## 7. Preparation 批量
 
