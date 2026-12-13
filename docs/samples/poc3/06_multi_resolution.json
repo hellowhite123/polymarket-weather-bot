@@ -1,0 +1,77 @@
+{
+  "results": [
+    {
+      "code": "A",
+      "condition_id": "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+      "block": 81662288,
+      "count": 1,
+      "status": "single_resolution",
+      "logs": []
+    },
+    {
+      "code": "B",
+      "condition_id": "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c",
+      "block": 66960333,
+      "count": 1,
+      "status": "single_resolution",
+      "logs": []
+    },
+    {
+      "code": "C0",
+      "condition_id": "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5",
+      "block": 75406861,
+      "count": 1,
+      "status": "single_resolution",
+      "logs": []
+    },
+    {
+      "code": "C1",
+      "condition_id": "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36",
+      "block": 75408636,
+      "count": 1,
+      "status": "single_resolution",
+      "logs": []
+    },
+    {
+      "code": "C2",
+      "condition_id": "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3",
+      "block": 75410231,
+      "count": 1,
+      "status": "single_resolution",
+      "logs": []
+    },
+    {
+      "code": "C3",
+      "condition_id": "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3",
+      "block": 75430576,
+      "count": 1,
+      "status": "single_resolution",
+      "logs": []
+    },
+    {
+      "code": "C4",
+      "condition_id": "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39",
+      "block": 75430547,
+      "count": 1,
+      "status": "single_resolution",
+      "logs": []
+    },
+    {
+      "code": "C5",
+      "condition_id": "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a",
+      "block": 75430576,
+      "count": 1,
+      "status": "single_resolution",
+      "logs": []
+    },
+    {
+      "code": "C6",
+      "condition_id": "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79",
+      "block": 75430603,
+      "count": 1,
+      "status": "single_resolution",
+      "logs": []
+    }
+  ],
+  "note": "CTF normal path settles a condition once; expected hit rate 0. Detector makes anomalies alertable."
+}

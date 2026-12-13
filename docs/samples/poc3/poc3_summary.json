@@ -1,0 +1,447 @@
+{
+  "date": "2026-12-13",
+  "status": "FIXED_PENDING_REVIEW",
+  "M": {
+    "conditionId": "0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e",
+    "blockNumber": 98963535,
+    "tx": "0x48ac51a3521bc55fcad96ff7da3cbaed93f0eabc0df851f4373f7f5155140a17",
+    "logIndex": 128,
+    "depth": 330,
+    "head": 98963865,
+    "head0": 98963877,
+    "depth0": 342
+  },
+  "discovery": {
+    "head": 98963865,
+    "requests": 34,
+    "stages": [
+      {
+        "stage": "head-300",
+        "from": 98963565,
+        "to": 98963865,
+        "windows": 31,
+        "hits": 0,
+        "hit_window": null
+      },
+      {
+        "stage": "head-1000",
+        "from": 98962865,
+        "to": 98963564,
+        "windows": 3,
+        "hits": 1,
+        "hit_window": [
+          98963535,
+          98963544
+        ]
+      }
+    ]
+  },
+  "e2": {
+    "verdict": "PASS",
+    "observations": [
+      {
+        "delta_target": 0,
+        "head": 98963877,
+        "depth": 342,
+        "actual_delta": 0,
+        "fingerprint": "0x5bf8c0bdddd72f2bfaba1978cf24a215cd36e1a0bc186e6040251abe4443ca4a",
+        "payout_denominator": 1
+      },
+      {
+        "delta_target": 1,
+        "head": 98963878,
+        "depth": 343,
+        "actual_delta": 1,
+        "fingerprint": "0x5bf8c0bdddd72f2bfaba1978cf24a215cd36e1a0bc186e6040251abe4443ca4a",
+        "payout_denominator": 1
+      },
+      {
+        "delta_target": 5,
+        "head": 98963886,
+        "depth": 351,
+        "actual_delta": 9,
+        "fingerprint": "0x5bf8c0bdddd72f2bfaba1978cf24a215cd36e1a0bc186e6040251abe4443ca4a",
+        "payout_denominator": 1
+      },
+      {
+        "delta_target": 32,
+        "head": 98963921,
+        "depth": 386,
+        "actual_delta": 44,
+        "fingerprint": "0x5bf8c0bdddd72f2bfaba1978cf24a215cd36e1a0bc186e6040251abe4443ca4a",
+        "payout_denominator": 1
+      },
+      {
+        "delta_target": 128,
+        "head": 98964045,
+        "depth": 510,
+        "actual_delta": 168,
+        "fingerprint": "0x5bf8c0bdddd72f2bfaba1978cf24a215cd36e1a0bc186e6040251abe4443ca4a",
+        "payout_denominator": 1
+      }
+    ]
+  },
+  "e3": {
+    "observations": 23,
+    "groups": 10,
+    "positive": "PASS",
+    "negative": "PASS",
+    "multi": "single_resolution"
+  },
+  "requests_total": 84,
+  "requests_by_category": {
+    "eth_blockNumber": 30,
+    "getLogs": 44,
+    "eth_call": 10,
+    "retry": 0,
+    "getBlockByNumber": 0
+  },
+  "requests": [
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_call",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_call",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_call",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_call",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_blockNumber",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_call",
+      "host": "polygon-mainnet.g.alchemy.com"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon.drpc.org"
+    },
+    {
+      "method": "eth_call",
+      "host": "polygon.drpc.org"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon.drpc.org"
+    },
+    {
+      "method": "eth_call",
+      "host": "polygon.drpc.org"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon.drpc.org"
+    },
+    {
+      "method": "eth_call",
+      "host": "polygon.drpc.org"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon.drpc.org"
+    },
+    {
+      "method": "eth_call",
+      "host": "polygon.drpc.org"
+    },
+    {
+      "method": "eth_getLogs",
+      "host": "polygon.drpc.org"
+    },
+    {
+      "method": "eth_call",
+      "host": "polygon.drpc.org"
+    }
+  ],
+  "hosts": {
+    "primary": "polygon-mainnet.g.alchemy.com",
+    "secondary": "polygon.drpc.org"
+  },
+  "boundary": "Read-only PoC cannot induce reorg; E2 only proves content invariance over real chain advancement, not reorg immunity.",
+  "requests_by_endpoint": {
+    "primary": 74,
+    "secondary": 10
+  },
+  "request_breakdown_note": "84 = eth_blockNumber 30 (discovery 1 + t0 1 + 28 polls) + getLogs 44 (discovery 34 + E2 5x2) + eth_call 10 (E2 5x2) + getBlockByNumber 0 + retry 0"
+}
