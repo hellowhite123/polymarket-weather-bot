@@ -12,10 +12,13 @@
 - Preparation 层：`3` 个样本，分布 `{'PASS': 3}`
 - `unverified`：`0`；`FAIL`：`0`；`PARTIAL`：`0`
 - 主端点请求：`57`；副端点请求：`57`；合计 `114`
+- 分类：每端点 `1 eth_blockNumber + 38 eth_getLogs + 18 eth_getBlockByNumber`（C-Prep 跨 7 个不同块 → 7 headers）；无重试；合计 `114`
 
 ## 2. 端点与已证归档点
 
 - `proven_archive_point` = `75,000,000`（Human 侧实测）。
+- 主端点 host：`polygon-mainnet.g.alchemy.com`（env `POLYGON_RPC_URL`，不含 key）。
+- 副端点 host：`polygon.drpc.org`（字面量，无需 key）。
 - `span=1000` 返回 400 属结果条数上限，**不是**归档深度证明。
 - 副端点无 SLA，本轮只作交叉校验，不外推为生产可用性。
 
@@ -69,6 +72,7 @@
 
 - 只读；无交易 / 无签名 / 无私钥 / 无 PG 写入；只查已知命中块。
 - 无法判定一律 `null` / `unverified`，未记 `false`；未用主端点顶替副端点。
+- **归一化字段：无**。`blockTimestamp` 是 Alchemy 与 drpc 的 `eth_getLogs` 原生返回字段（已用两端点原始请求复核），非脚本补齐；`log_fingerprint` 包含原始 log（含 `blockTimestamp`），脚本未改写 `topics` / `data`。
 - `scripts/poc1_uma_events.py`、`docs/samples/poc1/**`、`docs/samples/poc2/**` 零变动。
 - `.env` 未提交；不含凭据。
 - `LIVE = NO-GO` 不变；不判定 `VERIFIED` / `CLOSED`。

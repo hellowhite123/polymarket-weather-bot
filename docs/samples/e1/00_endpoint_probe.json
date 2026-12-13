@@ -4,11 +4,13 @@
   "primary": {
     "env": "POLYGON_RPC_URL",
     "provider": "Alchemy Free",
-    "getLogs_max_blocks": 10
+    "getLogs_max_blocks": 10,
+    "host": "polygon-mainnet.g.alchemy.com"
   },
   "secondary": {
     "url": "https://polygon.drpc.org",
-    "getLogs_max_blocks": 100
+    "getLogs_max_blocks": 100,
+    "host": "polygon.drpc.org"
   },
   "first_backup": {
     "url": "https://1rpc.io/matic",
@@ -39,5 +41,30 @@
     "secondary_block": 98962940,
     "primary_latency_ms": 623.7,
     "secondary_latency_ms": 1679.7
-  }
+  },
+  "requests_by_category": {
+    "primary": {
+      "eth_blockNumber": 1,
+      "eth_getLogs": 38,
+      "eth_getBlockByNumber": 18,
+      "total": 57,
+      "retries_observed": 0
+    },
+    "secondary": {
+      "eth_blockNumber": 1,
+      "eth_getLogs": 38,
+      "eth_getBlockByNumber": 18,
+      "total": 57,
+      "retries_observed": 0
+    },
+    "combined": {
+      "eth_blockNumber": 2,
+      "eth_getLogs": 76,
+      "eth_getBlockByNumber": 36,
+      "total": 114,
+      "retries_observed": 0
+    }
+  },
+  "request_count_note": "Reviewer's 100 = 76 getLogs + 24 headers; actual headers = 36 because C-Prep logs span 7 distinct blocks (7 headers/sample), plus 2 health calls: 114 total. Difference 14 is 12 extra headers + 2 health, not retries.",
+  "log_schema_note": "blockTimestamp is returned natively by BOTH Alchemy and drpc eth_getLogs responses (verified by direct raw queries). It is not script-normalized; log_fingerprint includes the raw log including blockTimestamp. No log fields are rewritten by the script."
 }
