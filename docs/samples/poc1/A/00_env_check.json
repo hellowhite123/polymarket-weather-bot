@@ -1,0 +1,9 @@
+{
+  "env_file": "D:\\WorkBuddyData\\AI Weather\\.env",
+  "rpc_configured": true,
+  "condition_id": "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+  "market_slug": "will-2025-be-the-hottest-year-on-record",
+  "closed_time": "2026-01-15T02:35:48Z",
+  "end_date_nominal_only": "2025-12-31T12:00:00Z",
+  "question_id": "0x87e758aa008b6f51d1e23ad82a9d6b32e19f8669c1f55385873d34612cd58aaf"
+}

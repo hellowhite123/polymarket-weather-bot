@@ -1,0 +1,20 @@
+{
+  "result": "0x5e5fe57",
+  "dec": 98958935,
+  "chosen_rpc_host": "https://polygon.gateway.tenderly.co",
+  "provided_rpc_host": "https://polygon-mainnet.g.alchemy.com",
+  "fallback_used": true,
+  "attempts": [
+    {
+      "host": "https://polygon-mainnet.g.alchemy.com",
+      "ok": false,
+      "error": "RuntimeError: eth_blockNumber failed after 4 attempts: HTTP 401"
+    },
+    {
+      "host": "https://polygon.gateway.tenderly.co",
+      "ok": true,
+      "latency_ms": 357.7,
+      "block": 98958935
+    }
+  ]
+}
