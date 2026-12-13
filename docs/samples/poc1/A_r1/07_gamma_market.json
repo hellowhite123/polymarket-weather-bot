@@ -1,0 +1,7 @@
+{
+  "status": "ERROR",
+  "error": "ClientConnectorError: Cannot connect to host gamma-api.polymarket.com:443 ssl:default [不能访问网络位置。有关网络排除故障的信息，请参阅 Windows 帮助。]",
+  "checks": {},
+  "match": null,
+  "note": "Human-side PowerShell direct query with closed=true reported MATCH 5/5 (2026-12-13); script network stack still failed. No fields were inferred from chain."
+}

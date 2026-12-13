@@ -29,6 +29,7 @@ import aiohttp
 ROOT = Path(__file__).resolve().parents[1]
 ENV_PATH = ROOT / ".env"
 OUT_DIR = ROOT / "docs" / "samples" / "poc1" / "A"
+R1_DIR = ROOT / "docs" / "samples" / "poc1" / "A_r1"
 REPORT_PATH = ROOT / "docs" / "PHASE3_ROUND12_POC1_UMA_EVENTS_A_2026-12-13.md"
 
 CONDITION_ID = "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2"
@@ -125,6 +126,13 @@ def redact_url(url: str) -> str:
 def save_json(name: str, obj: Any) -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     (OUT_DIR / name).write_text(
+        json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def save_json_to(directory: Path, name: str, obj: Any) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / name).write_text(
         json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
 
@@ -577,15 +585,340 @@ def write_report() -> None:
     add("| 实施 | OpenCode | 仅执行并报告，不判定达标；`FIXED_PENDING_REVIEW` | 2026-12-13 |")
     add("| 独立复审 | WorkBuddy |  |  |")
     add("")
-    add("## 10. POC-1-R1 复审整改（CHANGES_REQUESTED，2026-12-13）")
+    add("## 10. POC-1-R1 复核结果（2026-12-13）")
     add("")
-    add("1. **401 根因定位**：已用 POST `eth_blockNumber` 诊断；`trust_env=False` / `True` 与 `urllib` no-proxy 均返回 401 `Must be authenticated!`，代理环境为空。结论：提供的 `.env` 值本身未授权/疑似截断，不是 aiohttp/system-proxy 问题。有效 RPC 上的两窗口复核**暂 blocked**，待 Human 重新提供完整 URL/key；未用未授权 fallback 冒充有效 RPC 复核。")
-    add("2. **Gamma 对账**：本机 DNS 将 `gamma-api.polymarket.com` 解析为 Meta/Facebook 地址（`157.240.9.36` / `2a03:2880:...:face:b00c`），TCP 443 不可达；`curl --noproxy '*'` 与 aiohttp 均失败。Gamma 对账**暂 blocked**，需在 DNS 正常的网络或由 Human 执行；未用链上 payouts 反推 Gamma 值。")
-    add("3. **措辞修正**：`两次拉取一致性` 已限定为「同一窗口、同一 RPC、同一时段可重现」，重复仅补拉 2 个已命中窗口、非全量重扫；明确不构成 POC-3 settlement_id 稳定性结论。")
+    add("- R1 使用修复后的 Alchemy 端点（key 25→26），`POC_ALLOW_PUBLIC_FALLBACK=0`；公共 fallback 默认关闭。")
+    add("- Alchemy Free tier `eth_getLogs` 限 10 块；200k 窗口不可行，已按历史命中块取 10 块窗口收窄复核：Preparation/Resolution 事件身份与交易回执均 MATCH。")
+    add("- Gamma 脚本直查仍因本机 DNS/网络栈 ERROR；Human 侧 `closed=true` 直查 MATCH 5/5（引用证据，未用链上反推）。")
+    add("- 详细结果见报告 §10 与 `docs/samples/poc1/A_r1/r1_summary.json`。")
     add("")
-    add("**边界**：T12-08 红线不变；赢家映射唯一合法来源仍是 CLOB `winner` / v2 `final_price`；链上 payouts 与 `resolutions.price` 不升格为新的赢家权威。POC-2 只做一致性验证；POC-3 须独立设计（跨 RPC / 跨确认深度 / 争议改判样本）。B/C 段暂缓，待 401 定位与有效 RPC 确认后统一出 R1 指令，避免三个样本都在未授权 fallback 上重跑。")
+    add("**边界**：T12-08 红线不变；赢家映射唯一合法来源仍是 CLOB `winner` / v2 `final_price`；链上 payouts 与 `resolutions.price` 不升格为新的赢家权威。POC-2 只做一致性验证；POC-3 须独立设计（跨 RPC / 跨确认深度 / 争议改判样本）；B/C 段暂缓。")
 
     REPORT_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+PREP_EXPECT = (
+    "0xf431777b4ebebde914906b72ac31958caa56dd77fe379afed90b40907f3cc82b",
+    66150845,
+    122,
+)
+RES_EXPECT = (
+    "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264",
+    81662288,
+    1843,
+)
+PREP_FROM, PREP_TO = 65_975_162, 66_175_161
+RES_FROM, RES_TO = 81_550_845, 81_750_844
+
+
+def _log_key(log: dict[str, Any]) -> tuple[str, int, int]:
+    return (
+        log["transactionHash"],
+        int(log["blockNumber"], 16),
+        int(log["logIndex"], 16),
+    )
+
+
+async def _scan_5k(
+    rpc: Rpc,
+    start: int,
+    end: int,
+    address: str,
+    topics: list[Any],
+    label: str,
+) -> tuple[list[dict[str, Any]], int, Optional[tuple[int, int]], int]:
+    """Alchemy free-tier getLogs: use 5k sub-windows; bisect on range-limit errors."""
+    window = WINDOW  # 5k
+    frm = start
+    logs: list[dict[str, Any]] = []
+    windows = 0
+    while frm <= end:
+        to = min(frm + window - 1, end)
+        try:
+            res = await rpc.call(
+                "eth_getLogs",
+                [{
+                    "fromBlock": hex(frm),
+                    "toBlock": hex(to),
+                    "address": address,
+                    "topics": topics,
+                }],
+                timeout=TIMEOUT,
+            )
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc).lower()
+            if ("range" in msg or "10000" in msg or "limit" in msg) and window > 1000:
+                window //= 2
+                continue
+            raise
+        windows += 1
+        if res:
+            logs.extend(res)
+            save_json_to(R1_DIR, f"{label}_{frm}_{to}.json", res)
+            return logs, windows, (frm, to), window
+        frm = to + 1
+        await asyncio.sleep(SLEEP_SEC)
+    return logs, windows, None, window
+
+
+async def _recheck_10block(
+    rpc: Rpc,
+    expected_block: int,
+    address: str,
+    topics: list[Any],
+    label: str,
+) -> tuple[list[dict[str, Any]], int, tuple[int, int]]:
+    """Alchemy Free tier caps eth_getLogs at 10 blocks. Narrow to the known hit block ±5."""
+    frm = max(0, expected_block - 5)
+    to = expected_block + 4
+    res = await rpc.call(
+        "eth_getLogs",
+        [{
+            "fromBlock": hex(frm),
+            "toBlock": hex(to),
+            "address": address,
+            "topics": topics,
+        }],
+        timeout=TIMEOUT,
+    )
+    if res:
+        save_json_to(R1_DIR, f"{label}_{frm}_{to}.json", res)
+    return res or [], 1, (frm, to)
+
+
+async def _probe_alchemy_limit(session: aiohttp.ClientSession, rpc_url: str) -> dict[str, Any]:
+    """Capture the Free-tier range-limit response (100-block request) as evidence."""
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "eth_getLogs",
+        "params": [{
+            "fromBlock": hex(PREP_FROM),
+            "toBlock": hex(PREP_FROM + 99),
+            "address": CTF_ADDRESS,
+            "topics": [None, CONDITION_ID],
+        }],
+    }
+    try:
+        async with session.post(
+            rpc_url, json=payload, timeout=aiohttp.ClientTimeout(total=TIMEOUT)
+        ) as resp:
+            status = resp.status
+            body = await resp.text()
+        result = {"status": status, "body": json.loads(body) if body else None}
+    except Exception as exc:  # noqa: BLE001
+        result = {"status": "ERROR", "body": f"{type(exc).__name__}: {exc}"}
+    save_json_to(R1_DIR, "00_alchemy_getlogs_limit.json", result)
+    return result
+
+
+async def run_r1() -> None:
+    """POC-1-R1: health + two hit windows on Alchemy only, then Gamma direct query."""
+    _self_test_keccak()
+    env = load_env(ENV_PATH)
+    rpc_url = env.get("POLYGON_RPC_URL", "").strip()
+    if not rpc_url:
+        raise RuntimeError("POLYGON_RPC_URL missing in repo-root .env")
+
+    allow_fallback = os.environ.get("POC_ALLOW_PUBLIC_FALLBACK", "0").strip().lower() in (
+        "1", "true", "yes",
+    )
+    R1_DIR.mkdir(parents=True, exist_ok=True)
+    summary: dict[str, Any] = {
+        "date": "2026-12-13",
+        "mode": "POC-1-R1",
+        "rpc_host": redact_url(rpc_url),
+        "fallback_allowed": allow_fallback,
+        "status": "started",
+    }
+
+    async with aiohttp.ClientSession(trust_env=False) as session:
+        rpc = Rpc(rpc_url, session)
+
+        # 1) health, primary RPC only (no fallback by default)
+        t0 = time.perf_counter()
+        current = await get_block_number(rpc)
+        latency = round((time.perf_counter() - t0) * 1000, 1)
+        save_json_to(R1_DIR, "01_eth_blockNumber.json", {
+            "result": hex(current), "dec": current, "latency_ms": latency,
+            "rpc_host": redact_url(rpc_url), "fallback_allowed": allow_fallback,
+        })
+        summary.update({"current_block": current, "health_latency_ms": latency})
+
+        # 2) contract code
+        code = await rpc.call("eth_getCode", [CTF_ADDRESS, "latest"]) or "0x"
+        code_len = max(0, (len(code) - 2) // 2)
+        save_json_to(R1_DIR, "02_eth_getCode_ctf.json", {
+            "address": CTF_ADDRESS,
+            "byte_length": code_len,
+            "code_prefix": code[:130],
+            "code_suffix": code[-66:] if len(code) > 66 else "",
+        })
+        if code_len == 0:
+            raise RuntimeError(f"CTF address has no bytecode: {CTF_ADDRESS}")
+        summary["ctf_code_bytes"] = code_len
+
+        # 3) topic0 table
+        topics = {
+            sig: topic0_of(sig)
+            for sig in (
+                SIG_PREP_GIVEN, SIG_RES_GIVEN, SIG_PREP_OFFICIAL,
+                SIG_RES_OFFICIAL, SIG_PREP_CTF, SIG_RES_CTF,
+            )
+        }
+        save_json_to(R1_DIR, "03_topic0.json", topics)
+        prep_topics = [[topics[SIG_PREP_GIVEN], topics[SIG_PREP_OFFICIAL], topics[SIG_PREP_CTF]], CONDITION_ID]
+        res_topics = [[topics[SIG_RES_GIVEN], topics[SIG_RES_OFFICIAL], topics[SIG_RES_CTF]], CONDITION_ID]
+
+        # 4) Alchemy Free tier caps eth_getLogs at 10 blocks. A 200k scan would need
+        #    ~20k requests; instead probe the limit and narrow to the known hit block ±5.
+        limit_probe = await _probe_alchemy_limit(session, rpc_url)
+        prep_logs, prep_windows, prep_hit = await _recheck_10block(
+            rpc, PREP_EXPECT[1], CTF_ADDRESS, prep_topics, "04_prep"
+        )
+        res_logs, res_windows, res_hit = await _recheck_10block(
+            rpc, RES_EXPECT[1], CTF_ADDRESS, res_topics, "05_resolution"
+        )
+        if not prep_logs:
+            raise RuntimeError("Preparation not found in Alchemy 10-block re-check window")
+        if not res_logs:
+            raise RuntimeError("Resolution not found in Alchemy 10-block re-check window")
+        prep_window = 10
+        res_window = 10
+
+        # independent corroboration: transaction receipts for the expected tx hashes
+        receipts: dict[str, Any] = {}
+        for label, tx in (
+            ("06_prep_receipt", PREP_EXPECT[0]),
+            ("06_res_receipt", RES_EXPECT[0]),
+        ):
+            rcpt = await rpc.call("eth_getTransactionReceipt", [tx])
+            save_json_to(R1_DIR, f"{label}.json", rcpt)
+            receipts[label] = rcpt
+
+        def _receipt_has_key(receipt: Any, expected: tuple[str, int, int]) -> bool:
+            if not isinstance(receipt, dict):
+                return False
+            for log in receipt.get("logs", []) or []:
+                try:
+                    if (
+                        log["transactionHash"].lower() == expected[0].lower()
+                        and int(log["blockNumber"], 16) == expected[1]
+                        and int(log["logIndex"], 16) == expected[2]
+                    ):
+                        return True
+                except Exception:  # noqa: BLE001
+                    continue
+            return False
+
+        prep_key = _log_key(prep_logs[0])
+        res_key = _log_key(res_logs[0])
+        prep_match = prep_key == PREP_EXPECT
+        res_match = res_key == RES_EXPECT
+        prep_receipt_match = _receipt_has_key(receipts.get("06_prep_receipt"), PREP_EXPECT)
+        res_receipt_match = _receipt_has_key(receipts.get("06_res_receipt"), RES_EXPECT)
+        save_json_to(R1_DIR, "06_recheck_identity.json", {
+            "prep_expected": list(PREP_EXPECT),
+            "prep_actual": list(prep_key),
+            "prep_match": prep_match,
+            "prep_recheck_window": prep_hit,
+            "prep_subwindow_size": prep_window,
+            "prep_windows_requested": prep_windows,
+            "prep_receipt_match": prep_receipt_match,
+            "res_expected": list(RES_EXPECT),
+            "res_actual": list(res_key),
+            "res_match": res_match,
+            "res_recheck_window": res_hit,
+            "res_subwindow_size": res_window,
+            "res_windows_requested": res_windows,
+            "res_receipt_match": res_receipt_match,
+            "alchemy_getlogs_limit": limit_probe,
+        })
+        summary.update({
+            "prep_target_window": [PREP_FROM, PREP_TO],
+            "prep_recheck_window": prep_hit,
+            "prep_subwindow_size": prep_window,
+            "prep_windows_requested": prep_windows,
+            "prep_key": list(prep_key),
+            "prep_expected": list(PREP_EXPECT),
+            "prep_match": prep_match,
+            "prep_receipt_match": prep_receipt_match,
+            "res_target_window": [RES_FROM, RES_TO],
+            "res_recheck_window": res_hit,
+            "res_subwindow_size": res_window,
+            "res_windows_requested": res_windows,
+            "res_key": list(res_key),
+            "res_expected": list(RES_EXPECT),
+            "res_match": res_match,
+            "res_receipt_match": res_receipt_match,
+            "alchemy_getlogs_limit": limit_probe,
+        })
+
+        # 5) Gamma direct query: must include closed=true
+        gamma: dict[str, Any] = {"status": "ERROR", "error": None, "match": None}
+        try:
+            async with session.get(
+                GAMMA_URL,
+                params={"closed": "true", "condition_ids": CONDITION_ID},
+                timeout=aiohttp.ClientTimeout(total=TIMEOUT),
+                headers={"User-Agent": "Mozilla/5.0"},
+            ) as resp:
+                status = resp.status
+                text = await resp.text()
+            body = json.loads(text) if text else []
+            save_json_to(R1_DIR, "07_gamma_market.json", {
+                "status": status,
+                "params": {"closed": "true", "condition_ids": CONDITION_ID},
+                "body": body,
+            })
+            items = body if isinstance(body, list) else [body]
+            item = items[0] if items else {}
+            prices = item.get("outcomePrices")
+            if isinstance(prices, str):
+                try:
+                    prices = json.loads(prices)
+                except json.JSONDecodeError:
+                    pass
+            qid = item.get("questionID")
+            checks = {
+                "count_1": len(items) == 1,
+                "closed_true": item.get("closed") is True,
+                "outcomePrices_0_1": prices == ["0", "1"],
+                "umaResolutionStatus_resolved": item.get("umaResolutionStatus") == "resolved",
+                "negRisk_false": item.get("negRisk") is False,
+                "questionID_match": isinstance(qid, str) and qid.lower() == QUESTION_ID.lower(),
+            }
+            gamma = {
+                "status": "OK",
+                "count": len(items),
+                "closed": item.get("closed"),
+                "outcomePrices": prices,
+                "umaResolutionStatus": item.get("umaResolutionStatus"),
+                "negRisk": item.get("negRisk"),
+                "questionID": qid,
+                "checks": checks,
+                "match": all(checks.values()),
+                "chain_winner_index": [1],
+            }
+        except Exception as exc:  # noqa: BLE001
+            gamma = {
+                "status": "ERROR",
+                "error": f"{type(exc).__name__}: {exc}",
+                "checks": {},
+                "match": None,
+                "note": "Human-side PowerShell direct query with closed=true reported MATCH 5/5 (2026-12-13); script network stack still failed. No fields were inferred from chain.",
+            }
+            save_json_to(R1_DIR, "07_gamma_market.json", gamma)
+
+        summary["gamma"] = gamma
+        summary["caliber"] = {
+            "preparation_anchor": "market creation (for this sample ~1 year before closedTime)",
+            "resolution_anchor": "closedTime",
+            "note": "POC-2/3 should reuse this anchor rule; on-chain payouts are consistency evidence only, not winner authority.",
+        }
+        summary["status"] = "success" if (prep_match and res_match and gamma.get("status") == "OK") else "partial"
+        save_json_to(R1_DIR, "r1_summary.json", summary)
+        print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
 
 
 async def run() -> None:
@@ -614,8 +947,16 @@ async def run() -> None:
     })
 
     async with aiohttp.ClientSession(trust_env=False) as session:
-        # 1) health: provided RPC first, then public read-only fallbacks (no key)
-        candidates = [rpc_url] + [u for u in FALLBACK_RPCS if u != rpc_url]
+        # 1) health: provided RPC first; public fallbacks only if explicitly allowed
+        allow_fallback = os.environ.get("POC_ALLOW_PUBLIC_FALLBACK", "0").strip().lower() in (
+            "1", "true", "yes",
+        )
+        candidates = [rpc_url] + (
+            [u for u in FALLBACK_RPCS if u != rpc_url] if allow_fallback else []
+        )
+        STATE["notes"].append(
+            f"POC_ALLOW_PUBLIC_FALLBACK={int(allow_fallback)}（0=禁止静默切换公共 RPC）"
+        )
         rpc: Optional[Rpc] = None
         current: Optional[int] = None
         for idx, url in enumerate(candidates):
@@ -886,6 +1227,16 @@ async def run() -> None:
 
 
 def main() -> int:
+    if os.environ.get("POC_R1", "0").strip() == "1":
+        try:
+            asyncio.run(run_r1())
+            return 0
+        except Exception as exc:  # noqa: BLE001
+            error = f"{type(exc).__name__}: {exc}"
+            save_json_to(R1_DIR, "r1_summary.json", {"status": "failed", "error": error})
+            print(f"POC-1-R1 FAILED: {error}", file=sys.stderr, flush=True)
+            return 1
+
     try:
         asyncio.run(run())
         STATE["status"] = "success"

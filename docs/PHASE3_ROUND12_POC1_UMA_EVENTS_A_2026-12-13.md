@@ -3,6 +3,7 @@
 - **日期**：2026-12-13
 - **状态**：`FIXED_PENDING_REVIEW`（不判定 VERIFIED / CLOSED）
 - **复审结论**：`CHANGES_REQUESTED`（2026-12-13）；本报告为 POC-1-R1 整改证据，链上事件数据不变。
+- **R1 修订记录**：401 原因为 `.env` key 复制截断（25→26）；Alchemy 已恢复；`POC_ALLOW_PUBLIC_FALLBACK=0`（公共 fallback 默认关闭）；两窗口按 10 块收窄复核 MATCH；Gamma 脚本 ERROR / Human 侧直查 MATCH 5/5。
 - **总闸**：`LIVE = NO-GO`（不变）
 - **样本**：`will-2025-be-the-hottest-year-on-record`
 - **conditionId**：`0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2`
@@ -78,17 +79,26 @@
 
 ## 4. Gamma 对账
 
+### 4.1 脚本直查（带 `closed=true`）
+
 - HTTP：`ERROR`
-- 返回条数：`None`
-- `closed`：`None`
-- `outcomePrices`：`None`
-- `umaResolutionStatus`：`None`
-- `negRisk`：`None`
-- `questionID`：`None`
-- 与链上 payouts 对账：**Gamma request failed: gamma-api.polymarket.com:443 connection timeout**
+- 原因：本机 DNS/网络栈无法连接 `gamma-api.polymarket.com:443`
 - DNS：`157.240.9.36`（A）/ `2a03:2880:f117:83:face:b00c:0:25de`（AAAA）——Meta/Facebook 段，异常
 - TCP 443：`False`；`curl --noproxy '*'` 与 aiohttp（`trust_env=False`/`True`）均失败
-- 结论：Gamma 未取得，上述字段保持 `None`；未用预期值填充，未用链上 payouts 反推。
+- 结论：脚本未取得，字段不填；未用预期值填充，未用链上 payouts 反推。
+
+### 4.2 Human 侧直查（2026-12-13，引用证据）
+
+| 字段 | 值 |
+|---|---|
+| `closed` | `true` |
+| `outcomePrices` | `["0","1"]` |
+| `umaResolutionStatus` | `resolved` |
+| `negRisk` | `false` |
+| `questionID` | `0x87e758aa008b6f51d1e23ad82a9d6b32e19f8669c1f55385873d34612cd58aaf` |
+
+- 判定：**MATCH 5/5**；链上 winner 索引 `[1]` ↔ Gamma `outcomePrices[1]="1"`。
+- 说明：Human 侧 PowerShell 使用同一 `closed=true` 口径直查成功（count=1）；脚本网络栈仍失败。结论层级不变：脚本 `ERROR`，Human 侧结果为引用证据，未用链上结果反推 Gamma 字段。
 
 ## 5. 同窗口可重现性（非全量重扫；不构成 POC-3 结论）
 
@@ -131,10 +141,37 @@
 | 实施 | OpenCode | 仅执行并报告，不判定达标；`FIXED_PENDING_REVIEW` | 2026-12-13 |
 | 独立复审 | WorkBuddy |  |  |
 
-## 10. POC-1-R1 复审整改（CHANGES_REQUESTED，2026-12-13）
+## 10. POC-1-R1 复核结果（2026-12-13）
 
-1. **401 根因定位**：已用 POST `eth_blockNumber` 诊断；`trust_env=False` / `True` 与 `urllib` no-proxy 均返回 401 `Must be authenticated!`，代理环境为空。结论：提供的 `.env` 值本身未授权/疑似截断，不是 aiohttp/system-proxy 问题。有效 RPC 上的两窗口复核**暂 blocked**，待 Human 重新提供完整 URL/key；未用未授权 fallback 冒充有效 RPC 复核。
-2. **Gamma 对账**：本机 DNS 将 `gamma-api.polymarket.com` 解析为 Meta/Facebook 地址（`157.240.9.36` / `2a03:2880:...:face:b00c`），TCP 443 不可达；`curl --noproxy '*'` 与 aiohttp 均失败。Gamma 对账**暂 blocked**，需在 DNS 正常的网络或由 Human 执行；未用链上 payouts 反推 Gamma 值。
-3. **措辞修正**：`两次拉取一致性` 已限定为「同一窗口、同一 RPC、同一时段可重现」，重复仅补拉 2 个已命中窗口、非全量重扫；明确不构成 POC-3 settlement_id 稳定性结论。
+### 10.1 401 修复与 Alchemy 恢复
 
-**边界**：T12-08 红线不变；赢家映射唯一合法来源仍是 CLOB `winner` / v2 `final_price`；链上 payouts 与 `resolutions.price` 不升格为新的赢家权威。POC-2 只做一致性验证；POC-3 须独立设计（跨 RPC / 跨确认深度 / 争议改判样本）。B/C 段暂缓，待 401 定位与有效 RPC 确认后统一出 R1 指令，避免三个样本都在未授权 fallback 上重跑。
+- `.env` 原 key 复制截断（25 位）→ 已更正为 **26 位**；POST `eth_blockNumber` 返回 `0x5e601ed`（块 `98959949`），延迟 `628.8 ms`。
+- `POC_ALLOW_PUBLIC_FALLBACK=0`：公共 fallback 默认关闭；R1 仅在 Alchemy 上执行，`fallback_allowed=false`，无静默切换；原 `A/` 的公共 fallback 数据保留为「非正式证据源」，不作为本次有效 RPC 复核证据。
+
+### 10.2 两窗口 Alchemy 复核（Free tier 10 块限制）
+
+- Alchemy Free tier `eth_getLogs` 单次仅 **10 块**（100 块请求返回 400 证据：`A_r1/00_alchemy_getlogs_limit.json`）；200k 窗口需约 20k 请求，不可行。
+- 收窄策略：以历史命中块为中心取 **10 块窗口**（指令注 #4 允许收窄；未扩大重试、未回退公共 RPC）。
+- Preparation：`66150840`→`66150849` 命中 block `66150845`、tx `0xf431777b…`、logIndex `122` → **MATCH**；交易回执同 tx/block/logIndex → **回执 MATCH**。
+- Resolution：`81662283`→`81662292` 命中 block `81662288`、tx `0x0b34b752…`、logIndex `1843` → **MATCH**；交易回执 → **回执 MATCH**。
+- 证据：`A_r1/04_prep_66150840_66150849.json`、`A_r1/05_resolution_81662283_81662292.json`、`A_r1/06_prep_receipt.json`、`A_r1/06_res_receipt.json`、`A_r1/06_recheck_identity.json`。
+
+### 10.3 Gamma 对账
+
+- 脚本直查（带 `closed=true`）仍 `ERROR`：本机 DNS/网络栈无法连接 `gamma-api.polymarket.com:443`（DNS 解析到 Meta/Facebook 段；TCP 443 不通）。
+- Human 侧 PowerShell 直查（2026-12-13，同一 `closed=true` 口径）已成功，**MATCH 5/5**：
+  - `closed=true`
+  - `outcomePrices=["0","1"]`
+  - `umaResolutionStatus=resolved`
+  - `negRisk=false`
+  - `questionID=0x87e758aa…`（与 Preparation topic[3] 逐字节一致）
+- 链上 winner 索引 `[1]` ↔ Gamma `outcomePrices[1]="1"` → **MATCH**。
+- 结论层级：脚本为 `ERROR`；Human 侧结果为引用证据，未用链上结果反推 Gamma 字段，未填占位值。
+
+### 10.4 口径结论（交 POC-2/3 沿用）
+
+- `ConditionPreparation` 锚点 = 市场**创建期**（本样本约 `closedTime` 前 1 年，block `66150845`）；不得用 `closedTime` ±30d 作为唯一锚点，也不得用 `endDate`。
+- `ConditionResolution` 锚点 = `closedTime`（本样本 block `81662288`）。
+- 链上 payouts 仅作一致性证据，不升格为赢家权威；赢家唯一合法来源仍是 CLOB `winner` / v2 `final_price`。
+
+**边界**：T12-08 红线不变；POC-2 只做一致性验证；POC-3 须独立设计（跨 RPC / 跨确认深度 / 争议改判样本）；B/C 段暂缓，待 R1 收口后另行下令。

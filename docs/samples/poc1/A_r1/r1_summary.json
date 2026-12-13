@@ -1,0 +1,77 @@
+{
+  "date": "2026-12-13",
+  "mode": "POC-1-R1",
+  "rpc_host": "https://polygon-mainnet.g.alchemy.com",
+  "fallback_allowed": false,
+  "status": "partial",
+  "current_block": 98959949,
+  "health_latency_ms": 628.8,
+  "ctf_code_bytes": 15007,
+  "prep_target_window": [
+    65975162,
+    66175161
+  ],
+  "prep_recheck_window": [
+    66150840,
+    66150849
+  ],
+  "prep_subwindow_size": 10,
+  "prep_windows_requested": 1,
+  "prep_key": [
+    "0xf431777b4ebebde914906b72ac31958caa56dd77fe379afed90b40907f3cc82b",
+    66150845,
+    122
+  ],
+  "prep_expected": [
+    "0xf431777b4ebebde914906b72ac31958caa56dd77fe379afed90b40907f3cc82b",
+    66150845,
+    122
+  ],
+  "prep_match": true,
+  "prep_receipt_match": true,
+  "res_target_window": [
+    81550845,
+    81750844
+  ],
+  "res_recheck_window": [
+    81662283,
+    81662292
+  ],
+  "res_subwindow_size": 10,
+  "res_windows_requested": 1,
+  "res_key": [
+    "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264",
+    81662288,
+    1843
+  ],
+  "res_expected": [
+    "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264",
+    81662288,
+    1843
+  ],
+  "res_match": true,
+  "res_receipt_match": true,
+  "alchemy_getlogs_limit": {
+    "status": 400,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "error": {
+        "code": -32600,
+        "message": "Under the Free tier plan, you can make eth_getLogs requests with up to a 10 block range. Based on your parameters, this block range should work: [0x3eeb37a, 0x3eeb383]. Upgrade to PAYG for expanded block range."
+      }
+    }
+  },
+  "gamma": {
+    "status": "ERROR",
+    "error": "ClientConnectorError: Cannot connect to host gamma-api.polymarket.com:443 ssl:default [不能访问网络位置。有关网络排除故障的信息，请参阅 Windows 帮助。]",
+    "checks": {},
+    "match": null,
+    "note": "Human-side PowerShell direct query with closed=true reported MATCH 5/5 (2026-12-13); script network stack still failed. No fields were inferred from chain."
+  },
+  "caliber": {
+    "preparation_anchor": "market creation (for this sample ~1 year before closedTime)",
+    "resolution_anchor": "closedTime",
+    "note": "POC-2/3 should reuse this anchor rule; on-chain payouts are consistency evidence only, not winner authority."
+  }
+}

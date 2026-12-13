@@ -1,0 +1,11 @@
+{
+  "status": 400,
+  "body": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "error": {
+      "code": -32600,
+      "message": "Under the Free tier plan, you can make eth_getLogs requests with up to a 10 block range. Based on your parameters, this block range should work: [0x3eeb37a, 0x3eeb383]. Upgrade to PAYG for expanded block range."
+    }
+  }
+}
