@@ -443,5 +443,22 @@
     "primary": 74,
     "secondary": 10
   },
-  "request_breakdown_note": "84 = eth_blockNumber 30 (discovery 1 + t0 1 + 28 polls) + getLogs 44 (discovery 34 + E2 5x2) + eth_call 10 (E2 5x2) + getBlockByNumber 0 + retry 0"
+  "request_breakdown_note": "84 = eth_blockNumber 30 (discovery 1 + t0 1 + 28 polls) + getLogs 44 (discovery 34 + E2 5x2) + eth_call 10 (E2 5x2) + getBlockByNumber 0 + retry 0; P3-2 addendum: +2 raw-body eth_getLogs (primary + secondary), grand total 86",
+  "p3_2_raw_body": {
+    "purpose": "prove blockTimestamp is native to eth_getLogs on both endpoints, not script-normalized",
+    "file": "docs/samples/poc3/07_blocktimestamp_raw_http.json",
+    "drpc_raw_file": "docs/samples/poc3/07_blocktimestamp_raw_drpc.txt",
+    "requests": 2,
+    "condition_id": "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+    "window": [
+      81662288,
+      81662297
+    ],
+    "blockTimestamp": "0x69685284",
+    "native_on": [
+      "primary",
+      "secondary"
+    ]
+  },
+  "requests_grand_total": 86
 }

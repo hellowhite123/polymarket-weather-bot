@@ -11,7 +11,7 @@
 - E3 正向稳定性：**PASS**（23 次观测 / 10 个 conditionId 组）
 - E3 负向敏感性：**PASS**（5 个单点扰动）
 - 二次结算检测器：**single_resolution**（A/B/C0~C6）
-- 请求总数：`84`；分项 `{'eth_blockNumber': 30, 'getLogs': 44, 'eth_call': 10, 'getBlockByNumber': 0, 'retry': 0}`；按端点 `primary 74 / secondary 10`。
+- 请求总数：实验 `84`（E2/E3）+ P3-2 裸 body 补证 `2` = **`86`**；实验分项 `{'eth_blockNumber': 30, 'getLogs': 44, 'eth_call': 10, 'getBlockByNumber': 0, 'retry': 0}`；按端点 `primary 74 / secondary 10`。
 
 ## 2. 样本 M 的识别
 
@@ -106,9 +106,9 @@ settlement_id = keccak256("polygon-mainnet|" + ctf_lower + "|" + tx_lower + "|" 
 
 ## 9. 任务 F（E1 复审 P3 整改）
 
-- **请求分项**：`poc3_summary.json` 的 `requests_by_category` = `{'eth_blockNumber': 30, 'getLogs': 44, 'eth_call': 10, 'getBlockByNumber': 0, 'retry': 0}`；`requests_total` = `84`；按端点 `primary 74 / secondary 10`。口径：`84 = eth_blockNumber 30（发现 1 + t0 1 + 轮询 28）+ getLogs 44（发现 34 + E2 5×2）+ eth_call 10（E2 5×2）+ getBlockByNumber 0 + retry 0`，闭合 POC-2 P3-4 与 E1 P3-1。
-- **E1 `blockTimestamp` 溯源**：已查 `scripts/poc1_uma_events.py` 与 E1 原始响应；脚本仅原样保存 `eth_getLogs` 返回的 log，无任何字段补齐。`docs/samples/e1/02_raw_responses_副.json` 的 `blockTimestamp` 由 drpc **原生返回**（Alchemy 同样原生返回）。故 E1 报告 §7 无需追加归一化清单；其 §7 已写明「归一化字段：无」。
+- **请求分项**：`poc3_summary.json` 的 `requests_by_category` = `{'eth_blockNumber': 30, 'getLogs': 44, 'eth_call': 10, 'getBlockByNumber': 0, 'retry': 0}`；实验 `requests_total` = `84`，P3-2 补证 `+2`，本轮合计 `86`；按端点 `primary 74 / secondary 10`（实验）。口径：`84 = eth_blockNumber 30（发现 1 + t0 1 + 轮询 28）+ getLogs 44（发现 34 + E2 5×2）+ eth_call 10（E2 5×2）+ getBlockByNumber 0 + retry 0`，闭合 POC-2 P3-4 与 E1 P3-1。
+- **E1 `blockTimestamp` 溯源**：已查 `scripts/poc1_uma_events.py` 与 E1 原始响应；脚本仅原样保存 `eth_getLogs` 返回的 log，无任何字段补齐。本轮另落**裸 HTTP body**：`docs/samples/poc3/07_blocktimestamp_raw_http.json`（主/副各 1 次 `eth_getLogs`，窗口 `81662288–81662297`）与 `07_blocktimestamp_raw_drpc.txt`（drpc 原始 body 字节）。两端点均返回 `blockTimestamp=0x69685284`，证明其为**原生字段**，非脚本归一化。故 E1 报告 §7 无需追加归一化清单；其 §7 已写明「归一化字段：无」。
 - **host 记录**：本次每个请求都记录 `host`（主 `polygon-mainnet.g.alchemy.com` / 副 `polygon.drpc.org`），完整台账见 `poc3_summary.json` 的 `requests`。
 - **断点续跑**：t0 完成后立即落 `03_depth_M.progress.json`（含 `M` / `N` / `head0` / `depth0` / `completed_deltas` / `observations`），之后每完成一个 Δ 即更新；本轮 5 个观测点全部落盘，进程未中断。
-- **负结果留证**：发现阶段按 10 块窗口记录 `windows` / `hits`，未命中窗口记 `hit_window: null`（`head-300` 共 31 窗、0 命中）；空窗口以阶段聚合计数留证，供后续按同一口径扩展。
+- **负结果留证**：发现阶段按 10 块窗口记录 `windows` / `hits`，未命中窗口记 `hit_window: null`（`head-300` 共 31 窗、0 命中）；空窗口以阶段聚合计数留证，对应 POC-2 P3-2（stage1 空窗口无原始落盘），后续按同一口径扩展。
 
