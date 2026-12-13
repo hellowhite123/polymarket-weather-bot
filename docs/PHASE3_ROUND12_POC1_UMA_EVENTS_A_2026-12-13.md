@@ -2,6 +2,7 @@
 
 - **日期**：2026-12-13
 - **状态**：`FIXED_PENDING_REVIEW`（不判定 VERIFIED / CLOSED）
+- **复审结论**：`CHANGES_REQUESTED`（2026-12-13）；本报告为 POC-1-R1 整改证据，链上事件数据不变。
 - **总闸**：`LIVE = NO-GO`（不变）
 - **样本**：`will-2025-be-the-hottest-year-on-record`
 - **conditionId**：`0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2`
@@ -85,11 +86,15 @@
 - `negRisk`：`None`
 - `questionID`：`None`
 - 与链上 payouts 对账：**Gamma request failed: gamma-api.polymarket.com:443 connection timeout**
+- DNS：`157.240.9.36`（A）/ `2a03:2880:f117:83:face:b00c:0:25de`（AAAA）——Meta/Facebook 段，异常
+- TCP 443：`False`；`curl --noproxy '*'` 与 aiohttp（`trust_env=False`/`True`）均失败
+- 结论：Gamma 未取得，上述字段保持 `None`；未用预期值填充，未用链上 payouts 反推。
 
-## 5. 两次拉取一致性
+## 5. 同窗口可重现性（非全量重扫；不构成 POC-3 结论）
 
 - 结果：**True**
 - 说明：`prep=('0xf431777b4ebebde914906b72ac31958caa56dd77fe379afed90b40907f3cc82b', 66150845, 122) vs ('0xf431777b4ebebde914906b72ac31958caa56dd77fe379afed90b40907f3cc82b', 66150845, 122); res=('0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264', 81662288, 1843) vs ('0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264', 81662288, 1843)`
+- 限定：重复仅重新请求命中的同一窗口（非全量重扫），结论仅表示「同一窗口、同一 RPC、同一时段可重现」；**不构成 POC-3 settlement_id 稳定性结论**。
 
 ## 6. 扫描统计
 
@@ -108,12 +113,16 @@
 ## 7. 原始样本
 
 - `docs/samples/poc1/A/`（原始 JSON，按步骤命名）
+- 另含 `14_rpc_401_diagnosis.json` / `15_gamma_network_diagnosis.json`（POC-1-R1 网络诊断，无凭据）。
 
 ## 8. 边界
 
 - 只读 RPC / Gamma；无交易、无签名、无私钥、无 PG 写入。
 - 不含 RPC key 或任何凭据原文。
 - `LIVE = NO-GO` 不变；本报告不判定 `VERIFIED` / `CLOSED`。
+- T12-08 红线不因本 POC 改变；赢家映射唯一合法来源仍是 CLOB `winner` / v2 `final_price`；链上 payouts 与 `resolutions.price` 不升格为新的赢家权威。
+- POC-2 只做一致性验证；POC-3 须独立设计（跨 RPC / 跨确认深度 / 争议改判样本）。
+- B/C 段暂缓，待 401 根因定位与有效 RPC 确认后统一出 R1 指令；不得让三个样本都在未授权 fallback 上重跑。
 
 ## 9. 签署（实施者不填）
 
@@ -121,3 +130,11 @@
 |---|---|---|---|
 | 实施 | OpenCode | 仅执行并报告，不判定达标；`FIXED_PENDING_REVIEW` | 2026-12-13 |
 | 独立复审 | WorkBuddy |  |  |
+
+## 10. POC-1-R1 复审整改（CHANGES_REQUESTED，2026-12-13）
+
+1. **401 根因定位**：已用 POST `eth_blockNumber` 诊断；`trust_env=False` / `True` 与 `urllib` no-proxy 均返回 401 `Must be authenticated!`，代理环境为空。结论：提供的 `.env` 值本身未授权/疑似截断，不是 aiohttp/system-proxy 问题。有效 RPC 上的两窗口复核**暂 blocked**，待 Human 重新提供完整 URL/key；未用未授权 fallback 冒充有效 RPC 复核。
+2. **Gamma 对账**：本机 DNS 将 `gamma-api.polymarket.com` 解析为 Meta/Facebook 地址（`157.240.9.36` / `2a03:2880:...:face:b00c`），TCP 443 不可达；`curl --noproxy '*'` 与 aiohttp 均失败。Gamma 对账**暂 blocked**，需在 DNS 正常的网络或由 Human 执行；未用链上 payouts 反推 Gamma 值。
+3. **措辞修正**：`两次拉取一致性` 已限定为「同一窗口、同一 RPC、同一时段可重现」，重复仅补拉 2 个已命中窗口、非全量重扫；明确不构成 POC-3 settlement_id 稳定性结论。
+
+**边界**：T12-08 红线不变；赢家映射唯一合法来源仍是 CLOB `winner` / v2 `final_price`；链上 payouts 与 `resolutions.price` 不升格为新的赢家权威。POC-2 只做一致性验证；POC-3 须独立设计（跨 RPC / 跨确认深度 / 争议改判样本）。B/C 段暂缓，待 401 定位与有效 RPC 确认后统一出 R1 指令，避免三个样本都在未授权 fallback 上重跑。

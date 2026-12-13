@@ -1,0 +1,28 @@
+{
+  "provided_rpc_host": "https://polygon-mainnet.g.alchemy.com",
+  "provided_url_path": "/v2/<redacted>",
+  "provided_key_length": 25,
+  "proxy_env": {
+    "HTTP_PROXY": "EMPTY",
+    "HTTPS_PROXY": "EMPTY",
+    "ALL_PROXY": "EMPTY",
+    "http_proxy": "EMPTY",
+    "https_proxy": "EMPTY",
+    "all_proxy": "EMPTY",
+    "NO_PROXY": "SET",
+    "no_proxy": "SET"
+  },
+  "aiohttp_trust_env_false": {
+    "status": 401,
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32600,\"message\":\"Must be authenticated!\"}}"
+  },
+  "aiohttp_trust_env_true": {
+    "status": 401,
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32600,\"message\":\"Must be authenticated!\"}}"
+  },
+  "urllib_proxyhandler_empty": {
+    "status": 401,
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32600,\"message\":\"Must be authenticated!\"}}"
+  },
+  "conclusion": "True 401 with the provided .env value. trust_env false/true and urllib no-proxy all return 401; proxy env is empty. This is not an aiohttp/system-proxy issue. The provided value appears unauthorized/truncated (path /v2/ + 25 chars). Authorized-RPC re-check of the two hit windows is blocked until Human provides a valid URL/key. No key or full URL is recorded here."
+}

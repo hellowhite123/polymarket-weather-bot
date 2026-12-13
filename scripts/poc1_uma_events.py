@@ -415,6 +415,7 @@ def write_report() -> None:
     add("")
     add(f"- **日期**：2026-12-13")
     add(f"- **状态**：`FIXED_PENDING_REVIEW`（不判定 VERIFIED / CLOSED）")
+    add(f"- **复审结论**：`CHANGES_REQUESTED`（2026-12-13）；本报告为 POC-1-R1 整改证据，链上事件数据不变。")
     add(f"- **总闸**：`LIVE = NO-GO`（不变）")
     add(f"- **样本**：`{MARKET_SLUG}`")
     add(f"- **conditionId**：`{CONDITION_ID}`")
@@ -530,11 +531,15 @@ def write_report() -> None:
     add(f"- `negRisk`：`{g.get('negRisk')}`")
     add(f"- `questionID`：`{g.get('questionID')}`")
     add(f"- 与链上 payouts 对账：**{g.get('compare')}**")
+    add("- DNS：`157.240.9.36`（A）/ `2a03:2880:f117:83:face:b00c:0:25de`（AAAA）——Meta/Facebook 段，异常")
+    add("- TCP 443：`False`；`curl --noproxy '*'` 与 aiohttp（`trust_env=False`/`True`）均失败")
+    add("- 结论：Gamma 未取得，上述字段保持 `None`；未用预期值填充，未用链上 payouts 反推。")
     add("")
-    add("## 5. 两次拉取一致性")
+    add("## 5. 同窗口可重现性（非全量重扫；不构成 POC-3 结论）")
     add("")
     add(f"- 结果：**{(STATE['repeat'] or {}).get('consistent')}**")
     add(f"- 说明：`{(STATE['repeat'] or {}).get('detail')}`")
+    add("- 限定：重复仅重新请求命中的同一窗口（非全量重扫），结论仅表示「同一窗口、同一 RPC、同一时段可重现」；**不构成 POC-3 settlement_id 稳定性结论**。")
     add("")
     add("## 6. 扫描统计")
     add("")
@@ -554,12 +559,16 @@ def write_report() -> None:
     add("## 7. 原始样本")
     add("")
     add(f"- `docs/samples/poc1/A/`（原始 JSON，按步骤命名）")
+    add("- 另含 `14_rpc_401_diagnosis.json` / `15_gamma_network_diagnosis.json`（POC-1-R1 网络诊断，无凭据）。")
     add("")
     add("## 8. 边界")
     add("")
     add("- 只读 RPC / Gamma；无交易、无签名、无私钥、无 PG 写入。")
     add("- 不含 RPC key 或任何凭据原文。")
     add("- `LIVE = NO-GO` 不变；本报告不判定 `VERIFIED` / `CLOSED`。")
+    add("- T12-08 红线不因本 POC 改变；赢家映射唯一合法来源仍是 CLOB `winner` / v2 `final_price`；链上 payouts 与 `resolutions.price` 不升格为新的赢家权威。")
+    add("- POC-2 只做一致性验证；POC-3 须独立设计（跨 RPC / 跨确认深度 / 争议改判样本）。")
+    add("- B/C 段暂缓，待 401 根因定位与有效 RPC 确认后统一出 R1 指令；不得让三个样本都在未授权 fallback 上重跑。")
     add("")
     add("## 9. 签署（实施者不填）")
     add("")
@@ -567,6 +576,14 @@ def write_report() -> None:
     add("|---|---|---|---|")
     add("| 实施 | OpenCode | 仅执行并报告，不判定达标；`FIXED_PENDING_REVIEW` | 2026-12-13 |")
     add("| 独立复审 | WorkBuddy |  |  |")
+    add("")
+    add("## 10. POC-1-R1 复审整改（CHANGES_REQUESTED，2026-12-13）")
+    add("")
+    add("1. **401 根因定位**：已用 POST `eth_blockNumber` 诊断；`trust_env=False` / `True` 与 `urllib` no-proxy 均返回 401 `Must be authenticated!`，代理环境为空。结论：提供的 `.env` 值本身未授权/疑似截断，不是 aiohttp/system-proxy 问题。有效 RPC 上的两窗口复核**暂 blocked**，待 Human 重新提供完整 URL/key；未用未授权 fallback 冒充有效 RPC 复核。")
+    add("2. **Gamma 对账**：本机 DNS 将 `gamma-api.polymarket.com` 解析为 Meta/Facebook 地址（`157.240.9.36` / `2a03:2880:...:face:b00c`），TCP 443 不可达；`curl --noproxy '*'` 与 aiohttp 均失败。Gamma 对账**暂 blocked**，需在 DNS 正常的网络或由 Human 执行；未用链上 payouts 反推 Gamma 值。")
+    add("3. **措辞修正**：`两次拉取一致性` 已限定为「同一窗口、同一 RPC、同一时段可重现」，重复仅补拉 2 个已命中窗口、非全量重扫；明确不构成 POC-3 settlement_id 稳定性结论。")
+    add("")
+    add("**边界**：T12-08 红线不变；赢家映射唯一合法来源仍是 CLOB `winner` / v2 `final_price`；链上 payouts 与 `resolutions.price` 不升格为新的赢家权威。POC-2 只做一致性验证；POC-3 须独立设计（跨 RPC / 跨确认深度 / 争议改判样本）。B/C 段暂缓，待 401 定位与有效 RPC 确认后统一出 R1 指令，避免三个样本都在未授权 fallback 上重跑。")
 
     REPORT_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -596,7 +613,7 @@ async def run() -> None:
         "question_id": QUESTION_ID,
     })
 
-    async with aiohttp.ClientSession() as session:
+    async with aiohttp.ClientSession(trust_env=False) as session:
         # 1) health: provided RPC first, then public read-only fallbacks (no key)
         candidates = [rpc_url] + [u for u in FALLBACK_RPCS if u != rpc_url]
         rpc: Optional[Rpc] = None

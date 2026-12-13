@@ -1,0 +1,24 @@
+{
+  "host": "gamma-api.polymarket.com",
+  "dns": {
+    "A": ["157.240.9.36"],
+    "AAAA": ["2a03:2880:f117:83:face:b00c:0:25de"],
+    "note": "Resolved addresses are in Meta/Facebook ranges; unexpected for gamma-api.polymarket.com, indicating a DNS/network-path issue in this environment."
+  },
+  "tcp_443": false,
+  "curl_noproxy_ipv4": {
+    "exit": 28,
+    "error": "Failed to connect to gamma-api.polymarket.com:443 after 20584 ms: Could not connect to server"
+  },
+  "curl_noproxy_ipv6": {
+    "exit": 6,
+    "error": "Could not resolve host: gamma-api.polymarket.com"
+  },
+  "aiohttp_trust_env_false": {
+    "error": "ClientConnectorError: Cannot connect to host gamma-api.polymarket.com:443 ssl:default [WinError 121/1231]"
+  },
+  "aiohttp_trust_env_true": {
+    "error": "TimeoutError"
+  },
+  "conclusion": "Gamma is not reachable from this environment's DNS/network stack; this is not an aiohttp proxy toggle issue. Gamma reconciliation must be run from a network with correct DNS (or by Human). Chain-side payouts were not used to infer Gamma values."
+}
