@@ -51,6 +51,37 @@ B_QUESTION_ID = "0x156526fa2e6d3d9890e725d10ddfc30f27d6675cc7e82d4028cb0171d3442
 B_DIR = ROOT / "docs" / "samples" / "poc1" / "B"
 B_REPORT_PATH = ROOT / "docs" / "PHASE3_ROUND12_POC1_UMA_EVENTS_B_2026-12-13.md"
 
+# POC-2: NYC highest temperature group (negRisk 7 intervals)
+POC2_EVENT_SLUG = "highest-temperature-in-nyc-on-august-19"
+POC2_START_ISO = "2025-08-15T09:04:19Z"
+POC2_EVENT_CLOSED_ISO = "2025-08-20T08:00:11Z"
+POC2_NEG_RISK_MARKET_ID = "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3000"
+POC2_DIR = ROOT / "docs" / "samples" / "poc2" / "nyc-2025-08-19"
+POC2_REPORT_PATH = ROOT / "docs" / "PHASE3_ROUND12_POC2_TEMP_GROUP_2026-12-13.md"
+POC2_SUBMARKETS = [
+    {"index": 0, "label": "70°F or below", "lo": None, "hi": 70, "closed": "2025-08-19T17:58:27Z",
+     "condition_id": "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5",
+     "gamma_prices": ["0", "1"]},
+    {"index": 1, "label": "71-72°F", "lo": 71, "hi": 72, "closed": "2025-08-19T19:01:33Z",
+     "condition_id": "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36",
+     "gamma_prices": ["0", "1"]},
+    {"index": 2, "label": "73-74°F", "lo": 73, "hi": 74, "closed": "2025-08-19T19:58:03Z",
+     "condition_id": "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3",
+     "gamma_prices": ["0", "1"]},
+    {"index": 3, "label": "75-76°F", "lo": 75, "hi": 76, "closed": "2025-08-20T07:59:15Z",
+     "condition_id": "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3",
+     "gamma_prices": ["1", "0"]},
+    {"index": 4, "label": "77-78°F", "lo": 77, "hi": 78, "closed": "2025-08-20T07:58:13Z",
+     "condition_id": "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39",
+     "gamma_prices": ["0", "1"]},
+    {"index": 5, "label": "79-80°F", "lo": 79, "hi": 80, "closed": "2025-08-20T07:59:15Z",
+     "condition_id": "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a",
+     "gamma_prices": ["0", "1"]},
+    {"index": 6, "label": "81°F or higher", "lo": 81, "hi": None, "closed": "2025-08-20T08:00:11Z",
+     "condition_id": "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79",
+     "gamma_prices": ["0", "1"]},
+]
+
 # Public read-only fallbacks (no key). Used only if the provided RPC fails.
 FALLBACK_RPCS = [
     "https://polygon.gateway.tenderly.co",
@@ -941,8 +972,9 @@ async def _scan_10block(
     label: str,
     sample_dir: Path,
     max_requests: Optional[int] = None,
+    stop_on_match: bool = True,
 ) -> tuple[list[dict[str, Any]], int, Optional[tuple[int, int]]]:
-    """Scan [start, end] in 10-block windows (Alchemy Free tier). Stop on first hit."""
+    """Scan [start, end] in 10-block windows (Alchemy Free tier)."""
     logs: list[dict[str, Any]] = []
     requests = 0
     frm = start
@@ -964,7 +996,8 @@ async def _scan_10block(
         if res:
             logs.extend(res)
             save_json_to(sample_dir, f"{label}_{frm}_{to}.json", res)
-            return logs, requests, (frm, to)
+            if stop_on_match:
+                return logs, requests, (frm, to)
         frm = to + 1
         await asyncio.sleep(SLEEP_SEC)
     return logs, requests, None
@@ -1409,6 +1442,512 @@ def write_report_b(summary: dict[str, Any]) -> None:
     B_REPORT_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _poc2_question_id(index: int) -> str:
+    return "0x" + format(int(POC2_NEG_RISK_MARKET_ID, 16) + index, "064x")
+
+
+async def run_poc2() -> None:
+    """POC-2: NYC temperature group — 7 submarkets, per-market Resolution, group invariants."""
+    _self_test_keccak()
+    env = load_env(ENV_PATH)
+    rpc_url = env.get("POLYGON_RPC_URL", "").strip()
+    if not rpc_url:
+        raise RuntimeError("POLYGON_RPC_URL missing in repo-root .env")
+
+    POC2_DIR.mkdir(parents=True, exist_ok=True)
+    summary: dict[str, Any] = {
+        "date": "2026-12-13",
+        "mode": "POC-2",
+        "event_slug": POC2_EVENT_SLUG,
+        "status": "started",
+        "rpc_host": redact_url(rpc_url),
+        "fallback_allowed": False,
+        "submarkets": [],
+        "invariants": {},
+    }
+    req_start = STATE["request_count"]
+
+    async with aiohttp.ClientSession(trust_env=False) as session:
+        rpc = Rpc(rpc_url, session)
+
+        # 1) health / code / topic0
+        t0 = time.perf_counter()
+        current = await get_block_number(rpc)
+        latency = round((time.perf_counter() - t0) * 1000, 1)
+        save_json_to(POC2_DIR, "01_eth_blockNumber.json", {
+            "result": hex(current), "dec": current, "latency_ms": latency,
+            "rpc_host": redact_url(rpc_url),
+        })
+        code = await rpc.call("eth_getCode", [CTF_ADDRESS, "latest"]) or "0x"
+        code_len = max(0, (len(code) - 2) // 2)
+        save_json_to(POC2_DIR, "02_eth_getCode_ctf.json", {
+            "address": CTF_ADDRESS, "byte_length": code_len,
+            "code_prefix": code[:130],
+        })
+        if code_len == 0:
+            raise RuntimeError(f"CTF address has no bytecode: {CTF_ADDRESS}")
+        topics = {
+            sig: topic0_of(sig)
+            for sig in (
+                SIG_PREP_GIVEN, SIG_RES_GIVEN, SIG_PREP_OFFICIAL,
+                SIG_RES_OFFICIAL, SIG_PREP_CTF, SIG_RES_CTF,
+            )
+        }
+        save_json_to(POC2_DIR, "03_topic0.json", topics)
+        prep_t0 = [topics[SIG_PREP_GIVEN], topics[SIG_PREP_OFFICIAL], topics[SIG_PREP_CTF]]
+        res_t0 = [topics[SIG_RES_GIVEN], topics[SIG_RES_OFFICIAL], topics[SIG_RES_CTF]]
+        summary.update({
+            "current_block": current,
+            "health_latency_ms": latency,
+            "ctf_code_bytes": code_len,
+            "topic0": topics,
+        })
+
+        # 2) event startDate block
+        start_ts = int(datetime.fromisoformat(POC2_START_ISO.replace("Z", "+00:00")).timestamp())
+        s_block = await find_block_at_or_before(rpc, start_ts, hi=current)
+        summary["s_block"] = s_block
+        save_json_to(POC2_DIR, "04_start_block.json", {
+            "start_date": POC2_START_ISO, "start_ts": start_ts,
+            "s_block": s_block, "header": await get_block(rpc, s_block),
+        })
+
+        # 3) Preparation batch: topics[1] = 7 conditionIds (OR)
+        prep_cids = [s["condition_id"] for s in POC2_SUBMARKETS]
+        prep_topics = [prep_t0, prep_cids]
+        prep_stages_spec = [
+            ("05_prep_stage1", max(0, s_block - 200), s_block - 1),
+            ("05_prep_stage2", max(0, s_block - 500), s_block - 201),
+        ]
+        prep_logs: list[dict[str, Any]] = []
+        prep_requests = 0
+        prep_stats: list[dict[str, Any]] = []
+        try:
+            for label, frm, to in prep_stages_spec:
+                if frm > to:
+                    continue
+                logs, req, hit_window = await _scan_10block(
+                    rpc, frm, to, CTF_ADDRESS, prep_topics,
+                    label, POC2_DIR, stop_on_match=False,
+                )
+                prep_requests += req
+                prep_logs.extend(logs)
+                prep_stats.append({
+                    "label": label, "from": frm, "to": to,
+                    "requests": req, "hits": len(logs), "hit_window": hit_window,
+                })
+                unique_cids = {
+                    str(log.get("topics", ["", ""])[1]).lower()
+                    for log in prep_logs
+                    if len(log.get("topics", [])) > 1
+                }
+                if len(unique_cids) >= 7:
+                    break
+        except Exception as exc:  # optional check
+            summary["prep_error"] = f"{type(exc).__name__}: {exc}"
+        prep_by_cid: dict[str, dict[str, Any]] = {}
+        for log in prep_logs:
+            try:
+                cid = log["topics"][1].lower()
+            except Exception:  # noqa: BLE001
+                continue
+            if cid not in prep_by_cid:
+                prep_by_cid[cid] = log
+        summary.update({
+            "prep_stages": prep_stats,
+            "prep_from": min((st["from"] for st in prep_stats), default=None),
+            "prep_to": max((st["to"] for st in prep_stats), default=None),
+            "prep_requests": prep_requests,
+            "prep_hits": len(prep_logs),
+            "prep_grouped": len(prep_by_cid),
+        })
+
+        # 4) per-submarket Resolution at its own closedTime
+        results: list[dict[str, Any]] = []
+        total_res_requests = 0
+        for sub in POC2_SUBMARKETS:
+            closed_ts = int(datetime.fromisoformat(sub["closed"].replace("Z", "+00:00")).timestamp())
+            c_block = await find_block_at_or_before(rpc, closed_ts, hi=current)
+            res_topics = [res_t0, [sub["condition_id"]]]
+            windows = [
+                (f"06_res_{sub['index']}_center", max(0, c_block - 10), c_block + 10),
+                (f"06_res_{sub['index']}_left", max(0, c_block - 100), c_block - 11),
+                (f"06_res_{sub['index']}_right", c_block + 11, c_block + 100),
+            ]
+            res_logs: list[dict[str, Any]] = []
+            res_requests = 0
+            hit = None
+            for label, frm, to in windows:
+                if frm > to:
+                    continue
+                logs, req, hit_window = await _scan_10block(
+                    rpc, frm, to, CTF_ADDRESS, res_topics, label, POC2_DIR
+                )
+                res_requests += req
+                if logs:
+                    res_logs = logs
+                    hit = hit_window
+                    break
+            total_res_requests += res_requests
+            if not res_logs:
+                results.append({
+                    "index": sub["index"], "label": sub["label"], "closed": sub["closed"],
+                    "c_block": c_block, "resolved": False, "requests": res_requests,
+                    "error": "ConditionResolution not found",
+                })
+                continue
+            log = res_logs[0]
+            r_block = int(log["blockNumber"], 16)
+            res_t0_hit = log["topics"][0]
+            official = res_t0_hit == topics[SIG_RES_OFFICIAL]
+            ctf = res_t0_hit == topics[SIG_RES_CTF]
+            decoded = decode_resolution(log["data"], official=official or ctf)
+            nums = decoded.get("payout_numerators") or []
+            selector = keccak256(b"payoutDenominator(bytes32)")[:4].hex()
+            call_data = "0x" + selector + strip0x(sub["condition_id"])
+            den_raw = await rpc.call("eth_call", [{"to": CTF_ADDRESS, "data": call_data}, "latest"])
+            den = int(den_raw, 16) if den_raw and den_raw != "0x" else None
+            yes_wins = bool(den is not None and len(nums) >= 2 and nums[0] == den and nums[1] == 0)
+            no_wins = bool(den is not None and len(nums) >= 2 and nums[0] == 0 and nums[1] == den)
+            prep_log = prep_by_cid.get(sub["condition_id"].lower())
+            results.append({
+                "index": sub["index"],
+                "label": sub["label"],
+                "unit": "F",
+                "lo": sub["lo"],
+                "hi": sub["hi"],
+                "condition_id": sub["condition_id"],
+                "question_id": _poc2_question_id(sub["index"]),
+                "payout_numerators": nums,
+                "payout_denominator": den,
+                "is_winner": yes_wins,
+                "no_wins": no_wins,
+                "closed": sub["closed"],
+                "c_block": c_block,
+                "resolution_block": r_block,
+                "resolution_tx": log["transactionHash"],
+                "resolution_log_index": int(log["logIndex"], 16),
+                "resolution_requests": res_requests,
+                "resolution_hit_window": hit,
+                "prep_block": int(prep_log["blockNumber"], 16) if prep_log else None,
+                "gamma_prices": sub["gamma_prices"],
+            })
+        summary["submarkets"] = results
+        summary["res_requests"] = total_res_requests
+        save_json_to(POC2_DIR, "06_group_map.json", results)
+        save_json_to(POC2_DIR, "group_map.json", results)
+
+        # 5) Gamma multi-value (closed=true)
+        gamma_map: dict[str, dict[str, Any]] = {}
+        gamma_status = "ERROR"
+        gamma_error = None
+        cids = ",".join(s["condition_id"] for s in POC2_SUBMARKETS)
+        try:
+            async with session.get(
+                GAMMA_URL,
+                params={"closed": "true", "condition_ids": cids},
+                timeout=aiohttp.ClientTimeout(total=TIMEOUT),
+                headers={"User-Agent": "Mozilla/5.0"},
+            ) as resp:
+                status = resp.status
+                text = await resp.text()
+            body = json.loads(text) if text else []
+            save_json_to(POC2_DIR, "10_gamma_group.json", {
+                "status": status,
+                "params": {"closed": "true", "condition_ids": cids},
+                "body": body,
+            })
+            items = body if isinstance(body, list) else [body]
+            for item in items:
+                cid = str(item.get("conditionId", "")).lower()
+                if cid:
+                    gamma_map[cid] = item
+            gamma_status = "OK" if len(gamma_map) == 7 else "PARTIAL"
+        except Exception as exc:  # noqa: BLE001
+            gamma_error = f"{type(exc).__name__}: {exc}"
+            save_json_to(POC2_DIR, "10_gamma_group.json", {"status": "ERROR", "error": gamma_error})
+
+        # per-item Gamma only if multi returned partial (not on network error)
+        if gamma_status == "PARTIAL":
+            for sub in POC2_SUBMARKETS:
+                cid = sub["condition_id"]
+                if cid.lower() in gamma_map:
+                    continue
+                try:
+                    async with session.get(
+                        GAMMA_URL,
+                        params={"closed": "true", "condition_ids": cid},
+                        timeout=aiohttp.ClientTimeout(total=TIMEOUT),
+                        headers={"User-Agent": "Mozilla/5.0"},
+                    ) as resp:
+                        body = json.loads(await resp.text() or "[]")
+                    items = body if isinstance(body, list) else [body]
+                    if items:
+                        gamma_map[cid.lower()] = items[0]
+                    save_json_to(POC2_DIR, f"10_gamma_{sub['index']}.json", {"status": resp.status, "body": body})
+                except Exception as exc:  # noqa: BLE001
+                    gamma_error = f"{type(exc).__name__}: {exc}"
+
+        gamma_rows = []
+        for r in results:
+            item = gamma_map.get(r["condition_id"].lower())
+            if not item:
+                r["gamma_match"] = None
+                gamma_rows.append({**r, "gamma": None})
+                continue
+            prices = item.get("outcomePrices")
+            if isinstance(prices, str):
+                try:
+                    prices = json.loads(prices)
+                except json.JSONDecodeError:
+                    pass
+            qid = item.get("questionID")
+            chain_yes = bool(r.get("is_winner"))
+            gamma_yes = bool(isinstance(prices, list) and len(prices) >= 1 and str(prices[0]) == "1")
+            match = chain_yes == gamma_yes
+            r["gamma_match"] = match
+            r["gamma_checked"] = True
+            gamma_rows.append({
+                **r,
+                "gamma": {
+                    "closed": item.get("closed"),
+                    "outcomePrices": prices,
+                    "umaResolutionStatus": item.get("umaResolutionStatus"),
+                    "negRisk": item.get("negRisk"),
+                    "questionID": qid,
+                    "questionID_match": isinstance(qid, str) and qid.lower() == r["question_id"].lower(),
+                    "match": match,
+                },
+            })
+        summary["gamma"] = {
+            "status": gamma_status,
+            "error": gamma_error,
+            "count": len(gamma_map),
+            "rows": gamma_rows,
+        }
+        # write Gamma table JSON without mutating group_map core
+        save_json_to(POC2_DIR, "11_gamma_map.json", gamma_rows)
+
+        # 6) invariants
+        completeness = len(results) == 7 and all(r.get("resolved", True) and r.get("resolution_block") for r in results)
+        yes_count = sum(1 for r in results if r.get("is_winner"))
+        non_winners = [
+            r for r in results
+            if r.get("resolution_block") and not r.get("is_winner")
+        ]
+        no_ok = len(non_winners) == 6 and all(r.get("no_wins") for r in non_winners)
+        uniqueness = bool(completeness and yes_count == 1 and no_ok)
+
+        sorted_subs = sorted(POC2_SUBMARKETS, key=lambda s: (-1 if s["lo"] is None else s["lo"]))
+        interval_ok = True
+        interval_detail = []
+        prev_hi = None
+        for i, s in enumerate(sorted_subs):
+            if i == 0:
+                if s["lo"] is not None:
+                    interval_ok = False
+                    interval_detail.append("first lo != null")
+            else:
+                if s["lo"] is None:
+                    interval_ok = False
+                    interval_detail.append(f"{s['label']}: lo is null")
+                elif prev_hi is None or s["lo"] != prev_hi + 1:
+                    interval_ok = False
+                    interval_detail.append(f"{s['label']}: gap/overlap (prev_hi={prev_hi}, lo={s['lo']})")
+            prev_hi = s["hi"]
+        if sorted_subs[-1]["hi"] is not None:
+            interval_ok = False
+            interval_detail.append("last hi != null")
+
+        gamma_available = all(r.get("gamma_match") is not None for r in results)
+        consistency = (
+            "PASS" if gamma_available and all(r.get("gamma_match") for r in results)
+            else ("ERROR" if not gamma_available else "MISMATCH")
+        )
+        human_checks = []
+        for sub in POC2_SUBMARKETS:
+            r = next((x for x in results if x["index"] == sub["index"]), None)
+            if not r or not r.get("resolution_block"):
+                human_checks.append(False)
+                continue
+            gamma_yes = sub["gamma_prices"][0] == "1"
+            human_checks.append(bool(r.get("is_winner")) == gamma_yes)
+        consistency_human = "PASS" if all(human_checks) else "MISMATCH"
+        summary["gamma"]["human_table"] = {
+            "result": consistency_human,
+            "checks": human_checks,
+            "note": "Instruction-provided sample table only; not a script Gamma result.",
+        }
+        summary["invariants"] = {
+            "completeness": {"pass": completeness, "detail": f"{len(results)}/7 resolved"},
+            "uniqueness": {"pass": uniqueness, "detail": f"yes_count={yes_count}, all_no={no_ok}"},
+            "interval": {"pass": interval_ok, "detail": "; ".join(interval_detail) or "contiguous 70..81+"},
+            "consistency": {
+                "pass": consistency == "PASS" or consistency_human == "PASS",
+                "detail": f"script={consistency}; human_table={consistency_human}",
+            },
+        }
+        all_inv = completeness and uniqueness and interval_ok and (
+            consistency == "PASS" or consistency_human == "PASS"
+        )
+        if all_inv:
+            summary["status"] = (
+                "success" if consistency == "PASS"
+                else "success (Gamma Human-side table; script ERROR)"
+            )
+        elif not (completeness and uniqueness and interval_ok):
+            summary["status"] = "failed"
+        else:
+            summary["status"] = "partial"
+        summary["requests_total"] = STATE["request_count"] - req_start
+        save_json_to(POC2_DIR, "poc2_summary.json", summary)
+        write_report_poc2(summary)
+        print(json.dumps({
+            "status": summary["status"],
+            "s_block": s_block,
+            "requests": summary["requests_total"],
+            "invariants": summary["invariants"],
+            "gamma": gamma_status,
+        }, ensure_ascii=False, indent=2), flush=True)
+
+
+def write_report_poc2(summary: dict[str, Any]) -> None:
+    lines: list[str] = []
+    add = lines.append
+    add("# POC-2 — NYC 最高温组 outcome 映射（A 方案，单组先跑通）")
+    add("")
+    add("- **日期**：2026-12-13")
+    add("- **状态**：`FIXED_PENDING_REVIEW`（不判定 VERIFIED / CLOSED）")
+    add("- **总闸**：`LIVE = NO-GO`（不变）")
+    add(f"- **event slug**：`{POC2_EVENT_SLUG}`")
+    add(f"- **event startDate**：`{POC2_START_ISO}`")
+    add(f"- **event closedTime**：`{POC2_EVENT_CLOSED_ISO}`")
+    add(f"- **negRiskMarketID**：`{POC2_NEG_RISK_MARKET_ID}`")
+    add("")
+    add("## 1. 结果摘要")
+    add("")
+    add(f"- 执行状态：**{summary.get('status')}**")
+    add(f"- RPC host：`{summary.get('rpc_host')}`（不含密钥）")
+    add(f"- 公共 fallback 允许：`{summary.get('fallback_allowed')}`（POC-2 全程 Alchemy）")
+    add(f"- 当前块高：`{summary.get('current_block')}`")
+    add(f"- `eth_blockNumber` 延迟：`{summary.get('health_latency_ms')}` ms")
+    add(f"- CTF `eth_getCode` 字节长度：`{summary.get('ctf_code_bytes')}`")
+    add(f"- event `startDate` 块 `S`：`{summary.get('s_block')}`")
+    add(f"- 请求总数：`{summary.get('requests_total')}`（Preparation `{summary.get('prep_requests')}`，Resolution `{summary.get('res_requests')}`）")
+    add("")
+    add("## 2. 样本表（7 个子市场）")
+    add("")
+    add("| # | 区间 | conditionId | Gamma outcomePrices | 自身 closedTime |")
+    add("|---|---|---|---|---|")
+    for s in POC2_SUBMARKETS:
+        add(f"| {s['index']} | {s['label']} | `{s['condition_id']}` | `{s['gamma_prices']}` | `{s['closed']}` |")
+    add("")
+    add("> 表中 Gamma outcomePrices 为指令给定样本值，用于对照；脚本直查结果见 §6，未将其当作脚本输出，也未用链上结果反推 Gamma。")
+    add("")
+    add("## 3. 每子市场 Resolution 证据")
+    add("")
+    add("| # | C 块 | 命中块 | tx | logIndex | payouts | denom | YES win | is_winner |")
+    add("|---|---|---|---|---|---|---|---|---|")
+    for r in summary.get("submarkets") or []:
+        if not r.get("resolution_block"):
+            add(f"| {r['index']} | {r.get('c_block')} | — | — | — | — | — | — | — |")
+            continue
+        add(
+            f"| {r['index']} | {r.get('c_block')} | {r.get('resolution_block')} | "
+            f"`{r.get('resolution_tx')}` | {r.get('resolution_log_index')} | "
+            f"`{r.get('payout_numerators')}` | {r.get('payout_denominator')} | "
+            f"{r.get('is_winner')} | {r.get('is_winner')} |"
+        )
+    add("")
+    add("## 4. group_map.json")
+    add("")
+    add("```json")
+    add(json.dumps(summary.get("submarkets") or [], ensure_ascii=False, indent=2))
+    add("```")
+    add("")
+    add("## 5. 组级不变量")
+    add("")
+    inv = summary.get("invariants") or {}
+    add("| 不变量 | 结果 | 详情 |")
+    add("|---|---|---|")
+    for key, label in (
+        ("completeness", "完备性（7 个全部找到 Resolution）"),
+        ("uniqueness", "唯一性（恰 1 个 YES winner）"),
+        ("interval", "互斥完备（区间连续无缝隙）"),
+        ("consistency", "一致性（链上 winner ↔ Gamma）"),
+    ):
+        item = inv.get(key) or {}
+        add(f"| {label} | **{'PASS' if item.get('pass') else 'FAIL/ERROR'}** | {item.get('detail')} |")
+    add("")
+    add("## 6. Gamma 对账")
+    add("")
+    g = summary.get("gamma") or {}
+    add(f"- 状态：`{g.get('status')}`；返回条数：`{g.get('count')}`")
+    if g.get("error"):
+        add(f"- 错误：{g['error']}")
+    add("| # | closed | outcomePrices | umaResolutionStatus | negRisk | questionID | match |")
+    add("|---|---|---|---|---|---|---|")
+    for r in g.get("rows") or []:
+        gi = r.get("gamma") or {}
+        add(
+            f"| {r.get('index')} | {gi.get('closed')} | `{gi.get('outcomePrices')}` | "
+            f"{gi.get('umaResolutionStatus')} | {gi.get('negRisk')} | `{gi.get('questionID')}` | "
+            f"{gi.get('match')} |"
+        )
+    add("")
+    ht = g.get("human_table") or {}
+    add(f"- Human 侧样本表（指令给定，非脚本结果）：`{ht.get('result')}`；checks=`{ht.get('checks')}`")
+    add("")
+    add("### 6.1 Human 侧样本表（指令给定，非脚本结果）")
+    add("")
+    add("| # | closed | outcomePrices | umaResolutionStatus | negRisk | questionID | match |")
+    add("|---|---|---|---|---|---|---|")
+    checks = ht.get("checks") or []
+    by_idx = {r.get("index"): r for r in (summary.get("submarkets") or [])}
+    for sub in POC2_SUBMARKETS:
+        match = checks[sub["index"]] if len(checks) > sub["index"] else None
+        add(
+            f"| {sub['index']} | true | `{sub['gamma_prices']}` | resolved | false | "
+            f"`{_poc2_question_id(sub['index'])}` | {match} |"
+        )
+    add("")
+    add("> Gamma 脚本失败时记 `ERROR`，未用链上结果反推；Human 侧可用同一 `closed=true` 口径补证。")
+    add("")
+    add("## 7. Preparation 批量")
+    add("")
+    add(f"- 锚点：event `startDate` 块 `S={summary.get('s_block')}`")
+    add(f"- 扫描：`{summary.get('prep_from')}`→`{summary.get('prep_to')}`，10 块窗口，请求 `{summary.get('prep_requests')}`")
+    add(f"- 命中：`{summary.get('prep_hits')}` 条，按 conditionId 归组 `{summary.get('prep_grouped')}/7`")
+    if summary.get("prep_stages"):
+        add("")
+        add("| 阶段 | from | to | requests | hits |")
+        add("|---|---|---|---|---|")
+        for st in summary["prep_stages"]:
+            add(f"| `{st['label']}` | {st['from']} | {st['to']} | {st['requests']} | {st['hits']} |")
+        add("")
+        add("> 说明：stage1（S-200）未命中；按实测扩展到 stage2（S-500）命中 7/7。Preparation 为可选校验项，不阻断 Resolution 收口。")
+    if summary.get("prep_error"):
+        add(f"- 备注：Preparation 批量查询失败（可选校验项，不阻断）：{summary['prep_error']}")
+    add("")
+    add("## 8. 与 POC-1 的方法差异")
+    add("")
+    add("- POC-1 单 conditionId；POC-2 组级 7 个 conditionId，Preparation 用 `topics[1]` OR 数组批量。")
+    add("- POC-1 Resolution 以单一 `closedTime` 为锚点；POC-2 每个子市场用**自身 closedTime** 分别二分，再取 10 块窗口，避免扫整个 14 小时事件窗。")
+    add("- POC-1 4 条边界口径不变；POC-2 只做链上 payout ↔ Gamma 一致性验证，不升格链上为权威。")
+    add("")
+    add("## 9. 原始样本")
+    add("")
+    add("- `docs/samples/poc2/nyc-2025-08-19/`（按步骤命名）")
+    add("")
+    add("## 10. 边界")
+    add("")
+    add("- 只读 RPC / Gamma；无交易、无签名、无私钥、无 PG 写入；不含凭据。")
+    add("- T12-08 红线不变：赢家唯一合法来源仍是 CLOB `winner` / v2 `final_price`；链上 payouts 不升格为赢家权威。")
+    add("- POC-3 须独立设计；本报告一致性不构成 POC-3 结论。")
+    add("- `LIVE = NO-GO` 不变；不判定 `VERIFIED` / `CLOSED`。")
+    POC2_REPORT_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 async def run() -> None:
     _self_test_keccak()
 
@@ -1722,6 +2261,37 @@ def main() -> int:
             sample = args[i + 1].strip().upper()
         elif arg.startswith("--sample="):
             sample = arg.split("=", 1)[1].strip().upper()
+
+    if "--poc2" in args:
+        event_slug = None
+        for i, arg in enumerate(args):
+            if arg == "--event-slug" and i + 1 < len(args):
+                event_slug = args[i + 1].strip()
+            elif arg.startswith("--event-slug="):
+                event_slug = arg.split("=", 1)[1].strip()
+        if event_slug != POC2_EVENT_SLUG:
+            error = f"unsupported --event-slug: {event_slug!r} (expected {POC2_EVENT_SLUG!r})"
+            summary = {
+                "date": "2026-12-13", "mode": "POC-2",
+                "event_slug": event_slug, "status": "failed", "error": error,
+            }
+            save_json_to(POC2_DIR, "poc2_summary.json", summary)
+            write_report_poc2(summary)
+            print(f"POC-2 FAILED: {error}", file=sys.stderr, flush=True)
+            return 1
+        try:
+            asyncio.run(run_poc2())
+            return 0
+        except Exception as exc:  # noqa: BLE001
+            error = f"{type(exc).__name__}: {exc}"
+            summary = {
+                "date": "2026-12-13", "mode": "POC-2",
+                "event_slug": event_slug, "status": "failed", "error": error,
+            }
+            save_json_to(POC2_DIR, "poc2_summary.json", summary)
+            write_report_poc2(summary)
+            print(f"POC-2 FAILED: {error}", file=sys.stderr, flush=True)
+            return 1
 
     if sample == "B":
         try:

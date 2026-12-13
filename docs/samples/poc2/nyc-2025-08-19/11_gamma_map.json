@@ -1,0 +1,233 @@
+[
+  {
+    "index": 0,
+    "label": "70°F or below",
+    "unit": "F",
+    "lo": null,
+    "hi": 70,
+    "condition_id": "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5",
+    "question_id": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3000",
+    "payout_numerators": [
+      0,
+      1
+    ],
+    "payout_denominator": 1,
+    "is_winner": false,
+    "no_wins": true,
+    "closed": "2025-08-19T17:58:27Z",
+    "c_block": 75406861,
+    "resolution_block": 75406861,
+    "resolution_tx": "0xbc2ef37a4f3d05439073c83d757997d2f231d637e3c5bb68fb82482cfb5c12db",
+    "resolution_log_index": 2,
+    "resolution_requests": 2,
+    "resolution_hit_window": [
+      75406861,
+      75406870
+    ],
+    "prep_block": 75228842,
+    "gamma_prices": [
+      "0",
+      "1"
+    ],
+    "gamma_match": null,
+    "gamma": null
+  },
+  {
+    "index": 1,
+    "label": "71-72°F",
+    "unit": "F",
+    "lo": 71,
+    "hi": 72,
+    "condition_id": "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36",
+    "question_id": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3001",
+    "payout_numerators": [
+      0,
+      1
+    ],
+    "payout_denominator": 1,
+    "is_winner": false,
+    "no_wins": true,
+    "closed": "2025-08-19T19:01:33Z",
+    "c_block": 75408636,
+    "resolution_block": 75408636,
+    "resolution_tx": "0xb1a95e1626c6d0d3a15d14a598317c21f4e09f8ed52bc56d2e89cbf7127f1d05",
+    "resolution_log_index": 16,
+    "resolution_requests": 2,
+    "resolution_hit_window": [
+      75408636,
+      75408645
+    ],
+    "prep_block": 75228847,
+    "gamma_prices": [
+      "0",
+      "1"
+    ],
+    "gamma_match": null,
+    "gamma": null
+  },
+  {
+    "index": 2,
+    "label": "73-74°F",
+    "unit": "F",
+    "lo": 73,
+    "hi": 74,
+    "condition_id": "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3",
+    "question_id": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3002",
+    "payout_numerators": [
+      0,
+      1
+    ],
+    "payout_denominator": 1,
+    "is_winner": false,
+    "no_wins": true,
+    "closed": "2025-08-19T19:58:03Z",
+    "c_block": 75410231,
+    "resolution_block": 75410231,
+    "resolution_tx": "0x755ea8cd61877ed2c0261bdbd4be54679f482d1a2384c3637252a912f9c82a56",
+    "resolution_log_index": 18,
+    "resolution_requests": 2,
+    "resolution_hit_window": [
+      75410231,
+      75410240
+    ],
+    "prep_block": 75228851,
+    "gamma_prices": [
+      "0",
+      "1"
+    ],
+    "gamma_match": null,
+    "gamma": null
+  },
+  {
+    "index": 3,
+    "label": "75-76°F",
+    "unit": "F",
+    "lo": 75,
+    "hi": 76,
+    "condition_id": "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3",
+    "question_id": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3003",
+    "payout_numerators": [
+      1,
+      0
+    ],
+    "payout_denominator": 1,
+    "is_winner": true,
+    "no_wins": false,
+    "closed": "2025-08-20T07:59:15Z",
+    "c_block": 75430576,
+    "resolution_block": 75430576,
+    "resolution_tx": "0xae390e409af32b751fcc447b7fed72849c017c5378993a47f0d8c47c21ed5ccc",
+    "resolution_log_index": 12,
+    "resolution_requests": 2,
+    "resolution_hit_window": [
+      75430576,
+      75430585
+    ],
+    "prep_block": 75228856,
+    "gamma_prices": [
+      "1",
+      "0"
+    ],
+    "gamma_match": null,
+    "gamma": null
+  },
+  {
+    "index": 4,
+    "label": "77-78°F",
+    "unit": "F",
+    "lo": 77,
+    "hi": 78,
+    "condition_id": "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39",
+    "question_id": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3004",
+    "payout_numerators": [
+      0,
+      1
+    ],
+    "payout_denominator": 1,
+    "is_winner": false,
+    "no_wins": true,
+    "closed": "2025-08-20T07:58:13Z",
+    "c_block": 75430547,
+    "resolution_block": 75430547,
+    "resolution_tx": "0x09ef9f41800508b51b3876ef9cef831bd3771110f61fcc9f546e9ee1a605d170",
+    "resolution_log_index": 2,
+    "resolution_requests": 2,
+    "resolution_hit_window": [
+      75430547,
+      75430556
+    ],
+    "prep_block": 75228861,
+    "gamma_prices": [
+      "0",
+      "1"
+    ],
+    "gamma_match": null,
+    "gamma": null
+  },
+  {
+    "index": 5,
+    "label": "79-80°F",
+    "unit": "F",
+    "lo": 79,
+    "hi": 80,
+    "condition_id": "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a",
+    "question_id": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3005",
+    "payout_numerators": [
+      0,
+      1
+    ],
+    "payout_denominator": 1,
+    "is_winner": false,
+    "no_wins": true,
+    "closed": "2025-08-20T07:59:15Z",
+    "c_block": 75430576,
+    "resolution_block": 75430576,
+    "resolution_tx": "0x4f8477f6d7d342a511244d7bdb51b2f31d93fe4c3d1d67ba5b2c349444f41080",
+    "resolution_log_index": 8,
+    "resolution_requests": 2,
+    "resolution_hit_window": [
+      75430576,
+      75430585
+    ],
+    "prep_block": 75228866,
+    "gamma_prices": [
+      "0",
+      "1"
+    ],
+    "gamma_match": null,
+    "gamma": null
+  },
+  {
+    "index": 6,
+    "label": "81°F or higher",
+    "unit": "F",
+    "lo": 81,
+    "hi": null,
+    "condition_id": "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79",
+    "question_id": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3006",
+    "payout_numerators": [
+      0,
+      1
+    ],
+    "payout_denominator": 1,
+    "is_winner": false,
+    "no_wins": true,
+    "closed": "2025-08-20T08:00:11Z",
+    "c_block": 75430603,
+    "resolution_block": 75430603,
+    "resolution_tx": "0x3cab38cc61e036f9bdf6bd090d3c3c013c376660d7ee17a98e617becd5295efb",
+    "resolution_log_index": 0,
+    "resolution_requests": 2,
+    "resolution_hit_window": [
+      75430603,
+      75430612
+    ],
+    "prep_block": 75228870,
+    "gamma_prices": [
+      "0",
+      "1"
+    ],
+    "gamma_match": null,
+    "gamma": null
+  }
+]
