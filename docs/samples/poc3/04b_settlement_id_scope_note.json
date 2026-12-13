@@ -5,5 +5,17 @@
   "naming_ruling": "settlement_id 专指 DEC-0012 账本标识；链上事件身份为 chain_settlement_event_id",
   "authority": "docs/PHASE3_ROUND12_POC3_REVIEW_2026-12-13.md §6.1",
   "date": "2026-12-13",
-  "does_not_modify": "04_settlement_id.json"
+  "does_not_modify": "04_settlement_id.json",
+  "applies_to": [
+    "04_settlement_id.json",
+    "05_negative_tests.json",
+    "poc3_summary.json"
+  ],
+  "naming": {
+    "canonical": "chain_settlement_event_id",
+    "short": "cse_id",
+    "legacy_key": "settlement_id",
+    "settlement_id_reserved_for": "DEC-0012 PMSET1 ledger identifier (stl-…)",
+    "note": "Legacy key settlement_id in observations is retained for immutability; new code must use cse_id."
+  }
 }

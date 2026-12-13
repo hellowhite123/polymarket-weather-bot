@@ -148,12 +148,5 @@
       ]
     }
   },
-  "all_only_one_component": true,
-  "naming": {
-    "canonical": "chain_settlement_event_id",
-    "short": "cse_id",
-    "legacy_key": "settlement_id",
-    "settlement_id_reserved_for": "DEC-0012 PMSET1 ledger identifier (stl-…)",
-    "note": "Legacy key settlement_id in observations is retained for immutability; new code must use cse_id."
-  }
+  "all_only_one_component": true
 }
