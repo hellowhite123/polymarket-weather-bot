@@ -1,0 +1,1430 @@
+[
+  {
+    "code": "A",
+    "layer": "resolution",
+    "block": 81662288,
+    "window": [
+      81662278,
+      81662298
+    ],
+    "condition_ids": [
+      "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2"
+    ],
+    "expected_count": 1,
+    "primary": {
+      "count": 1,
+      "fingerprints": [
+        "0x01241e0b3cc6a268e12d83b26a05766fb0159281b7e6d2910cbb6ca375d068b9"
+      ],
+      "latency_ms": 232.3
+    },
+    "secondary": {
+      "count": 1,
+      "fingerprints": [
+        "0x01241e0b3cc6a268e12d83b26a05766fb0159281b7e6d2910cbb6ca375d068b9"
+      ],
+      "latency_ms": 200.3
+    },
+    "field_compare": [
+      {
+        "key": [
+          "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264",
+          81662288,
+          1843
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+            "0x0000000000000000000000006a9d222616c90fca5754cd1333cfd9b7fb6a4f74",
+            "0x87e758aa008b6f51d1e23ad82a9d6b32e19f8669c1f55385873d34612cd58aaf"
+          ],
+          "secondary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+            "0x0000000000000000000000006a9d222616c90fca5754cd1333cfd9b7fb6a4f74",
+            "0x87e758aa008b6f51d1e23ad82a9d6b32e19f8669c1f55385873d34612cd58aaf"
+          ]
+        },
+        "data": {
+          "primary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+          "secondary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "blockNumber": {
+          "primary": "0x4de1150",
+          "secondary": "0x4de1150"
+        },
+        "transactionHash": {
+          "primary": "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264",
+          "secondary": "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264"
+        },
+        "logIndex": {
+          "primary": "0x733",
+          "secondary": "0x733"
+        },
+        "blockTimestamp": {
+          "primary": 1768444548,
+          "secondary": 1768444548
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      }
+    ],
+    "verdict": "PASS",
+    "boolean": true,
+    "note": "count and full-field fingerprints equal"
+  },
+  {
+    "code": "B",
+    "layer": "resolution",
+    "block": 66960333,
+    "window": [
+      66960323,
+      66960343
+    ],
+    "condition_ids": [
+      "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c"
+    ],
+    "expected_count": 1,
+    "primary": {
+      "count": 1,
+      "fingerprints": [
+        "0xe055dae828f96ddbbafbc1c2f58219114f34c47a707f4390daab2c04c5ca63f4"
+      ],
+      "latency_ms": 209.9
+    },
+    "secondary": {
+      "count": 1,
+      "fingerprints": [
+        "0xe055dae828f96ddbbafbc1c2f58219114f34c47a707f4390daab2c04c5ca63f4"
+      ],
+      "latency_ms": 197.2
+    },
+    "field_compare": [
+      {
+        "key": [
+          "0x97900375ed9bea9b9ebf43ff513ffc2f7628a999df2cf0db8130b681216e2500",
+          66960333,
+          15
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c",
+            "0x0000000000000000000000006a9d222616c90fca5754cd1333cfd9b7fb6a4f74",
+            "0x156526fa2e6d3d9890e725d10ddfc30f27d6675cc7e82d4028cb0171d3442ca6"
+          ],
+          "secondary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c",
+            "0x0000000000000000000000006a9d222616c90fca5754cd1333cfd9b7fb6a4f74",
+            "0x156526fa2e6d3d9890e725d10ddfc30f27d6675cc7e82d4028cb0171d3442ca6"
+          ]
+        },
+        "data": {
+          "primary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+          "secondary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "blockNumber": {
+          "primary": "0x3fdbbcd",
+          "secondary": "0x3fdbbcd"
+        },
+        "transactionHash": {
+          "primary": "0x97900375ed9bea9b9ebf43ff513ffc2f7628a999df2cf0db8130b681216e2500",
+          "secondary": "0x97900375ed9bea9b9ebf43ff513ffc2f7628a999df2cf0db8130b681216e2500"
+        },
+        "logIndex": {
+          "primary": "0xf",
+          "secondary": "0xf"
+        },
+        "blockTimestamp": {
+          "primary": 1737447932,
+          "secondary": 1737447932
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      }
+    ],
+    "verdict": "PASS",
+    "boolean": true,
+    "note": "count and full-field fingerprints equal"
+  },
+  {
+    "code": "C0",
+    "layer": "resolution",
+    "block": 75406861,
+    "window": [
+      75406851,
+      75406871
+    ],
+    "condition_ids": [
+      "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5"
+    ],
+    "expected_count": 1,
+    "primary": {
+      "count": 1,
+      "fingerprints": [
+        "0x630dcd204e358a07e91c4d57bd8a695b5376a31db70c1175622733a5c493f67b"
+      ],
+      "latency_ms": 214.6
+    },
+    "secondary": {
+      "count": 1,
+      "fingerprints": [
+        "0x630dcd204e358a07e91c4d57bd8a695b5376a31db70c1175622733a5c493f67b"
+      ],
+      "latency_ms": 430.9
+    },
+    "field_compare": [
+      {
+        "key": [
+          "0xbc2ef37a4f3d05439073c83d757997d2f231d637e3c5bb68fb82482cfb5c12db",
+          75406861,
+          2
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3000"
+          ],
+          "secondary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3000"
+          ]
+        },
+        "data": {
+          "primary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+          "secondary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "blockNumber": {
+          "primary": "0x47e9e0d",
+          "secondary": "0x47e9e0d"
+        },
+        "transactionHash": {
+          "primary": "0xbc2ef37a4f3d05439073c83d757997d2f231d637e3c5bb68fb82482cfb5c12db",
+          "secondary": "0xbc2ef37a4f3d05439073c83d757997d2f231d637e3c5bb68fb82482cfb5c12db"
+        },
+        "logIndex": {
+          "primary": "0x2",
+          "secondary": "0x2"
+        },
+        "blockTimestamp": {
+          "primary": 1755626307,
+          "secondary": 1755626307
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      }
+    ],
+    "verdict": "PASS",
+    "boolean": true,
+    "note": "count and full-field fingerprints equal"
+  },
+  {
+    "code": "C1",
+    "layer": "resolution",
+    "block": 75408636,
+    "window": [
+      75408626,
+      75408646
+    ],
+    "condition_ids": [
+      "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36"
+    ],
+    "expected_count": 1,
+    "primary": {
+      "count": 1,
+      "fingerprints": [
+        "0x7ca2aa60b0630dd8fb57281129b2f6a6887b3f3463976eefed3288545912f216"
+      ],
+      "latency_ms": 485.6
+    },
+    "secondary": {
+      "count": 1,
+      "fingerprints": [
+        "0x7ca2aa60b0630dd8fb57281129b2f6a6887b3f3463976eefed3288545912f216"
+      ],
+      "latency_ms": 422.5
+    },
+    "field_compare": [
+      {
+        "key": [
+          "0xb1a95e1626c6d0d3a15d14a598317c21f4e09f8ed52bc56d2e89cbf7127f1d05",
+          75408636,
+          16
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3001"
+          ],
+          "secondary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3001"
+          ]
+        },
+        "data": {
+          "primary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+          "secondary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "blockNumber": {
+          "primary": "0x47ea4fc",
+          "secondary": "0x47ea4fc"
+        },
+        "transactionHash": {
+          "primary": "0xb1a95e1626c6d0d3a15d14a598317c21f4e09f8ed52bc56d2e89cbf7127f1d05",
+          "secondary": "0xb1a95e1626c6d0d3a15d14a598317c21f4e09f8ed52bc56d2e89cbf7127f1d05"
+        },
+        "logIndex": {
+          "primary": "0x10",
+          "secondary": "0x10"
+        },
+        "blockTimestamp": {
+          "primary": 1755630093,
+          "secondary": 1755630093
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      }
+    ],
+    "verdict": "PASS",
+    "boolean": true,
+    "note": "count and full-field fingerprints equal"
+  },
+  {
+    "code": "C2",
+    "layer": "resolution",
+    "block": 75410231,
+    "window": [
+      75410221,
+      75410241
+    ],
+    "condition_ids": [
+      "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3"
+    ],
+    "expected_count": 1,
+    "primary": {
+      "count": 1,
+      "fingerprints": [
+        "0x9dbd168b700df702a35f0938d3c385a8ba1bb70e4df272443af02048da4629ed"
+      ],
+      "latency_ms": 424.4
+    },
+    "secondary": {
+      "count": 1,
+      "fingerprints": [
+        "0x9dbd168b700df702a35f0938d3c385a8ba1bb70e4df272443af02048da4629ed"
+      ],
+      "latency_ms": 368.2
+    },
+    "field_compare": [
+      {
+        "key": [
+          "0x755ea8cd61877ed2c0261bdbd4be54679f482d1a2384c3637252a912f9c82a56",
+          75410231,
+          18
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3002"
+          ],
+          "secondary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3002"
+          ]
+        },
+        "data": {
+          "primary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+          "secondary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "blockNumber": {
+          "primary": "0x47eab37",
+          "secondary": "0x47eab37"
+        },
+        "transactionHash": {
+          "primary": "0x755ea8cd61877ed2c0261bdbd4be54679f482d1a2384c3637252a912f9c82a56",
+          "secondary": "0x755ea8cd61877ed2c0261bdbd4be54679f482d1a2384c3637252a912f9c82a56"
+        },
+        "logIndex": {
+          "primary": "0x12",
+          "secondary": "0x12"
+        },
+        "blockTimestamp": {
+          "primary": 1755633483,
+          "secondary": 1755633483
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      }
+    ],
+    "verdict": "PASS",
+    "boolean": true,
+    "note": "count and full-field fingerprints equal"
+  },
+  {
+    "code": "C3",
+    "layer": "resolution",
+    "block": 75430576,
+    "window": [
+      75430566,
+      75430586
+    ],
+    "condition_ids": [
+      "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3"
+    ],
+    "expected_count": 1,
+    "primary": {
+      "count": 1,
+      "fingerprints": [
+        "0xd321728f25b9bad6b501793b721a214d5d42d955e8fba74c494297819e6230b0"
+      ],
+      "latency_ms": 468.5
+    },
+    "secondary": {
+      "count": 1,
+      "fingerprints": [
+        "0xd321728f25b9bad6b501793b721a214d5d42d955e8fba74c494297819e6230b0"
+      ],
+      "latency_ms": 492.1
+    },
+    "field_compare": [
+      {
+        "key": [
+          "0xae390e409af32b751fcc447b7fed72849c017c5378993a47f0d8c47c21ed5ccc",
+          75430576,
+          12
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3003"
+          ],
+          "secondary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3003"
+          ]
+        },
+        "data": {
+          "primary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000",
+          "secondary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "blockNumber": {
+          "primary": "0x47efab0",
+          "secondary": "0x47efab0"
+        },
+        "transactionHash": {
+          "primary": "0xae390e409af32b751fcc447b7fed72849c017c5378993a47f0d8c47c21ed5ccc",
+          "secondary": "0xae390e409af32b751fcc447b7fed72849c017c5378993a47f0d8c47c21ed5ccc"
+        },
+        "logIndex": {
+          "primary": "0xc",
+          "secondary": "0xc"
+        },
+        "blockTimestamp": {
+          "primary": 1755676755,
+          "secondary": 1755676755
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      }
+    ],
+    "verdict": "PASS",
+    "boolean": true,
+    "note": "count and full-field fingerprints equal"
+  },
+  {
+    "code": "C4",
+    "layer": "resolution",
+    "block": 75430547,
+    "window": [
+      75430537,
+      75430557
+    ],
+    "condition_ids": [
+      "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39"
+    ],
+    "expected_count": 1,
+    "primary": {
+      "count": 1,
+      "fingerprints": [
+        "0xaf745a19d1a15e5207bfaf5db4c9e2dc3aaa7fd557e2020b712686aa45820697"
+      ],
+      "latency_ms": 394.1
+    },
+    "secondary": {
+      "count": 1,
+      "fingerprints": [
+        "0xaf745a19d1a15e5207bfaf5db4c9e2dc3aaa7fd557e2020b712686aa45820697"
+      ],
+      "latency_ms": 2842.1
+    },
+    "field_compare": [
+      {
+        "key": [
+          "0x09ef9f41800508b51b3876ef9cef831bd3771110f61fcc9f546e9ee1a605d170",
+          75430547,
+          2
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3004"
+          ],
+          "secondary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3004"
+          ]
+        },
+        "data": {
+          "primary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+          "secondary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "blockNumber": {
+          "primary": "0x47efa93",
+          "secondary": "0x47efa93"
+        },
+        "transactionHash": {
+          "primary": "0x09ef9f41800508b51b3876ef9cef831bd3771110f61fcc9f546e9ee1a605d170",
+          "secondary": "0x09ef9f41800508b51b3876ef9cef831bd3771110f61fcc9f546e9ee1a605d170"
+        },
+        "logIndex": {
+          "primary": "0x2",
+          "secondary": "0x2"
+        },
+        "blockTimestamp": {
+          "primary": 1755676693,
+          "secondary": 1755676693
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      }
+    ],
+    "verdict": "PASS",
+    "boolean": true,
+    "note": "count and full-field fingerprints equal"
+  },
+  {
+    "code": "C5",
+    "layer": "resolution",
+    "block": 75430576,
+    "window": [
+      75430566,
+      75430586
+    ],
+    "condition_ids": [
+      "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a"
+    ],
+    "expected_count": 1,
+    "primary": {
+      "count": 1,
+      "fingerprints": [
+        "0x932be287c2d40bead37a1ac58168d66fd6e35eeb879e315f4a2de04d9746638c"
+      ],
+      "latency_ms": 434.1
+    },
+    "secondary": {
+      "count": 1,
+      "fingerprints": [
+        "0x932be287c2d40bead37a1ac58168d66fd6e35eeb879e315f4a2de04d9746638c"
+      ],
+      "latency_ms": 703.7
+    },
+    "field_compare": [
+      {
+        "key": [
+          "0x4f8477f6d7d342a511244d7bdb51b2f31d93fe4c3d1d67ba5b2c349444f41080",
+          75430576,
+          8
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3005"
+          ],
+          "secondary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3005"
+          ]
+        },
+        "data": {
+          "primary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+          "secondary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "blockNumber": {
+          "primary": "0x47efab0",
+          "secondary": "0x47efab0"
+        },
+        "transactionHash": {
+          "primary": "0x4f8477f6d7d342a511244d7bdb51b2f31d93fe4c3d1d67ba5b2c349444f41080",
+          "secondary": "0x4f8477f6d7d342a511244d7bdb51b2f31d93fe4c3d1d67ba5b2c349444f41080"
+        },
+        "logIndex": {
+          "primary": "0x8",
+          "secondary": "0x8"
+        },
+        "blockTimestamp": {
+          "primary": 1755676755,
+          "secondary": 1755676755
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      }
+    ],
+    "verdict": "PASS",
+    "boolean": true,
+    "note": "count and full-field fingerprints equal"
+  },
+  {
+    "code": "C6",
+    "layer": "resolution",
+    "block": 75430603,
+    "window": [
+      75430593,
+      75430613
+    ],
+    "condition_ids": [
+      "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79"
+    ],
+    "expected_count": 1,
+    "primary": {
+      "count": 1,
+      "fingerprints": [
+        "0x4a75855645f6444449ea9b9f3a3a66f2536917c0aa199ae2d37e94809e69a02f"
+      ],
+      "latency_ms": 393.6
+    },
+    "secondary": {
+      "count": 1,
+      "fingerprints": [
+        "0x4a75855645f6444449ea9b9f3a3a66f2536917c0aa199ae2d37e94809e69a02f"
+      ],
+      "latency_ms": 589.7
+    },
+    "field_compare": [
+      {
+        "key": [
+          "0x3cab38cc61e036f9bdf6bd090d3c3c013c376660d7ee17a98e617becd5295efb",
+          75430603,
+          0
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3006"
+          ],
+          "secondary": [
+            "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+            "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3006"
+          ]
+        },
+        "data": {
+          "primary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+          "secondary": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "blockNumber": {
+          "primary": "0x47efacb",
+          "secondary": "0x47efacb"
+        },
+        "transactionHash": {
+          "primary": "0x3cab38cc61e036f9bdf6bd090d3c3c013c376660d7ee17a98e617becd5295efb",
+          "secondary": "0x3cab38cc61e036f9bdf6bd090d3c3c013c376660d7ee17a98e617becd5295efb"
+        },
+        "logIndex": {
+          "primary": "0x0",
+          "secondary": "0x0"
+        },
+        "blockTimestamp": {
+          "primary": 1755676811,
+          "secondary": 1755676811
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      }
+    ],
+    "verdict": "PASS",
+    "boolean": true,
+    "note": "count and full-field fingerprints equal"
+  },
+  {
+    "code": "A-Prep",
+    "layer": "preparation",
+    "block": 66150845,
+    "window": [
+      66150835,
+      66150855
+    ],
+    "condition_ids": [
+      "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2"
+    ],
+    "expected_count": 1,
+    "primary": {
+      "count": 1,
+      "fingerprints": [
+        "0x48b124ca1fd4b6331006e74fcbb1da6e1312700ea99ddd5d2b6bb415a12e0cca"
+      ],
+      "latency_ms": 431.7
+    },
+    "secondary": {
+      "count": 1,
+      "fingerprints": [
+        "0x48b124ca1fd4b6331006e74fcbb1da6e1312700ea99ddd5d2b6bb415a12e0cca"
+      ],
+      "latency_ms": 942.7
+    },
+    "field_compare": [
+      {
+        "key": [
+          "0xf431777b4ebebde914906b72ac31958caa56dd77fe379afed90b40907f3cc82b",
+          66150845,
+          122
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+            "0x0000000000000000000000006a9d222616c90fca5754cd1333cfd9b7fb6a4f74",
+            "0x87e758aa008b6f51d1e23ad82a9d6b32e19f8669c1f55385873d34612cd58aaf"
+          ],
+          "secondary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+            "0x0000000000000000000000006a9d222616c90fca5754cd1333cfd9b7fb6a4f74",
+            "0x87e758aa008b6f51d1e23ad82a9d6b32e19f8669c1f55385873d34612cd58aaf"
+          ]
+        },
+        "data": {
+          "primary": "0x0000000000000000000000000000000000000000000000000000000000000002",
+          "secondary": "0x0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "blockNumber": {
+          "primary": "0x3f161bd",
+          "secondary": "0x3f161bd"
+        },
+        "transactionHash": {
+          "primary": "0xf431777b4ebebde914906b72ac31958caa56dd77fe379afed90b40907f3cc82b",
+          "secondary": "0xf431777b4ebebde914906b72ac31958caa56dd77fe379afed90b40907f3cc82b"
+        },
+        "logIndex": {
+          "primary": "0x7a",
+          "secondary": "0x7a"
+        },
+        "blockTimestamp": {
+          "primary": 1735670994,
+          "secondary": 1735670994
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      }
+    ],
+    "verdict": "PASS",
+    "boolean": true,
+    "note": "count and full-field fingerprints equal"
+  },
+  {
+    "code": "B-Prep",
+    "layer": "preparation",
+    "block": 66830131,
+    "window": [
+      66830121,
+      66830141
+    ],
+    "condition_ids": [
+      "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c"
+    ],
+    "expected_count": 1,
+    "primary": {
+      "count": 1,
+      "fingerprints": [
+        "0x26202ad862155746ca628f8896be6fa5510f61e673098f28d15f1322f68f554d"
+      ],
+      "latency_ms": 870.5
+    },
+    "secondary": {
+      "count": 1,
+      "fingerprints": [
+        "0x26202ad862155746ca628f8896be6fa5510f61e673098f28d15f1322f68f554d"
+      ],
+      "latency_ms": 667.8
+    },
+    "field_compare": [
+      {
+        "key": [
+          "0xf878bee7d1273c8a7226d2408a0fd004f27c3c33d76b69895c88eddc5c86761c",
+          66830131,
+          162
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c",
+            "0x0000000000000000000000006a9d222616c90fca5754cd1333cfd9b7fb6a4f74",
+            "0x156526fa2e6d3d9890e725d10ddfc30f27d6675cc7e82d4028cb0171d3442ca6"
+          ],
+          "secondary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c",
+            "0x0000000000000000000000006a9d222616c90fca5754cd1333cfd9b7fb6a4f74",
+            "0x156526fa2e6d3d9890e725d10ddfc30f27d6675cc7e82d4028cb0171d3442ca6"
+          ]
+        },
+        "data": {
+          "primary": "0x0000000000000000000000000000000000000000000000000000000000000002",
+          "secondary": "0x0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "blockNumber": {
+          "primary": "0x3fbbf33",
+          "secondary": "0x3fbbf33"
+        },
+        "transactionHash": {
+          "primary": "0xf878bee7d1273c8a7226d2408a0fd004f27c3c33d76b69895c88eddc5c86761c",
+          "secondary": "0xf878bee7d1273c8a7226d2408a0fd004f27c3c33d76b69895c88eddc5c86761c"
+        },
+        "logIndex": {
+          "primary": "0xa2",
+          "secondary": "0xa2"
+        },
+        "blockTimestamp": {
+          "primary": 1737163559,
+          "secondary": 1737163559
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      }
+    ],
+    "verdict": "PASS",
+    "boolean": true,
+    "note": "count and full-field fingerprints equal"
+  },
+  {
+    "code": "C-Prep",
+    "layer": "preparation",
+    "block": 75228842,
+    "window": [
+      75228832,
+      75228880
+    ],
+    "condition_ids": [
+      "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5",
+      "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36",
+      "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3",
+      "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3",
+      "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39",
+      "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a",
+      "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79"
+    ],
+    "expected_count": 7,
+    "primary": {
+      "count": 7,
+      "fingerprints": [
+        "0x04023e2903beb5fb4c2549619780e7a79dd019bfc9c3c05a15338f90663d471c",
+        "0x5f6b361103804f490de644cf17521dfc9afd41bd54f78125988b96ff14348140",
+        "0x6ab5abee5f6df910a824bd84123ced1b1c7dc420e1194b567edfc69cc7478de0",
+        "0x7cd4f80ed6576a01e9313961d5370c69d93e7e74cbc768aaf2ea170cc8483aa4",
+        "0x9c2028aee537df138bf8f14c74490c7256ce06ab92687f801f45af344df893f0",
+        "0xd0f9d58f0a765bc629814b905ad0e6a389bfc8c9151e9e53c1d90a601f3a2f3b",
+        "0xdcda1cd17bbf26e1104f8919d0c815cfdc481305e148b815bc219f32e3c89cac"
+      ],
+      "latency_ms": 425.8
+    },
+    "secondary": {
+      "count": 7,
+      "fingerprints": [
+        "0x04023e2903beb5fb4c2549619780e7a79dd019bfc9c3c05a15338f90663d471c",
+        "0x5f6b361103804f490de644cf17521dfc9afd41bd54f78125988b96ff14348140",
+        "0x6ab5abee5f6df910a824bd84123ced1b1c7dc420e1194b567edfc69cc7478de0",
+        "0x7cd4f80ed6576a01e9313961d5370c69d93e7e74cbc768aaf2ea170cc8483aa4",
+        "0x9c2028aee537df138bf8f14c74490c7256ce06ab92687f801f45af344df893f0",
+        "0xd0f9d58f0a765bc629814b905ad0e6a389bfc8c9151e9e53c1d90a601f3a2f3b",
+        "0xdcda1cd17bbf26e1104f8919d0c815cfdc481305e148b815bc219f32e3c89cac"
+      ],
+      "latency_ms": 872.3
+    },
+    "field_compare": [
+      {
+        "key": [
+          "0x0a69a3130064c9d145fb9c21ed92e5e6c839c2bcee42560b5a1dd8e8f2ae389e",
+          75228856,
+          28
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3003"
+          ],
+          "secondary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3003"
+          ]
+        },
+        "data": {
+          "primary": "0x0000000000000000000000000000000000000000000000000000000000000002",
+          "secondary": "0x0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "blockNumber": {
+          "primary": "0x47be6b8",
+          "secondary": "0x47be6b8"
+        },
+        "transactionHash": {
+          "primary": "0x0a69a3130064c9d145fb9c21ed92e5e6c839c2bcee42560b5a1dd8e8f2ae389e",
+          "secondary": "0x0a69a3130064c9d145fb9c21ed92e5e6c839c2bcee42560b5a1dd8e8f2ae389e"
+        },
+        "logIndex": {
+          "primary": "0x1c",
+          "secondary": "0x1c"
+        },
+        "blockTimestamp": {
+          "primary": 1755247714,
+          "secondary": 1755247714
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      },
+      {
+        "key": [
+          "0x31b85733c42885ab5b7c414bad4ec15b15ad22de4077e3609171f0389551616d",
+          75228870,
+          38
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3006"
+          ],
+          "secondary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3006"
+          ]
+        },
+        "data": {
+          "primary": "0x0000000000000000000000000000000000000000000000000000000000000002",
+          "secondary": "0x0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "blockNumber": {
+          "primary": "0x47be6c6",
+          "secondary": "0x47be6c6"
+        },
+        "transactionHash": {
+          "primary": "0x31b85733c42885ab5b7c414bad4ec15b15ad22de4077e3609171f0389551616d",
+          "secondary": "0x31b85733c42885ab5b7c414bad4ec15b15ad22de4077e3609171f0389551616d"
+        },
+        "logIndex": {
+          "primary": "0x26",
+          "secondary": "0x26"
+        },
+        "blockTimestamp": {
+          "primary": 1755247744,
+          "secondary": 1755247744
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      },
+      {
+        "key": [
+          "0x6b5c16b595ed6aa8a17e858f5070351fffdf6122c19a1069a321a5577accdc7f",
+          75228851,
+          37
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3002"
+          ],
+          "secondary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3002"
+          ]
+        },
+        "data": {
+          "primary": "0x0000000000000000000000000000000000000000000000000000000000000002",
+          "secondary": "0x0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "blockNumber": {
+          "primary": "0x47be6b3",
+          "secondary": "0x47be6b3"
+        },
+        "transactionHash": {
+          "primary": "0x6b5c16b595ed6aa8a17e858f5070351fffdf6122c19a1069a321a5577accdc7f",
+          "secondary": "0x6b5c16b595ed6aa8a17e858f5070351fffdf6122c19a1069a321a5577accdc7f"
+        },
+        "logIndex": {
+          "primary": "0x25",
+          "secondary": "0x25"
+        },
+        "blockTimestamp": {
+          "primary": 1755247704,
+          "secondary": 1755247704
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      },
+      {
+        "key": [
+          "0xce7b8ee21baa771b19a491b30e1ff3e41b10cfe835c97ff3e8db026a75f6a4f7",
+          75228842,
+          23
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3000"
+          ],
+          "secondary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3000"
+          ]
+        },
+        "data": {
+          "primary": "0x0000000000000000000000000000000000000000000000000000000000000002",
+          "secondary": "0x0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "blockNumber": {
+          "primary": "0x47be6aa",
+          "secondary": "0x47be6aa"
+        },
+        "transactionHash": {
+          "primary": "0xce7b8ee21baa771b19a491b30e1ff3e41b10cfe835c97ff3e8db026a75f6a4f7",
+          "secondary": "0xce7b8ee21baa771b19a491b30e1ff3e41b10cfe835c97ff3e8db026a75f6a4f7"
+        },
+        "logIndex": {
+          "primary": "0x17",
+          "secondary": "0x17"
+        },
+        "blockTimestamp": {
+          "primary": 1755247684,
+          "secondary": 1755247684
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      },
+      {
+        "key": [
+          "0xeb23a05b97d2682affeecfae3ee4dcd2cd71dee7dde1ad27db62c5b7a866866a",
+          75228866,
+          47
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3005"
+          ],
+          "secondary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3005"
+          ]
+        },
+        "data": {
+          "primary": "0x0000000000000000000000000000000000000000000000000000000000000002",
+          "secondary": "0x0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "blockNumber": {
+          "primary": "0x47be6c2",
+          "secondary": "0x47be6c2"
+        },
+        "transactionHash": {
+          "primary": "0xeb23a05b97d2682affeecfae3ee4dcd2cd71dee7dde1ad27db62c5b7a866866a",
+          "secondary": "0xeb23a05b97d2682affeecfae3ee4dcd2cd71dee7dde1ad27db62c5b7a866866a"
+        },
+        "logIndex": {
+          "primary": "0x2f",
+          "secondary": "0x2f"
+        },
+        "blockTimestamp": {
+          "primary": 1755247736,
+          "secondary": 1755247736
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      },
+      {
+        "key": [
+          "0xfc66fa6f87804f833b20d71bc9ad449a779ad1ee831798e88a87dffe6f7fb47b",
+          75228861,
+          17
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3004"
+          ],
+          "secondary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3004"
+          ]
+        },
+        "data": {
+          "primary": "0x0000000000000000000000000000000000000000000000000000000000000002",
+          "secondary": "0x0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "blockNumber": {
+          "primary": "0x47be6bd",
+          "secondary": "0x47be6bd"
+        },
+        "transactionHash": {
+          "primary": "0xfc66fa6f87804f833b20d71bc9ad449a779ad1ee831798e88a87dffe6f7fb47b",
+          "secondary": "0xfc66fa6f87804f833b20d71bc9ad449a779ad1ee831798e88a87dffe6f7fb47b"
+        },
+        "logIndex": {
+          "primary": "0x11",
+          "secondary": "0x11"
+        },
+        "blockTimestamp": {
+          "primary": 1755247724,
+          "secondary": 1755247724
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      },
+      {
+        "key": [
+          "0xfca032789e07886fb73a334dbcec14900597cab7071da2a57718a5fa6ab09af0",
+          75228847,
+          45
+        ],
+        "present_primary": true,
+        "present_secondary": true,
+        "topics": {
+          "primary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3001"
+          ],
+          "secondary": [
+            "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+            "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36",
+            "0x000000000000000000000000d91e80cf2e7be2e162c6513ced06f1dd0da35296",
+            "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3001"
+          ]
+        },
+        "data": {
+          "primary": "0x0000000000000000000000000000000000000000000000000000000000000002",
+          "secondary": "0x0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "blockNumber": {
+          "primary": "0x47be6af",
+          "secondary": "0x47be6af"
+        },
+        "transactionHash": {
+          "primary": "0xfca032789e07886fb73a334dbcec14900597cab7071da2a57718a5fa6ab09af0",
+          "secondary": "0xfca032789e07886fb73a334dbcec14900597cab7071da2a57718a5fa6ab09af0"
+        },
+        "logIndex": {
+          "primary": "0x2d",
+          "secondary": "0x2d"
+        },
+        "blockTimestamp": {
+          "primary": 1755247694,
+          "secondary": 1755247694
+        },
+        "removed": {
+          "primary": false,
+          "secondary": false
+        },
+        "checks": {
+          "topics": true,
+          "data": true,
+          "blockNumber": true,
+          "transactionHash": true,
+          "logIndex": true,
+          "blockTimestamp": true,
+          "removed": true
+        },
+        "match": true
+      }
+    ],
+    "verdict": "PASS",
+    "boolean": true,
+    "note": "count and full-field fingerprints equal"
+  }
+]

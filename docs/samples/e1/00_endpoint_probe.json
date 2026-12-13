@@ -1,0 +1,43 @@
+{
+  "source": "Human-side probe; NOT script-probed",
+  "date": "2026-12-13",
+  "primary": {
+    "env": "POLYGON_RPC_URL",
+    "provider": "Alchemy Free",
+    "getLogs_max_blocks": 10
+  },
+  "secondary": {
+    "url": "https://polygon.drpc.org",
+    "getLogs_max_blocks": 100
+  },
+  "first_backup": {
+    "url": "https://1rpc.io/matic",
+    "getLogs_max_blocks": 50
+  },
+  "excluded": [
+    {
+      "url": "https://polygon-rpc.com",
+      "reason": "401; now requires API key"
+    },
+    {
+      "url": "https://polygon-bor-rpc.publicnode.com",
+      "reason": "head ok; eth_getLogs always 403"
+    },
+    {
+      "url": "https://polygon.llamarpc.com",
+      "reason": "SSL handshake failed"
+    },
+    {
+      "url": "https://polygon.meowrpc.com",
+      "reason": "SSL handshake failed"
+    }
+  ],
+  "proven_archive_point": 75000000,
+  "probe_note": "span=1000 returned 400 due to result-size cap, not archive-depth proof",
+  "health": {
+    "primary_block": 98962939,
+    "secondary_block": 98962940,
+    "primary_latency_ms": 623.7,
+    "secondary_latency_ms": 1679.7
+  }
+}
