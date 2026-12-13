@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-13",
+  "task": "POC-2-R1",
+  "onchain_requests": 0,
+  "attempts": [
+    {
+      "status": "ERROR",
+      "error": "TimeoutError: ",
+      "method": "multi",
+      "params": {
+        "closed": "true",
+        "condition_ids": "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5,0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36,0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3,0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3,0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39,0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a,0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79"
+      }
+    },
+    {
+      "status": "ERROR",
+      "error": "TimeoutError: ",
+      "method": "single",
+      "params": {
+        "closed": "true",
+        "condition_ids": "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5"
+      }
+    },
+    {
+      "status": "ERROR",
+      "error": "TimeoutError: ",
+      "method": "single",
+      "params": {
+        "closed": "true",
+        "condition_ids": "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36"
+      }
+    },
+    {
+      "status": "ERROR",
+      "error": "TimeoutError: ",
+      "method": "single",
+      "params": {
+        "closed": "true",
+        "condition_ids": "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3"
+      }
+    },
+    {
+      "status": "ERROR",
+      "error": "TimeoutError: ",
+      "method": "single",
+      "params": {
+        "closed": "true",
+        "condition_ids": "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3"
+      }
+    },
+    {
+      "status": "ERROR",
+      "error": "TimeoutError: ",
+      "method": "single",
+      "params": {
+        "closed": "true",
+        "condition_ids": "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39"
+      }
+    },
+    {
+      "status": "ERROR",
+      "error": "TimeoutError: ",
+      "method": "single",
+      "params": {
+        "closed": "true",
+        "condition_ids": "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a"
+      }
+    },
+    {
+      "status": "ERROR",
+      "error": "TimeoutError: ",
+      "method": "single",
+      "params": {
+        "closed": "true",
+        "condition_ids": "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79"
+      }
+    }
+  ]
+}

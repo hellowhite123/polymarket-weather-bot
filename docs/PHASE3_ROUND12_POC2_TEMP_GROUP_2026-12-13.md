@@ -11,6 +11,7 @@
 ## 1. 结果摘要
 
 - 执行状态：**success (Gamma Human-side table; script ERROR)**
+- **POC-2-R1（2026-12-13）**：脚本侧 Gamma 仍 `ERROR`（未补证）；本次新增链上请求数 `0`；Human 侧样本表 §6.1 保留作对照。
 - RPC host：`https://polygon-mainnet.g.alchemy.com`（不含密钥）
 - 公共 fallback 允许：`False`（POC-2 全程 Alchemy）
 - 当前块高：`98961346`
@@ -314,6 +315,26 @@
 | 6 | true | `['0', '1']` | resolved | false | `0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3006` | True |
 
 > Gamma 脚本失败时记 `ERROR`，未用链上结果反推；Human 侧可用同一 `closed=true` 口径补证。
+
+### 6.2 脚本侧 Gamma（POC-2-R1，2026-12-13）
+
+- 结果：`ERROR`（本次未补证；按指令不算失败）
+- 查询方式：`/markets?closed=true&condition_ids=<7 个逗号连接>` 多值 → **TimeoutError**；另逐条 `closed=true` 单查 7/7 → **均 ERROR**。实际未获得 count（视为 0）。
+- 新增链上请求数：**0**（未执行任何 `eth_getLogs` / `eth_call`）。
+- questionID 三值：`expected == onchain` **7/7**；`observed = null`（Gamma 未取得）→ 三值一致 `false`（未补证）。未用 Human 表或链上结果回填。
+- 原始证据：`12_gamma_script_raw.json`（multi + 7 singles + 错误）；`13_gamma_script_map.json`（7 条三 id + match）。
+
+| # | closed | outcomePrices | umaResolutionStatus | negRisk | questionID | 与链上 payouts 一致 | question_id 三值一致 |
+|---|---|---|---|---|---|---|---|
+| 0 | null | null | null | null | null | UNKNOWN | false |
+| 1 | null | null | null | null | null | UNKNOWN | false |
+| 2 | null | null | null | null | null | UNKNOWN | false |
+| 3 | null | null | null | null | null | UNKNOWN | false |
+| 4 | null | null | null | null | null | UNKNOWN | false |
+| 5 | null | null | null | null | null | UNKNOWN | false |
+| 6 | null | null | null | null | null | UNKNOWN | false |
+
+> 本表为脚本侧结果，未使用 §6.1 Human 侧样本表回填；`question_id_expected` 与 `question_id_onchain` 的 7/7 相等仅作三值比对的部分证据，不能替代 `observed`。
 
 ## 7. Preparation 批量
 
