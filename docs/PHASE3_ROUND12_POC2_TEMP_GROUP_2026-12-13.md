@@ -11,6 +11,7 @@
 ## 1. 结果摘要
 
 - 执行状态：**success (Gamma script PASS; Human table PASS)**
+- 定稿状态：**可定稿**（P2-1 语义边界句已补）。
 - **POC-2-R1（2026-12-13）**：脚本侧 Gamma 已 PASS（count=7，逐条 `closed=true`，本地代理 `127.0.0.1:7897`）；questionID 三值 7/7；新增链上请求 0；`negRisk` 实际值与指令样本表差异见 §6.2。
 - RPC host：`https://polygon-mainnet.g.alchemy.com`（不含密钥）
 - 公共 fallback 允许：`False`（POC-2 全程 Alchemy）
@@ -19,6 +20,7 @@
 - CTF `eth_getCode` 字节长度：`15007`
 - event `startDate` 块 `S`：`75229300`
 - 请求总数：`286`（Preparation `50`，Resolution `14`）
+- 请求口径：`286 = eth_getLogs 64（Preparation 50 + Resolution 14）+ 222（S 与 7 个子市场 closedTime 的时间戳二分定位、health、getCode）。222 未留逐条台账，属定位/健康检查类，非扫描。`
 
 ## 2. 样本表（7 个子市场）
 
@@ -46,6 +48,8 @@
 | 5 | 75430576 | 75430576 | `0x4f8477f6d7d342a511244d7bdb51b2f31d93fe4c3d1d67ba5b2c349444f41080` | 8 | `[0, 1]` | 1 | False | False |
 | 6 | 75430603 | 75430603 | `0x3cab38cc61e036f9bdf6bd090d3c3c013c376660d7ee17a98e617becd5295efb` | 0 | `[0, 1]` | 1 | False | False |
 
+> 7 个分母值原始调用见 `09_payoutDenominator.json`（本轮 7 次 eth_call）。
+
 ## 4. group_map.json
 
 ```json
@@ -57,7 +61,7 @@
     "lo": null,
     "hi": 70,
     "condition_id": "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5",
-    "question_id": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3000",
+    "question_id_expected": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3000",
     "payout_numerators": [
       0,
       1
@@ -80,7 +84,8 @@
       "0",
       "1"
     ],
-    "gamma_match": null
+    "question_id_observed": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3000",
+    "question_id_match": true
   },
   {
     "index": 1,
@@ -89,7 +94,7 @@
     "lo": 71,
     "hi": 72,
     "condition_id": "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36",
-    "question_id": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3001",
+    "question_id_expected": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3001",
     "payout_numerators": [
       0,
       1
@@ -112,7 +117,8 @@
       "0",
       "1"
     ],
-    "gamma_match": null
+    "question_id_observed": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3001",
+    "question_id_match": true
   },
   {
     "index": 2,
@@ -121,7 +127,7 @@
     "lo": 73,
     "hi": 74,
     "condition_id": "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3",
-    "question_id": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3002",
+    "question_id_expected": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3002",
     "payout_numerators": [
       0,
       1
@@ -144,7 +150,8 @@
       "0",
       "1"
     ],
-    "gamma_match": null
+    "question_id_observed": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3002",
+    "question_id_match": true
   },
   {
     "index": 3,
@@ -153,7 +160,7 @@
     "lo": 75,
     "hi": 76,
     "condition_id": "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3",
-    "question_id": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3003",
+    "question_id_expected": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3003",
     "payout_numerators": [
       1,
       0
@@ -176,7 +183,8 @@
       "1",
       "0"
     ],
-    "gamma_match": null
+    "question_id_observed": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3003",
+    "question_id_match": true
   },
   {
     "index": 4,
@@ -185,7 +193,7 @@
     "lo": 77,
     "hi": 78,
     "condition_id": "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39",
-    "question_id": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3004",
+    "question_id_expected": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3004",
     "payout_numerators": [
       0,
       1
@@ -208,7 +216,8 @@
       "0",
       "1"
     ],
-    "gamma_match": null
+    "question_id_observed": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3004",
+    "question_id_match": true
   },
   {
     "index": 5,
@@ -217,7 +226,7 @@
     "lo": 79,
     "hi": 80,
     "condition_id": "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a",
-    "question_id": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3005",
+    "question_id_expected": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3005",
     "payout_numerators": [
       0,
       1
@@ -240,7 +249,8 @@
       "0",
       "1"
     ],
-    "gamma_match": null
+    "question_id_observed": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3005",
+    "question_id_match": true
   },
   {
     "index": 6,
@@ -249,7 +259,7 @@
     "lo": 81,
     "hi": null,
     "condition_id": "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79",
-    "question_id": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3006",
+    "question_id_expected": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3006",
     "payout_numerators": [
       0,
       1
@@ -272,7 +282,8 @@
       "0",
       "1"
     ],
-    "gamma_match": null
+    "question_id_observed": "0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3006",
+    "question_id_match": true
   }
 ]
 ```
@@ -285,6 +296,11 @@
 | 唯一性（恰 1 个 YES winner） | **PASS** | yes_count=1, all_no=True |
 | 互斥完备（区间连续无缝隙） | **PASS** | contiguous 70..81+ |
 | 一致性（链上 winner ↔ Gamma） | **PASS** | script=PASS (POC-2-R1); human_table=PASS |
+
+> 本组不变量验证的是 index→payout 的链上事实与 Gamma 区间标签的一致性，**不构成对温度源（观测站/取整/时区）的口径验证**；温度真值对账须由独立气象源样本另行完成。
+
+`ConditionResolution` 只携带 `conditionId` / `oracle` / `questionId` / `payoutNumerators`，**不含温度数值，也不含区间边界**。「index 3 = `75-76°F`」这一语义标签来自 Gamma。若不声明该边界，下游（尤其 FC / 定价链路）容易把「组映射 PASS」读成「温度口径已验证」。
+
 
 ## 6. Gamma 对账
 
@@ -360,9 +376,12 @@
 ## 9. 原始样本
 
 - `docs/samples/poc2/nyc-2025-08-19/`（按步骤命名）
+- 原 `06_group_map.json` 与 `group_map.json` 字节相同，已去重保留后者；`11_gamma_map.json` 已重命名为 `11_gamma_notrun.json`（含首轮 ERROR 占位说明）。
+- 分母原始调用：`09_payoutDenominator.json`（7 次 eth_call，全为 1）。
 
 ## 10. 边界
 
+- 本组不变量验证的是 index→payout 的链上事实与 Gamma 区间标签的一致性，**不构成对温度源（观测站/取整/时区）的口径验证**；温度真值对账须由独立气象源样本另行完成。
 - 只读 RPC / Gamma；无交易、无签名、无私钥、无 PG 写入；不含凭据。
 - T12-08 红线不变：赢家唯一合法来源仍是 CLOB `winner` / v2 `final_price`；链上 payouts 不升格为赢家权威。
 - POC-3 须独立设计；本报告一致性不构成 POC-3 结论。

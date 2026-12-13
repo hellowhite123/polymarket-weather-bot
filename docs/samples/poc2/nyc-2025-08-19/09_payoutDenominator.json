@@ -1,0 +1,58 @@
+{
+  "method": "eth_call",
+  "function": "payoutDenominator(bytes32)",
+  "selector": "0xdd34de67",
+  "endpoint": "POLYGON_RPC_URL",
+  "requests": 7,
+  "results": [
+    {
+      "index": 0,
+      "condition_id": "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5",
+      "raw": "0x0000000000000000000000000000000000000000000000000000000000000001",
+      "denominator": 1,
+      "error": null
+    },
+    {
+      "index": 1,
+      "condition_id": "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36",
+      "raw": "0x0000000000000000000000000000000000000000000000000000000000000001",
+      "denominator": 1,
+      "error": null
+    },
+    {
+      "index": 2,
+      "condition_id": "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3",
+      "raw": "0x0000000000000000000000000000000000000000000000000000000000000001",
+      "denominator": 1,
+      "error": null
+    },
+    {
+      "index": 3,
+      "condition_id": "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3",
+      "raw": "0x0000000000000000000000000000000000000000000000000000000000000001",
+      "denominator": 1,
+      "error": null
+    },
+    {
+      "index": 4,
+      "condition_id": "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39",
+      "raw": "0x0000000000000000000000000000000000000000000000000000000000000001",
+      "denominator": 1,
+      "error": null
+    },
+    {
+      "index": 5,
+      "condition_id": "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a",
+      "raw": "0x0000000000000000000000000000000000000000000000000000000000000001",
+      "denominator": 1,
+      "error": null
+    },
+    {
+      "index": 6,
+      "condition_id": "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79",
+      "raw": "0x0000000000000000000000000000000000000000000000000000000000000001",
+      "denominator": 1,
+      "error": null
+    }
+  ]
+}
