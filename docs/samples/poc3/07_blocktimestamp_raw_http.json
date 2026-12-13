@@ -1,0 +1,100 @@
+{
+  "purpose": "P3-2 (E1): capture bare HTTP bodies to prove blockTimestamp is a native eth_getLogs field, not script-normalized",
+  "date": "2026-12-13",
+  "sample": "A resolution log (known hit), 10-block window",
+  "condition_id": "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+  "window": [
+    81662288,
+    81662297
+  ],
+  "requests_count": 2,
+  "note": "These 2 requests are addendum evidence, separate from the 84 E2/E3 experiment requests; no E1 sample file was modified.",
+  "results": [
+    {
+      "endpoint": "primary",
+      "host": "polygon-mainnet.g.alchemy.com",
+      "method": "eth_getLogs",
+      "request_payload": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "eth_getLogs",
+        "params": [
+          {
+            "fromBlock": "0x4de1150",
+            "toBlock": "0x4de1159",
+            "address": "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045",
+            "topics": [
+              "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+              "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2"
+            ]
+          }
+        ]
+      },
+      "http_status": 200,
+      "content_type": "application/json",
+      "response_body_raw": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[{\"address\":\"0x4d97dcd97ec945f40cf65f87097ace5ea0476045\",\"topics\":[\"0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894\",\"0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2\",\"0x0000000000000000000000006a9d222616c90fca5754cd1333cfd9b7fb6a4f74\",\"0x87e758aa008b6f51d1e23ad82a9d6b32e19f8669c1f55385873d34612cd58aaf\"],\"data\":\"0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001\",\"blockNumber\":\"0x4de1150\",\"transactionHash\":\"0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264\",\"transactionIndex\":\"0x94\",\"blockHash\":\"0xf5b262abe8d5cb03b67573ed0d4d82a8eddbfacc6f2907e483ff0231f3a385c9\",\"blockTimestamp\":\"0x69685284\",\"logIndex\":\"0x733\",\"removed\":false}]}\n",
+      "parsed": {
+        "count": 1,
+        "log_keys": [
+          "address",
+          "blockHash",
+          "blockNumber",
+          "blockTimestamp",
+          "data",
+          "logIndex",
+          "removed",
+          "topics",
+          "transactionHash",
+          "transactionIndex"
+        ],
+        "blockTimestamp": "0x69685284",
+        "blockNumber": "0x4de1150",
+        "transactionHash": "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264",
+        "logIndex": "0x733"
+      }
+    },
+    {
+      "endpoint": "secondary",
+      "host": "polygon.drpc.org",
+      "method": "eth_getLogs",
+      "request_payload": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "eth_getLogs",
+        "params": [
+          {
+            "fromBlock": "0x4de1150",
+            "toBlock": "0x4de1159",
+            "address": "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045",
+            "topics": [
+              "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+              "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2"
+            ]
+          }
+        ]
+      },
+      "http_status": 200,
+      "content_type": "application/json",
+      "response_body_raw": "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":[{\"address\":\"0x4d97dcd97ec945f40cf65f87097ace5ea0476045\",\"topics\":[\"0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894\",\"0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2\",\"0x0000000000000000000000006a9d222616c90fca5754cd1333cfd9b7fb6a4f74\",\"0x87e758aa008b6f51d1e23ad82a9d6b32e19f8669c1f55385873d34612cd58aaf\"],\"data\":\"0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001\",\"blockNumber\":\"0x4de1150\",\"transactionHash\":\"0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264\",\"transactionIndex\":\"0x94\",\"blockHash\":\"0xf5b262abe8d5cb03b67573ed0d4d82a8eddbfacc6f2907e483ff0231f3a385c9\",\"blockTimestamp\":\"0x69685284\",\"logIndex\":\"0x733\",\"removed\":false}]}",
+      "parsed": {
+        "count": 1,
+        "log_keys": [
+          "address",
+          "blockHash",
+          "blockNumber",
+          "blockTimestamp",
+          "data",
+          "logIndex",
+          "removed",
+          "topics",
+          "transactionHash",
+          "transactionIndex"
+        ],
+        "blockTimestamp": "0x69685284",
+        "blockNumber": "0x4de1150",
+        "transactionHash": "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264",
+        "logIndex": "0x733"
+      }
+    }
+  ]
+}

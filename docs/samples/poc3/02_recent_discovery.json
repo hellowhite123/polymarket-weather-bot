@@ -1,0 +1,62 @@
+{
+  "M": {
+    "conditionId": "0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e",
+    "blockNumber": 98963535,
+    "tx": "0x48ac51a3521bc55fcad96ff7da3cbaed93f0eabc0df851f4373f7f5155140a17",
+    "logIndex": 128,
+    "depth": 330,
+    "head": 98963865,
+    "log": {
+      "address": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+      "topics": [
+        "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+        "0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e",
+        "0x00000000000000000000000065070be91477460d8a7aeeb94ef92fe056c2f2a7",
+        "0xa353ad061e2627e075fdd6c7a0e9c5e506279bcdfec8df8e6d438ecce195d231"
+      ],
+      "data": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000",
+      "blockNumber": "0x5e6104f",
+      "transactionHash": "0x48ac51a3521bc55fcad96ff7da3cbaed93f0eabc0df851f4373f7f5155140a17",
+      "transactionIndex": "0x7",
+      "blockHash": "0xb28ce8a803184d54c591b8fca7ed47bf080a85b29d9d99a4c3f1c924e54b3438",
+      "blockTimestamp": "0x6b1e5862",
+      "logIndex": "0x80",
+      "removed": false
+    },
+    "fingerprint": "0x5bf8c0bdddd72f2bfaba1978cf24a215cd36e1a0bc186e6040251abe4443ca4a"
+  },
+  "discovery": {
+    "head": 98963865,
+    "requests": 34,
+    "stages": [
+      {
+        "stage": "head-300",
+        "from": 98963565,
+        "to": 98963865,
+        "windows": 31,
+        "hits": 0,
+        "hit_window": null
+      },
+      {
+        "stage": "head-1000",
+        "from": 98962865,
+        "to": 98963564,
+        "windows": 3,
+        "hits": 1,
+        "hit_window": [
+          98963535,
+          98963544
+        ]
+      }
+    ]
+  },
+  "selection": {
+    "rule": "scan 10-block windows downward; first hit stage/window wins; pick max (blockNumber, logIndex) among logs whose conditionId is not in the used set; stop on hit",
+    "excluded_condition_ids": 9,
+    "stages_scanned": [
+      "head-300",
+      "head-1000"
+    ],
+    "hit_stage": "head-1000"
+  }
+}

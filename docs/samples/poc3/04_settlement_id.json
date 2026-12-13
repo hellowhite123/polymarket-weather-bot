@@ -1,0 +1,557 @@
+{
+  "observations": [
+    {
+      "code": "A",
+      "source": "E1-primary",
+      "condition_id": "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+      "block": 81662288,
+      "settlement_id": "0xda62e698d23aa894671748ce4e2fc9c00df46d197bc8b64626b6f9ff4cdeac14",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264",
+        "log_index": 1843,
+        "condition_id_lower": "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264|1843|0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "A",
+      "source": "E1-secondary",
+      "condition_id": "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+      "block": 81662288,
+      "settlement_id": "0xda62e698d23aa894671748ce4e2fc9c00df46d197bc8b64626b6f9ff4cdeac14",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264",
+        "log_index": 1843,
+        "condition_id_lower": "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264|1843|0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "B",
+      "source": "E1-primary",
+      "condition_id": "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c",
+      "block": 66960333,
+      "settlement_id": "0x83dc2cd8c01cfe636c59862b1ef95b2134fa5a97691ce65ab9ffc4a9793c9d4a",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x97900375ed9bea9b9ebf43ff513ffc2f7628a999df2cf0db8130b681216e2500",
+        "log_index": 15,
+        "condition_id_lower": "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x97900375ed9bea9b9ebf43ff513ffc2f7628a999df2cf0db8130b681216e2500|15|0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "B",
+      "source": "E1-secondary",
+      "condition_id": "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c",
+      "block": 66960333,
+      "settlement_id": "0x83dc2cd8c01cfe636c59862b1ef95b2134fa5a97691ce65ab9ffc4a9793c9d4a",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x97900375ed9bea9b9ebf43ff513ffc2f7628a999df2cf0db8130b681216e2500",
+        "log_index": 15,
+        "condition_id_lower": "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x97900375ed9bea9b9ebf43ff513ffc2f7628a999df2cf0db8130b681216e2500|15|0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "C0",
+      "source": "E1-primary",
+      "condition_id": "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5",
+      "block": 75406861,
+      "settlement_id": "0x9610c52289b920d6a6d4ab626c1c5cae680dfd1d87d9d957349b59c7140110a9",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0xbc2ef37a4f3d05439073c83d757997d2f231d637e3c5bb68fb82482cfb5c12db",
+        "log_index": 2,
+        "condition_id_lower": "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0xbc2ef37a4f3d05439073c83d757997d2f231d637e3c5bb68fb82482cfb5c12db|2|0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "C0",
+      "source": "E1-secondary",
+      "condition_id": "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5",
+      "block": 75406861,
+      "settlement_id": "0x9610c52289b920d6a6d4ab626c1c5cae680dfd1d87d9d957349b59c7140110a9",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0xbc2ef37a4f3d05439073c83d757997d2f231d637e3c5bb68fb82482cfb5c12db",
+        "log_index": 2,
+        "condition_id_lower": "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0xbc2ef37a4f3d05439073c83d757997d2f231d637e3c5bb68fb82482cfb5c12db|2|0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "C1",
+      "source": "E1-primary",
+      "condition_id": "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36",
+      "block": 75408636,
+      "settlement_id": "0x70c8e488d93373ef16d4c404b4d4e5125512a1f8325439cdea5f0a51ff2dad12",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0xb1a95e1626c6d0d3a15d14a598317c21f4e09f8ed52bc56d2e89cbf7127f1d05",
+        "log_index": 16,
+        "condition_id_lower": "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0xb1a95e1626c6d0d3a15d14a598317c21f4e09f8ed52bc56d2e89cbf7127f1d05|16|0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "C1",
+      "source": "E1-secondary",
+      "condition_id": "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36",
+      "block": 75408636,
+      "settlement_id": "0x70c8e488d93373ef16d4c404b4d4e5125512a1f8325439cdea5f0a51ff2dad12",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0xb1a95e1626c6d0d3a15d14a598317c21f4e09f8ed52bc56d2e89cbf7127f1d05",
+        "log_index": 16,
+        "condition_id_lower": "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0xb1a95e1626c6d0d3a15d14a598317c21f4e09f8ed52bc56d2e89cbf7127f1d05|16|0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "C2",
+      "source": "E1-primary",
+      "condition_id": "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3",
+      "block": 75410231,
+      "settlement_id": "0x8394b1ed4d4b457a4785af4517dd6d1842599fd17b604936f92bced7af115ba6",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x755ea8cd61877ed2c0261bdbd4be54679f482d1a2384c3637252a912f9c82a56",
+        "log_index": 18,
+        "condition_id_lower": "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x755ea8cd61877ed2c0261bdbd4be54679f482d1a2384c3637252a912f9c82a56|18|0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "C2",
+      "source": "E1-secondary",
+      "condition_id": "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3",
+      "block": 75410231,
+      "settlement_id": "0x8394b1ed4d4b457a4785af4517dd6d1842599fd17b604936f92bced7af115ba6",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x755ea8cd61877ed2c0261bdbd4be54679f482d1a2384c3637252a912f9c82a56",
+        "log_index": 18,
+        "condition_id_lower": "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x755ea8cd61877ed2c0261bdbd4be54679f482d1a2384c3637252a912f9c82a56|18|0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "C3",
+      "source": "E1-primary",
+      "condition_id": "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3",
+      "block": 75430576,
+      "settlement_id": "0x4df6df8889e1c6629ff60e9f6a2a868c23d6ed24a69c1eb5a9929199a2f56113",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0xae390e409af32b751fcc447b7fed72849c017c5378993a47f0d8c47c21ed5ccc",
+        "log_index": 12,
+        "condition_id_lower": "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          1,
+          0
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0xae390e409af32b751fcc447b7fed72849c017c5378993a47f0d8c47c21ed5ccc|12|0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3|2|1,0",
+      "verdict": "OK"
+    },
+    {
+      "code": "C3",
+      "source": "E1-secondary",
+      "condition_id": "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3",
+      "block": 75430576,
+      "settlement_id": "0x4df6df8889e1c6629ff60e9f6a2a868c23d6ed24a69c1eb5a9929199a2f56113",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0xae390e409af32b751fcc447b7fed72849c017c5378993a47f0d8c47c21ed5ccc",
+        "log_index": 12,
+        "condition_id_lower": "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          1,
+          0
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0xae390e409af32b751fcc447b7fed72849c017c5378993a47f0d8c47c21ed5ccc|12|0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3|2|1,0",
+      "verdict": "OK"
+    },
+    {
+      "code": "C4",
+      "source": "E1-primary",
+      "condition_id": "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39",
+      "block": 75430547,
+      "settlement_id": "0x84a766234cb6fc067af87fcfa8baaa068da9953f689a14758342a82410768654",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x09ef9f41800508b51b3876ef9cef831bd3771110f61fcc9f546e9ee1a605d170",
+        "log_index": 2,
+        "condition_id_lower": "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x09ef9f41800508b51b3876ef9cef831bd3771110f61fcc9f546e9ee1a605d170|2|0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "C4",
+      "source": "E1-secondary",
+      "condition_id": "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39",
+      "block": 75430547,
+      "settlement_id": "0x84a766234cb6fc067af87fcfa8baaa068da9953f689a14758342a82410768654",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x09ef9f41800508b51b3876ef9cef831bd3771110f61fcc9f546e9ee1a605d170",
+        "log_index": 2,
+        "condition_id_lower": "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x09ef9f41800508b51b3876ef9cef831bd3771110f61fcc9f546e9ee1a605d170|2|0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "C5",
+      "source": "E1-primary",
+      "condition_id": "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a",
+      "block": 75430576,
+      "settlement_id": "0x60986a6f0457ce5f20b2261816161741d7d8d479e648e7dca6a12d52d983fd06",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x4f8477f6d7d342a511244d7bdb51b2f31d93fe4c3d1d67ba5b2c349444f41080",
+        "log_index": 8,
+        "condition_id_lower": "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x4f8477f6d7d342a511244d7bdb51b2f31d93fe4c3d1d67ba5b2c349444f41080|8|0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "C5",
+      "source": "E1-secondary",
+      "condition_id": "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a",
+      "block": 75430576,
+      "settlement_id": "0x60986a6f0457ce5f20b2261816161741d7d8d479e648e7dca6a12d52d983fd06",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x4f8477f6d7d342a511244d7bdb51b2f31d93fe4c3d1d67ba5b2c349444f41080",
+        "log_index": 8,
+        "condition_id_lower": "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x4f8477f6d7d342a511244d7bdb51b2f31d93fe4c3d1d67ba5b2c349444f41080|8|0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "C6",
+      "source": "E1-primary",
+      "condition_id": "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79",
+      "block": 75430603,
+      "settlement_id": "0x02a570e8794025fccf3d3676c48e39bc5e25b26dccdfce14d7d81dd13d6ebbbf",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x3cab38cc61e036f9bdf6bd090d3c3c013c376660d7ee17a98e617becd5295efb",
+        "log_index": 0,
+        "condition_id_lower": "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x3cab38cc61e036f9bdf6bd090d3c3c013c376660d7ee17a98e617becd5295efb|0|0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "C6",
+      "source": "E1-secondary",
+      "condition_id": "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79",
+      "block": 75430603,
+      "settlement_id": "0x02a570e8794025fccf3d3676c48e39bc5e25b26dccdfce14d7d81dd13d6ebbbf",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x3cab38cc61e036f9bdf6bd090d3c3c013c376660d7ee17a98e617becd5295efb",
+        "log_index": 0,
+        "condition_id_lower": "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x3cab38cc61e036f9bdf6bd090d3c3c013c376660d7ee17a98e617becd5295efb|0|0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79|2|0,1",
+      "verdict": "OK"
+    },
+    {
+      "code": "E2-0",
+      "source": "E2",
+      "condition_id": "0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e",
+      "block": 98963535,
+      "settlement_id": "0x9c769228424fdaa791a7be6fd4835fe61c79094f20cc1b062812d5a938a023b8",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x48ac51a3521bc55fcad96ff7da3cbaed93f0eabc0df851f4373f7f5155140a17",
+        "log_index": 128,
+        "condition_id_lower": "0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          1,
+          0
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x48ac51a3521bc55fcad96ff7da3cbaed93f0eabc0df851f4373f7f5155140a17|128|0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e|2|1,0",
+      "verdict": "OK"
+    },
+    {
+      "code": "E2-1",
+      "source": "E2",
+      "condition_id": "0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e",
+      "block": 98963535,
+      "settlement_id": "0x9c769228424fdaa791a7be6fd4835fe61c79094f20cc1b062812d5a938a023b8",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x48ac51a3521bc55fcad96ff7da3cbaed93f0eabc0df851f4373f7f5155140a17",
+        "log_index": 128,
+        "condition_id_lower": "0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          1,
+          0
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x48ac51a3521bc55fcad96ff7da3cbaed93f0eabc0df851f4373f7f5155140a17|128|0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e|2|1,0",
+      "verdict": "OK"
+    },
+    {
+      "code": "E2-2",
+      "source": "E2",
+      "condition_id": "0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e",
+      "block": 98963535,
+      "settlement_id": "0x9c769228424fdaa791a7be6fd4835fe61c79094f20cc1b062812d5a938a023b8",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x48ac51a3521bc55fcad96ff7da3cbaed93f0eabc0df851f4373f7f5155140a17",
+        "log_index": 128,
+        "condition_id_lower": "0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          1,
+          0
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x48ac51a3521bc55fcad96ff7da3cbaed93f0eabc0df851f4373f7f5155140a17|128|0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e|2|1,0",
+      "verdict": "OK"
+    },
+    {
+      "code": "E2-3",
+      "source": "E2",
+      "condition_id": "0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e",
+      "block": 98963535,
+      "settlement_id": "0x9c769228424fdaa791a7be6fd4835fe61c79094f20cc1b062812d5a938a023b8",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x48ac51a3521bc55fcad96ff7da3cbaed93f0eabc0df851f4373f7f5155140a17",
+        "log_index": 128,
+        "condition_id_lower": "0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          1,
+          0
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x48ac51a3521bc55fcad96ff7da3cbaed93f0eabc0df851f4373f7f5155140a17|128|0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e|2|1,0",
+      "verdict": "OK"
+    },
+    {
+      "code": "E2-4",
+      "source": "E2",
+      "condition_id": "0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e",
+      "block": 98963535,
+      "settlement_id": "0x9c769228424fdaa791a7be6fd4835fe61c79094f20cc1b062812d5a938a023b8",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x48ac51a3521bc55fcad96ff7da3cbaed93f0eabc0df851f4373f7f5155140a17",
+        "log_index": 128,
+        "condition_id_lower": "0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          1,
+          0
+        ]
+      },
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x48ac51a3521bc55fcad96ff7da3cbaed93f0eabc0df851f4373f7f5155140a17|128|0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e|2|1,0",
+      "verdict": "OK"
+    }
+  ],
+  "groups": {
+    "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2": [
+      true,
+      [
+        "0xda62e698d23aa894671748ce4e2fc9c00df46d197bc8b64626b6f9ff4cdeac14"
+      ]
+    ],
+    "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c": [
+      true,
+      [
+        "0x83dc2cd8c01cfe636c59862b1ef95b2134fa5a97691ce65ab9ffc4a9793c9d4a"
+      ]
+    ],
+    "0x258093b2a8f64a0ca643d559df8cdabdb8c38d0af655b8c0e8db6c4b1f4d06b5": [
+      true,
+      [
+        "0x9610c52289b920d6a6d4ab626c1c5cae680dfd1d87d9d957349b59c7140110a9"
+      ]
+    ],
+    "0xc86b87e156cc3c89c71aa5fec5753e1699a2027bd46fac988d8b74f16fa4fc36": [
+      true,
+      [
+        "0x70c8e488d93373ef16d4c404b4d4e5125512a1f8325439cdea5f0a51ff2dad12"
+      ]
+    ],
+    "0xa41f469d3d53fd4d014c85ef169e08c39a07acd7b40e33d203729630f9483fb3": [
+      true,
+      [
+        "0x8394b1ed4d4b457a4785af4517dd6d1842599fd17b604936f92bced7af115ba6"
+      ]
+    ],
+    "0x7ed96f3a7d743b4f9f852b960941d70ba5eaf2583973bd3ccb9dbddd2bb74dc3": [
+      true,
+      [
+        "0x4df6df8889e1c6629ff60e9f6a2a868c23d6ed24a69c1eb5a9929199a2f56113"
+      ]
+    ],
+    "0x721620ff5535692a071079899e6cd63a62eb82a51e08a94c9f018644643baf39": [
+      true,
+      [
+        "0x84a766234cb6fc067af87fcfa8baaa068da9953f689a14758342a82410768654"
+      ]
+    ],
+    "0x206e720d2b061087c939039a47be99e7b70592ad6a42a1796d5e500c5fca863a": [
+      true,
+      [
+        "0x60986a6f0457ce5f20b2261816161741d7d8d479e648e7dca6a12d52d983fd06"
+      ]
+    ],
+    "0x312e97e44170266917ba169109bc825a3e427b46ead3e53c50d7b4d83fe96d79": [
+      true,
+      [
+        "0x02a570e8794025fccf3d3676c48e39bc5e25b26dccdfce14d7d81dd13d6ebbbf"
+      ]
+    ],
+    "0x32018ac6e226dbcf3154e78f6f834e381077a23bb412dc9d28f480613e34b21e": [
+      true,
+      [
+        "0x9c769228424fdaa791a7be6fd4835fe61c79094f20cc1b062812d5a938a023b8"
+      ]
+    ]
+  },
+  "verdict": "PASS",
+  "scope": {
+    "identity_level": "per-log",
+    "not": "per-condition settlement identity",
+    "rejudgement": "a re-judgement / second settlement of the same condition produces a second, different settlement_id",
+    "idempotency_warning": "using conditionId alone as the idempotency key would silently overwrite the earlier settlement_id",
+    "required": "maintain resolution_count per conditionId and alert when count > 1"
+  }
+}

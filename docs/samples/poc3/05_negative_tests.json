@@ -1,0 +1,147 @@
+{
+  "base_settlement_id": "0xda62e698d23aa894671748ce4e2fc9c00df46d197bc8b64626b6f9ff4cdeac14",
+  "base_components": {
+    "platform": "polygon-mainnet",
+    "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+    "tx_hash_lower": "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264",
+    "log_index": 1843,
+    "condition_id_lower": "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+    "outcome_slot_count": 2,
+    "payout_numerators": [
+      0,
+      1
+    ]
+  },
+  "variants": [
+    {
+      "name": "payout_numerators [0,1]->[1,0]",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264",
+        "log_index": 1843,
+        "condition_id_lower": "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          1,
+          0
+        ]
+      },
+      "settlement_id": "0x73c678cb8efbe7b9466998030d66185cdf5371a6d2f7f899a75147aa61303b36",
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264|1843|0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2|2|1,0",
+      "case_id": 1,
+      "changed_components": [
+        "payout_numerators"
+      ],
+      "only_one_component_changed": true
+    },
+    {
+      "name": "log_index +1",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264",
+        "log_index": 1844,
+        "condition_id_lower": "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "settlement_id": "0x40e6566fbcd63cc1238bf7ac876890119b98dc8843ff2b1dff87913e6e6ec911",
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264|1844|0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2|2|0,1",
+      "case_id": 2,
+      "changed_components": [
+        "log_index"
+      ],
+      "only_one_component_changed": true
+    },
+    {
+      "name": "condition_id b2->b3",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264",
+        "log_index": 1843,
+        "condition_id_lower": "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b3",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "settlement_id": "0x5e0c8ddf340c6ed0125daff0eae782b60966b5a9c9ea13b3019380927a959e83",
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264|1843|0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b3|2|0,1",
+      "case_id": 3,
+      "changed_components": [
+        "condition_id_lower"
+      ],
+      "only_one_component_changed": true
+    },
+    {
+      "name": "tx_hash last char",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17260",
+        "log_index": 1843,
+        "condition_id_lower": "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+        "outcome_slot_count": 2,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "settlement_id": "0xa3d361433abd525b2d4e79f044fff8239c7cf257d6586befdbebb0fcff61213b",
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17260|1843|0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2|2|0,1",
+      "case_id": 4,
+      "changed_components": [
+        "tx_hash_lower"
+      ],
+      "only_one_component_changed": true
+    },
+    {
+      "name": "outcome_slot_count 2->3",
+      "components": {
+        "platform": "polygon-mainnet",
+        "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+        "tx_hash_lower": "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264",
+        "log_index": 1843,
+        "condition_id_lower": "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+        "outcome_slot_count": 3,
+        "payout_numerators": [
+          0,
+          1
+        ]
+      },
+      "settlement_id": "0xe607346200f6135eb6b8171760b549684bdf984e7b1e9594d07effa416202ebf",
+      "preimage": "polygon-mainnet|0x4d97dcd97ec945f40cf65f87097ace5ea0476045|0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264|1843|0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2|3|0,1",
+      "case_id": 5,
+      "changed_components": [
+        "outcome_slot_count"
+      ],
+      "only_one_component_changed": true
+    }
+  ],
+  "all_distinct": true,
+  "variants_pairwise_distinct": true,
+  "verdict": "PASS",
+  "base_case": {
+    "case_id": 0,
+    "label": "base",
+    "components": {
+      "platform": "polygon-mainnet",
+      "ctf_address_lower": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+      "tx_hash_lower": "0x0b34b752e75c00013bbc42429a46411a2b5b639c1d0c086146249ed662f17264",
+      "log_index": 1843,
+      "condition_id_lower": "0xe6508d867d153a268bdab732aa8abc8cc57e652d28a23aa042da40895bf031b2",
+      "outcome_slot_count": 2,
+      "payout_numerators": [
+        0,
+        1
+      ]
+    }
+  },
+  "all_only_one_component": true
+}
