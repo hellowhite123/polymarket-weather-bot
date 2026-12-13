@@ -411,6 +411,9 @@ async def main() -> int:
             c3 = dict(base); c3["condition_id_lower"] = base["condition_id_lower"][:-1] + "3"; add("condition_id b2->b3", c3)
             c4 = dict(base); c4["tx_hash_lower"] = base["tx_hash_lower"][:-1] + ("0" if base["tx_hash_lower"][-1] != "0" else "1"); add("tx_hash last char", c4)
             c5 = dict(base); c5["outcome_slot_count"] = base["outcome_slot_count"] + 1; add("outcome_slot_count 2->3", c5)
+            for v, lab in zip(variants, ["payout_flip", "logindex_plus1", "conditionid_lastchar",
+                                        "txhash_lastchar", "slotcount_plus1"]):
+                v["label"] = lab
             all_ids = [base_sid] + [v["settlement_id"] for v in variants]
             distinct = len(set(all_ids)) == len(all_ids)
             pairwise = len({v["settlement_id"] for v in variants}) == len(variants)

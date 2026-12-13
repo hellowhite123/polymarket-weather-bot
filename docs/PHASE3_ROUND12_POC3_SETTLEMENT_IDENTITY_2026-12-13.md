@@ -11,7 +11,7 @@
 - E3 正向稳定性：**PASS**（23 次观测 / 10 个 conditionId 组）
 - E3 负向敏感性：**PASS**（5 个单点扰动）
 - 二次结算检测器：**single_resolution**（A/B/C0~C6）
-- `settlement_id` 范围：**per-log 身份**，非 per-condition 结算身份；改判会产生第二个 id，须以 `resolution_count` 维护并告警。
+- `settlement_id` 范围：**结算动作身份（per-log）**，非市场结算结果身份；改判会产生第二个 id，须持久化 `resolution_count` / `settlement_id_set` / `baseline` 并告警。
 - 请求总数：实验 `84`（E2/E3）+ P3-2 裸 body 补证 `2` = **`86`**；实验分项 `{'eth_blockNumber': 30, 'getLogs': 44, 'eth_call': 10, 'getBlockByNumber': 0, 'retry': 0}`；按端点 `primary 74 / secondary 10`。
 
 ## 2. 样本 M 的识别
@@ -55,8 +55,6 @@ settlement_id = keccak256("polygon-mainnet|" + ctf_lower + "|" + tx_lower + "|" 
 
 > reorg 后同一交易可被重打包进不同块，块号与块哈希不稳定；而 `txHash` 内容寻址（同内容同哈希）、`logIndex` 在 tx 内有序稳定，二者足以定位。
 
-**范围界定**：`settlement_id` 是 **per-log 身份**，不是 per-condition 结算身份。若同一 `conditionId` 发生改判 / 二次结算，会产生**两个不同的 `settlement_id`**；若以 `conditionId` 作幂等键，后一条会**静默覆盖**前一条。消费方必须同时维护 `resolution_count`，并在 `>1` 时告警，不能把 `settlement_id` 当作 condition 级唯一键。
-
 ### 5.1 正向稳定性
 
 - 观测：E1 9 条 × 2 端点 = 18 + E2 5 = `23` 次。
@@ -75,6 +73,43 @@ settlement_id = keccak256("polygon-mainnet|" + ctf_lower + "|" + tx_lower + "|" 
 | 3 | `condition_id 末位 b2→b3` | `0x5e0c8ddf340c6ed0125daff0eae782b60966b5a9c9ea13b3019380927a959e83` | 不同 |
 | 4 | `tx_hash 末位改一位` | `0xa3d361433abd525b2d4e79f044fff8239c7cf257d6586befdbebb0fcff61213b` | 不同 |
 | 5 | `outcome_slot_count 2→3` | `0xe607346200f6135eb6b8171760b549684bdf984e7b1e9594d07effa416202ebf` | 不同 |
+
+### 5.3 适用范围：`settlement_id` 是「结算动作」身份，不是「市场结算结果」身份
+
+- `settlement_id` 唯一标识**一条** `ConditionResolution` 日志所代表的结算动作。
+- 同一 `conditionId` 若发生二次结算（UMA 改判、oracle 重报、条件重定价后重新结算），会产生**两个不同的 `settlement_id`**。
+- 因此**不得**把 `settlement_id` 当作「该市场已结算」的布尔标识；其正确语义是「第 k 次结算的动作指纹」。
+- 本 PoC 未观测到真实二次结算案例（§6 全部 `single_resolution`），故该情形属**设计期断言**，不是本 PoC 的实测结论。
+
+### 5.4 下游幂等键选型（必须二选一并显式声明）
+
+| 幂等键 | 能否捕获改判 | 风险 |
+|---|---|---|
+| `settlement_id` | ✅ 数量由 1 变 2 即可触发 | 同一市场的逐次结算被当成独立事件，若下游做「一次性动作」（记账、发通知）可能重复执行 |
+| `conditionId` | ❌ 被后一次覆盖 | **静默丢失改判**，账目与告警同时失效 |
+
+**规定**：
+
+1. 凡以 `conditionId` 作幂等键的链路，**必须**同时持久化：
+   - `resolution_count`（该 `conditionId` 已观测到的 `ConditionResolution` 条数）
+   - `settlement_id_set`（已观测 id 集合）
+   - `baseline`（首次观测的 `settlement_id` + `payout_numerators`）
+2. 以下任一成立即**必须告警**：
+   - `resolution_count` 增大；
+   - 出现新 `settlement_id` 且其 `payout_numerators` 与 `baseline` 不同。
+3. 凡以 `settlement_id` 作幂等键的链路，必须把「同一 `conditionId` 的多次结算」建模为**同一结算实体的状态迁移**，而非多个独立实体，否则会重复记账。
+4. 两种情况都必须落 `baseline` 并在每次复查时比对差异。
+
+### 5.5 覆盖边界（不得外推）
+
+- **链**：仅 `polygon-mainnet`（`platform` 字段为字面量，不支持多链直接复用）。
+- **合约**：仅 CTF `0x4D97DCd97eC945f40cF65F87097ACe5EA0476045` 的 `ConditionResolution`。
+- **事件签名**：仅 `ConditionResolution(bytes32,address,bytes32,uint256,uint256[])`（topic0 `0xb44d84d3…`）。CTF 升级或出现签名变体须重新验证。
+- **不覆盖**：`ConditionPreparation`（无 payouts）、UMA 侧提案/争议事件、CLOB `winner` / v2 `final_price` 的结算语义（T12-08：赢家权威不在本规范内）。
+- **未证**：reorg 免疫性（E2 仅证明内容随链推进不变，见 §4 边界声明）。
+
+> **规范状态**：`DRAFT`（范围界定已按复审 POC3-REV-001 补齐，待复审确认与 Human 签发）。
+> 本规范为 `settlement_id` 的**定义与用法约束**，不构成任何赢家判定依据。
 
 ## 6. 二次结算检测器
 

@@ -236,5 +236,11 @@
     }
   ],
   "note": "CTF normal path settles a condition once; expected hit rate 0. logs is populated for every row (single or multi), so a hit is auditable without re-query.",
-  "source": "docs/samples/e1/02_raw_responses_主.json (E1, 511349d)"
+  "source": "docs/samples/e1/02_raw_responses_主.json (E1, 511349d)",
+  "backfill": {
+    "source": "docs/samples/e1/02_raw_responses_主.json",
+    "mode": "read-only from E1 raw; no re-query",
+    "rows_backfilled": 9,
+    "rows_with_logs": 9
+  }
 }
