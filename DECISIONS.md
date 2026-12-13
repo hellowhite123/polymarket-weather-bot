@@ -164,3 +164,44 @@
 - **Approved**: `APPROVED`（2026-12-08 Human 裁定结构 + 2026-12-12 伯森先生追认，指令 T-23）。独立复审由 WorkBuddy 执行。
 - **边界**: 本决策不改变 `LIVE = NO-GO`、`P0-02[R10]` 原状态、`P0-03[R10]` BLOCKED、`T12-08` P1/OPEN、Settlement Producer OFF；不产生任何 `VERIFIED` / `CLOSED`。
 - **依据**: `docs/PHASE3_INDUSTRIAL_GRADE_REVIEW_WORKBUDDY_2026-12-06.md` §10/§11/§11.6；`docs/PHASE3_ROUND11_T15_DOC_REVISION_2026-12-08.md` §2；`docs/PHASE3_ROUND11_T15_REVIEW_2026-12-08.md`（APPROVE）；T-23 指令（2026-12-12）。
+
+
+## 四、
+
+### DEC-0014 — 链上结算事件身份规范 v1（`chain_settlement_event_id`，APPROVED — 2026-12-13 审计方签发）
+
+- **签发日**：2026-12-13
+- **依据**：`2f2ee73` / `9b59e20` / `9fd7023`
+- **复审记录**：`docs/PHASE3_ROUND12_POC3_REVIEW_2026-12-13.md` §6.1 / §8
+
+标识（算法一字不改，仅改名）：
+
+```
+chain_settlement_event_id (cse_id) =
+  keccak256( platform | ctf_lower | tx_lower | log_index
+             | condition_id_lower | outcome_slot_count | payouts_csv )
+platform = "polygon-mainnet"
+ctf      = 0x4D97DCd97eC945f40cF65F87097ACe5EA0476045
+```
+
+不含 `blockNumber` / `blockHash`（reorg 后块号不稳定；`txHash` 内容寻址 + `logIndex` 稳定）。
+
+五条限定：
+
+1. 链：仅 Polygon mainnet。
+2. 事件：仅 CTF `ConditionResolution(bytes32,address,bytes32,uint256,uint256[])`（`0xb44d84d3…`）。
+3. 身份层级：per-log 结算动作身份，不是 per-condition 结算结果身份。
+4. 不裁定赢家：T12-08 不变。
+5. 命名：落地名 `chain_settlement_event_id`（`cse_id`）；`settlement_id` 专指 DEC-0012 账本标识（PMSET1），二者永久不得混用。
+
+与 DEC-0012 的分层（并存，不替代）：
+
+| 层 | 表 | 标识 |
+|---|---|---|
+| 账本层 | `settlements(account_id, condition_id)` | `settlement_id "stl-…"` |
+| 状态层 | `condition_resolutions(chain_id,protocol,cid)` | `+ settled_by_event_id` |
+| 证据层 | `condition_resolution_events`（追加式） | `chain_settlement_event_id` |
+
+改判链路：证据追加第 2 条 `cse_id` → 状态层同键比对 winner 不一致 → Conflict + Halt + 留证 → 人工冲正 → 账本层不产生第二笔。
+
+- **边界**：本决策为身份规范，不改变 DEC-0013 的边界，不改变 LIVE = NO-GO，不解除 P0-02[R10] / P0-03[R10] / T12-08 任何门禁，不构成任何实盘授权。

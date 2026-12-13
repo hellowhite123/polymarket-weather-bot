@@ -1,0 +1,9 @@
+{
+  "supersedes_scope_of": "04_settlement_id.json",
+  "reason": "DEC-0012 已用唯一索引 + Conflict + Halt 阻断覆盖，原 'silently overwrite' 表述不成立",
+  "corrected_statement": "per-log 键用于证据层留档；状态层改判走 Conflict + Halt；账本层不产生第二笔",
+  "naming_ruling": "settlement_id 专指 DEC-0012 账本标识；链上事件身份为 chain_settlement_event_id",
+  "authority": "docs/PHASE3_ROUND12_POC3_REVIEW_2026-12-13.md §6.1",
+  "date": "2026-12-13",
+  "does_not_modify": "04_settlement_id.json"
+}
