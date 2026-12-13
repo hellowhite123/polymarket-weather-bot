@@ -1,7 +1,7 @@
 # POC-2 — NYC 最高温组 outcome 映射（A 方案，单组先跑通）
 
 - **日期**：2026-12-13
-- **状态**：`FIXED_PENDING_REVIEW`（不判定 VERIFIED / CLOSED）
+- **状态**：`CLOSED`（审计方 2026-12-13 签发 `PASS / APPROVED`；本报告仅记录签发结论，不自行改判）
 - **总闸**：`LIVE = NO-GO`（不变）
 - **event slug**：`highest-temperature-in-nyc-on-august-19`
 - **event startDate**：`2025-08-15T09:04:19Z`
@@ -11,8 +11,8 @@
 ## 1. 结果摘要
 
 - 执行状态：**success (Gamma script PASS; Human table PASS)**
-- 定稿状态：**可定稿**（P2-1 语义边界句已补）。
-- **POC-2-R1（2026-12-13）**：脚本侧 Gamma 已 PASS（count=7，逐条 `closed=true`，本地代理 `127.0.0.1:7897`）；questionID 三值 7/7；新增链上请求 0；`negRisk` 实际值与指令样本表差异见 §6.2。
+- 定稿状态：**已签发**（审计方 2026-12-13，`PASS / APPROVED`，POC-2 结项）。
+- **POC-2-R1（2026-12-13）**：脚本侧 Gamma 已 PASS（count=7，逐条 `closed=true`，本地代理 `127.0.0.1:7897`）；questionID 三值 7/7；新增链上请求 0；`negRisk` 差异已由签发更正（P3-6）：样本表 `false` 为笔误，应为 `true`；判据见 §6.2 / §11。
 - RPC host：`https://polygon-mainnet.g.alchemy.com`（不含密钥）
 - 公共 fallback 允许：`False`（POC-2 全程 Alchemy）
 - 当前块高：`98961346`
@@ -331,6 +331,8 @@
 | 6 | true | `['0', '1']` | resolved | false | `0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3006` | True |
 
 > Gamma 脚本失败时记 `ERROR`，未用链上结果反推；Human 侧可用同一 `closed=true` 口径补证。
+>
+> **签发更正（P3-6）**：上表 `negRisk=false` 系指令笔误，应为 `true`；本表保留原值以留痕，实际以 §6.2 的 `true` 为准。判据：`negRiskMarketID`（`0x69b3…3000`）与 index 0 的 `questionID` 逐字节相同。
 
 ### 6.2 脚本侧 Gamma（POC-2-R1，2026-12-13）
 
@@ -340,7 +342,7 @@
 - questionID 三值：`expected == observed == onchain` **7/7 == true**。
 - 与链上 payouts：**7/7 MATCH**（index 3 YES，其余 NO）。
 - 原始证据：`12_gamma_script_raw.json`（multi count=0 + 7 singles）、`13_gamma_script_map.json`。
-- **negRisk 差异**：指令样本表标 `negRisk=false`；Gamma 实际返回 `negRisk=true`（negRisk 组）。本表按实际返回值记录 `true`，并显式标注，未用样本表回填。
+- **negRisk 更正（P3-6）**：指令样本表标 `negRisk=false`，经签发确认系笔误，正确值为 `true`（negRisk 组）。本表按 Gamma 实际返回值记录 `true`；判据为 `negRiskMarketID`（`0x69b3…3000`）与 index 0 的 `questionID` 逐字节相同。
 
 | # | closed | outcomePrices | umaResolutionStatus | negRisk | questionID | 与链上 payouts 一致 | question_id 三值一致 |
 |---|---|---|---|---|---|---|---|
@@ -352,7 +354,7 @@
 | 5 | true | `["0","1"]` | resolved | true | `0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3005` | MATCH | true |
 | 6 | true | `["0","1"]` | resolved | true | `0x69b33d776956e20dbd7d8125056da29a3f31ed6315de0ede579a134f04ef3006` | MATCH | true |
 
-> 本表为脚本侧实际结果，未使用 §6.1 Human 侧样本表回填；`negRisk=true` 与指令样本表的 `false` 不一致，按实际值记录并留待复审。questionID 三值与链上 payouts 一致性均为 7/7。
+> 本表为脚本侧实际结果，未使用 §6.1 Human 侧样本表回填；`negRisk=true` 已经签发确认（P3-6：样本表 `false` 为笔误）。questionID 三值与链上 payouts 一致性均为 7/7。
 
 ## 7. Preparation 批量
 
@@ -385,4 +387,26 @@
 - 只读 RPC / Gamma；无交易、无签名、无私钥、无 PG 写入；不含凭据。
 - T12-08 红线不变：赢家唯一合法来源仍是 CLOB `winner` / v2 `final_price`；链上 payouts 不升格为赢家权威。
 - POC-3 须独立设计；本报告一致性不构成 POC-3 结论。
-- `LIVE = NO-GO` 不变；不判定 `VERIFIED` / `CLOSED`。
+- `LIVE = NO-GO` 不变；POC-2 已由审计方签发 `PASS / APPROVED`（2026-12-13），本报告不再自行判定状态。
+
+## 11. 签发记录
+
+- 签发日：2026-12-13
+- 签发人：审计方（WorkBuddy）
+- 依据：`020a107` / `6c5644d` / `82b367e`
+- 复审记录：审计方 POC-2 复审 §8（`docs/PHASE3_ROUND12_POC2_REVIEW_2026-12-13.md`；审计记录，未纳入本提交）
+- 结论：**PASS / APPROVED，POC-2 结项**
+
+有效范围（原样引用，不得扩写）：
+
+> 仅限同一 negRisk event 内、以阈值区间划分的互斥子市场组，
+> 　其 index→payout 映射与 Gamma 区间标签的一致性验证方法。
+
+四条限定：
+
+1. 链 Polygon mainnet（chain_id=137）；协议仅 Polymarket CTF。
+2. 样本仅 NYC 2025-08-19 温度区间组（7 子市场），不外推到单市场 / 其他城市 / 其他品类。
+3. 不验证温度源：不构成对观测站 / 取整 / 时区口径的验证；温度真值对账须独立气象源样本另做。
+4. 不裁定赢家：赢家权威仍为 CLOB winner / v2 final_price（T12-08），index→payout 仅为一致性佐证。
+
+同步更正（P3-6）：样本表 `negRisk` 应为 `true`，指令原给 `false` 为笔误；判据为 `negRiskMarketID` 与 index 0 的 `questionID` 逐字节相同。
