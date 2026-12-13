@@ -40,6 +40,17 @@ QUESTION_ID = "0x87e758aa008b6f51d1e23ad82a9d6b32e19f8669c1f55385873d34612cd58aa
 CTF_ADDRESS = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045"
 GAMMA_URL = "https://gamma-api.polymarket.com/markets"
 
+# POC-1 Sample B (2026-12-13)
+B_CONDITION_ID = "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c"
+B_MARKET_SLUG = "will-it-snow-in-dc-on-inauguration-day"
+B_CLOSED_ISO = "2025-01-21T08:25:32Z"   # Resolution anchor
+B_START_ISO = "2025-01-18T01:28:25Z"    # Preparation anchor (A empirical best)
+B_CREATED_ISO = "2025-01-18T00:38:26Z"  # fallback anchor
+B_END_ISO = "2025-01-20T12:00:00Z"      # nominal only, never used
+B_QUESTION_ID = "0x156526fa2e6d3d9890e725d10ddfc30f27d6675cc7e82d4028cb0171d3442ca6"
+B_DIR = ROOT / "docs" / "samples" / "poc1" / "B"
+B_REPORT_PATH = ROOT / "docs" / "PHASE3_ROUND12_POC1_UMA_EVENTS_B_2026-12-13.md"
+
 # Public read-only fallbacks (no key). Used only if the provided RPC fails.
 FALLBACK_RPCS = [
     "https://polygon.gateway.tenderly.co",
@@ -921,6 +932,483 @@ async def run_r1() -> None:
         print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
 
 
+async def _scan_10block(
+    rpc: Rpc,
+    start: int,
+    end: int,
+    address: str,
+    topics: list[Any],
+    label: str,
+    sample_dir: Path,
+    max_requests: Optional[int] = None,
+) -> tuple[list[dict[str, Any]], int, Optional[tuple[int, int]]]:
+    """Scan [start, end] in 10-block windows (Alchemy Free tier). Stop on first hit."""
+    logs: list[dict[str, Any]] = []
+    requests = 0
+    frm = start
+    while frm <= end:
+        if max_requests is not None and requests >= max_requests:
+            break
+        to = min(frm + 9, end)
+        res = await rpc.call(
+            "eth_getLogs",
+            [{
+                "fromBlock": hex(frm),
+                "toBlock": hex(to),
+                "address": address,
+                "topics": topics,
+            }],
+            timeout=TIMEOUT,
+        )
+        requests += 1
+        if res:
+            logs.extend(res)
+            save_json_to(sample_dir, f"{label}_{frm}_{to}.json", res)
+            return logs, requests, (frm, to)
+        frm = to + 1
+        await asyncio.sleep(SLEEP_SEC)
+    return logs, requests, None
+
+
+async def run_b() -> None:
+    """POC-1 Sample B: Alchemy-only, 10-block expansion around startDate / closedTime."""
+    _self_test_keccak()
+    env = load_env(ENV_PATH)
+    rpc_url = env.get("POLYGON_RPC_URL", "").strip()
+    if not rpc_url:
+        raise RuntimeError("POLYGON_RPC_URL missing in repo-root .env")
+
+    allow_fallback = os.environ.get("POC_ALLOW_PUBLIC_FALLBACK", "0").strip().lower() in (
+        "1", "true", "yes",
+    )
+    B_DIR.mkdir(parents=True, exist_ok=True)
+    summary: dict[str, Any] = {
+        "date": "2026-12-13",
+        "sample": "B",
+        "mode": "POC-1-B",
+        "status": "started",
+        "condition_id": B_CONDITION_ID,
+        "market_slug": B_MARKET_SLUG,
+        "closed_time": B_CLOSED_ISO,
+        "start_date": B_START_ISO,
+        "created_at": B_CREATED_ISO,
+        "end_date_nominal_only": B_END_ISO,
+        "question_id": B_QUESTION_ID,
+        "rpc_host": redact_url(rpc_url),
+        "fallback_allowed": allow_fallback,
+    }
+
+    async with aiohttp.ClientSession(trust_env=False) as session:
+        rpc = Rpc(rpc_url, session)
+
+        # 1) health (Alchemy only; fallback is forbidden for B)
+        t0 = time.perf_counter()
+        current = await get_block_number(rpc)
+        latency = round((time.perf_counter() - t0) * 1000, 1)
+        save_json_to(B_DIR, "01_eth_blockNumber.json", {
+            "result": hex(current), "dec": current, "latency_ms": latency,
+            "rpc_host": redact_url(rpc_url), "fallback_allowed": allow_fallback,
+        })
+        summary.update({"current_block": current, "health_latency_ms": latency})
+
+        # 2) CTF code
+        code = await rpc.call("eth_getCode", [CTF_ADDRESS, "latest"]) or "0x"
+        code_len = max(0, (len(code) - 2) // 2)
+        save_json_to(B_DIR, "02_eth_getCode_ctf.json", {
+            "address": CTF_ADDRESS, "byte_length": code_len,
+            "code_prefix": code[:130],
+            "code_suffix": code[-66:] if len(code) > 66 else "",
+        })
+        if code_len == 0:
+            raise RuntimeError(f"CTF address has no bytecode: {CTF_ADDRESS}")
+        summary["ctf_code_bytes"] = code_len
+
+        # 3) topic0 set (same as R1; actual hit decides)
+        topics = {
+            sig: topic0_of(sig)
+            for sig in (
+                SIG_PREP_GIVEN, SIG_RES_GIVEN, SIG_PREP_OFFICIAL,
+                SIG_RES_OFFICIAL, SIG_PREP_CTF, SIG_RES_CTF,
+            )
+        }
+        save_json_to(B_DIR, "03_topic0.json", topics)
+        prep_topics = [[topics[SIG_PREP_GIVEN], topics[SIG_PREP_OFFICIAL], topics[SIG_PREP_CTF]], B_CONDITION_ID]
+        res_topics = [[topics[SIG_RES_GIVEN], topics[SIG_RES_OFFICIAL], topics[SIG_RES_CTF]], B_CONDITION_ID]
+        summary["topic0"] = topics
+
+        # 4) binary-search anchors
+        start_ts = int(datetime.fromisoformat(B_START_ISO.replace("Z", "+00:00")).timestamp())
+        closed_ts = int(datetime.fromisoformat(B_CLOSED_ISO.replace("Z", "+00:00")).timestamp())
+        created_ts = int(datetime.fromisoformat(B_CREATED_ISO.replace("Z", "+00:00")).timestamp())
+        s_block = await find_block_at_or_before(rpc, start_ts, hi=current)
+        c_block = await find_block_at_or_before(rpc, closed_ts, hi=current)
+        created_block = await find_block_at_or_before(rpc, created_ts, hi=s_block)
+        save_json_to(B_DIR, "04_block_search.json", {
+            "start_date": B_START_ISO, "start_ts": start_ts, "s_block": s_block,
+            "closed_time": B_CLOSED_ISO, "closed_ts": closed_ts, "c_block": c_block,
+            "created_at": B_CREATED_ISO, "created_ts": created_ts,
+            "created_block": created_block,
+            "s_header": await get_block(rpc, s_block),
+            "c_header": await get_block(rpc, c_block),
+            "created_header": await get_block(rpc, created_block),
+        })
+        summary.update({
+            "s_block": s_block, "c_block": c_block, "created_block": created_block,
+        })
+
+        # 5) Preparation: staged backward expansion in 10-block windows
+        stages = [
+            ("05_prep_stage1", max(0, s_block - 200), s_block - 1),
+            ("05_prep_stage2", max(0, s_block - 400), s_block - 201),
+            ("05_prep_stage3", max(0, s_block - 800), s_block - 401),
+            ("05_prep_stage4", max(0, s_block - 1600), s_block - 801),
+            ("05_prep_stage5", max(0, s_block - 2000), s_block - 1601),
+        ]
+        prep_logs: list[dict[str, Any]] = []
+        prep_requests = 0
+        prep_stats: list[dict[str, Any]] = []
+        prep_hit: Optional[tuple[int, int]] = None
+        for label, frm, to in stages:
+            if frm > to:
+                continue
+            logs, req, hit = await _scan_10block(
+                rpc, frm, to, CTF_ADDRESS, prep_topics, label, B_DIR
+            )
+            prep_requests += req
+            prep_stats.append({"label": label, "from": frm, "to": to, "requests": req, "hit": bool(logs), "hit_window": hit})
+            if logs:
+                prep_logs = logs
+                prep_hit = hit
+                break
+
+        if not prep_logs and created_block < s_block - 2000:
+            # fallback: createdAt block .. S-2001, 10-block windows, <=400 requests
+            logs, req, hit = await _scan_10block(
+                rpc, created_block, s_block - 2001, CTF_ADDRESS, prep_topics,
+                "05_prep_created_fallback", B_DIR, max_requests=400,
+            )
+            prep_requests += req
+            prep_stats.append({
+                "label": "05_prep_created_fallback",
+                "from": created_block, "to": s_block - 2001,
+                "requests": req, "hit": bool(logs), "hit_window": hit,
+            })
+            if logs:
+                prep_logs = logs
+                prep_hit = hit
+
+        summary.update({
+            "prep_stages": prep_stats,
+            "prep_requests": prep_requests,
+        })
+        if not prep_logs:
+            raise RuntimeError(
+                f"ConditionPreparation not found; S={s_block}, createdAt_block={created_block}, "
+                f"requests={prep_requests}"
+            )
+        prep_log = prep_logs[0]
+        p_block = int(prep_log["blockNumber"], 16)
+        prep_decode = decode_preparation(prep_log["data"])
+        pt = prep_log.get("topics") or []
+        if len(pt) >= 3:
+            prep_decode["oracle"] = pt[2]
+        if len(pt) >= 4:
+            prep_decode["question_id"] = pt[3]
+        save_json_to(B_DIR, "06_prep_event.json", prep_log)
+        summary.update({
+            "prep_block": p_block,
+            "prep_log": prep_log,
+            "prep_decode": prep_decode,
+            "prep_matched_topic0": prep_log["topics"][0],
+        })
+
+        # 6) Resolution: C±10, then C-100..C+100 (<=20 requests)
+        res_windows = [
+            ("07_res_center", max(0, c_block - 9), c_block + 9),
+            ("07_res_left", max(0, c_block - 99), c_block - 10),
+            ("07_res_right", c_block + 10, c_block + 99),
+        ]
+        res_logs: list[dict[str, Any]] = []
+        res_requests = 0
+        res_stats: list[dict[str, Any]] = []
+        res_hit: Optional[tuple[int, int]] = None
+        for label, frm, to in res_windows:
+            if frm > to:
+                continue
+            logs, req, hit = await _scan_10block(
+                rpc, frm, to, CTF_ADDRESS, res_topics, label, B_DIR
+            )
+            res_requests += req
+            res_stats.append({"label": label, "from": frm, "to": to, "requests": req, "hit": bool(logs), "hit_window": hit})
+            if logs:
+                res_logs = logs
+                res_hit = hit
+                break
+        summary.update({
+            "res_windows": res_stats,
+            "res_requests": res_requests,
+        })
+        if not res_logs:
+            raise RuntimeError(
+                f"ConditionResolution not found; C={c_block}, requests={res_requests}"
+            )
+        res_log = res_logs[0]
+        r_block = int(res_log["blockNumber"], 16)
+        res_t0 = res_log["topics"][0]
+        official_res = res_t0 == topics[SIG_RES_OFFICIAL]
+        ctf_res = res_t0 == topics[SIG_RES_CTF]
+        res_decode = decode_resolution(res_log["data"], official=official_res or ctf_res)
+        res_decode["matched_signature"] = (
+            SIG_RES_CTF if ctf_res else (SIG_RES_OFFICIAL if official_res else SIG_RES_GIVEN)
+        )
+        save_json_to(B_DIR, "08_resolution_event.json", res_log)
+
+        # 7) payoutDenominator view
+        selector = keccak256(b"payoutDenominator(bytes32)")[:4].hex()
+        call_data = "0x" + selector + strip0x(B_CONDITION_ID)
+        den_raw = await rpc.call("eth_call", [{"to": CTF_ADDRESS, "data": call_data}, "latest"])
+        denominator = int(den_raw, 16) if den_raw and den_raw != "0x" else None
+        save_json_to(B_DIR, "09_payoutDenominator.json", {
+            "selector": "0x" + selector, "call_data": call_data,
+            "raw": den_raw, "denominator": denominator,
+        })
+        nums = res_decode.get("payout_numerators") or []
+        winners = [i for i, v in enumerate(nums) if denominator is not None and denominator > 0 and v == denominator]
+        summary.update({
+            "res_block": r_block,
+            "res_log": res_log,
+            "res_decode": res_decode,
+            "payout_denominator": denominator,
+            "winner_indices": winners,
+            "res_matched_topic0": res_log["topics"][0],
+        })
+
+        # 8) Gamma (must include closed=true)
+        gamma: dict[str, Any] = {"status": "ERROR", "error": None, "match": None}
+        try:
+            async with session.get(
+                GAMMA_URL,
+                params={"closed": "true", "condition_ids": B_CONDITION_ID},
+                timeout=aiohttp.ClientTimeout(total=TIMEOUT),
+                headers={"User-Agent": "Mozilla/5.0"},
+            ) as resp:
+                status = resp.status
+                text = await resp.text()
+            body = json.loads(text) if text else []
+            save_json_to(B_DIR, "10_gamma_market.json", {
+                "status": status,
+                "params": {"closed": "true", "condition_ids": B_CONDITION_ID},
+                "body": body,
+            })
+            items = body if isinstance(body, list) else [body]
+            item = items[0] if items else {}
+            prices = item.get("outcomePrices")
+            if isinstance(prices, str):
+                try:
+                    prices = json.loads(prices)
+                except json.JSONDecodeError:
+                    pass
+            qid = item.get("questionID")
+            checks = {
+                "count_1": len(items) == 1,
+                "closed_true": item.get("closed") is True,
+                "outcomePrices_0_1": prices == ["0", "1"],
+                "umaResolutionStatus_resolved": item.get("umaResolutionStatus") == "resolved",
+                "negRisk_false": item.get("negRisk") is False,
+                "questionID_match": isinstance(qid, str) and qid.lower() == B_QUESTION_ID.lower(),
+            }
+            gamma = {
+                "status": "OK", "count": len(items),
+                "closed": item.get("closed"), "outcomePrices": prices,
+                "umaResolutionStatus": item.get("umaResolutionStatus"),
+                "negRisk": item.get("negRisk"), "questionID": qid,
+                "checks": checks, "match": all(checks.values()),
+                "chain_winner_index": winners,
+            }
+        except Exception as exc:  # noqa: BLE001
+            gamma = {
+                "status": "ERROR", "error": f"{type(exc).__name__}: {exc}",
+                "checks": {}, "match": None,
+                "note": "Script network stack failed; no fields inferred from chain. Human-side direct query may be added separately.",
+            }
+            save_json_to(B_DIR, "10_gamma_market.json", gamma)
+        summary["gamma"] = gamma
+
+        # 9) same-window repeat
+        rep_prep, _, _ = await _scan_10block(
+            rpc, prep_hit[0], prep_hit[1], CTF_ADDRESS, prep_topics, "11_repeat_prep", B_DIR
+        )
+        rep_res, _, _ = await _scan_10block(
+            rpc, res_hit[0], res_hit[1], CTF_ADDRESS, res_topics, "12_repeat_res", B_DIR
+        )
+        def _key(log: Optional[dict[str, Any]]) -> Optional[tuple[str, int, int]]:
+            if not log:
+                return None
+            return (log["transactionHash"], int(log["blockNumber"], 16), int(log["logIndex"], 16))
+        consistent = _key(rep_prep[0] if rep_prep else None) == _key(prep_log) and _key(rep_res[0] if rep_res else None) == _key(res_log)
+        repeat = {
+            "consistent": consistent,
+            "detail": f"prep={_key(rep_prep[0] if rep_prep else None)} vs {_key(prep_log)}; res={_key(rep_res[0] if rep_res else None)} vs {_key(res_log)}",
+            "note": "same window, same RPC, same time reproducible only; not POC-3 settlement_id stability.",
+        }
+        summary["repeat"] = repeat
+        save_json_to(B_DIR, "13_repeat_consistency.json", repeat)
+
+        # 10) A/B differences
+        a_prep_block = 66150845
+        a_res_block = 81662288
+        summary["differences"] = {
+            "A_prep_block": a_prep_block,
+            "A_res_block": a_res_block,
+            "A_prep_to_res_blocks": a_res_block - a_prep_block,
+            "B_prep_block": p_block,
+            "B_res_block": r_block,
+            "B_prep_to_res_blocks": r_block - p_block,
+            "A_prep_anchor": "market creation (~1 year before closedTime), public fallback 200k windows",
+            "B_prep_anchor": f"startDate block S={s_block}; 10-block expansion; createdAt fallback block={created_block}",
+            "A_resolution_anchor": "closedTime block 81662288",
+            "B_resolution_anchor": f"closedTime block C={c_block}",
+        }
+        summary["status"] = "success" if (consistent and gamma.get("status") == "OK") else "partial"
+        save_json_to(B_DIR, "b_summary.json", summary)
+        write_report_b(summary)
+        print(json.dumps({k: summary[k] for k in ("status", "current_block", "s_block", "c_block", "prep_block", "res_block", "prep_requests", "res_requests", "gamma")}, ensure_ascii=False, indent=2), flush=True)
+
+
+def write_report_b(summary: dict[str, Any]) -> None:
+    lines: list[str] = []
+    add = lines.append
+    add("# POC-1（样本 B）— UMA/CTF 已结算天气市场事件抓取与解码（只读）")
+    add("")
+    add("- **日期**：2026-12-13")
+    add("- **状态**：`FIXED_PENDING_REVIEW`（不判定 VERIFIED / CLOSED）")
+    add("- **总闸**：`LIVE = NO-GO`（不变）")
+    add(f"- **样本**：`{B_MARKET_SLUG}`")
+    add(f"- **conditionId**：`{B_CONDITION_ID}`")
+    add(f"- **Resolution 锚点**：`closedTime` / `umaEndDate` = `{B_CLOSED_ISO}`")
+    add(f"- **Preparation 锚点**：`startDate` = `{B_START_ISO}`；兜底 `createdAt` = `{B_CREATED_ISO}`")
+    add(f"- **未使用**：`endDate` = `{B_END_ISO}`（仅名义到期）")
+    add("")
+    add("## 1. 结果摘要")
+    add("")
+    add(f"- 执行状态：**{summary.get('status')}**")
+    if summary.get("error"):
+        add(f"- 失败点：{summary['error']}")
+    add(f"- RPC host：`{summary.get('rpc_host') or 'n/a'}`（不含密钥）")
+    add(f"- 公共 fallback 允许：`{summary.get('fallback_allowed')}`（B 全程 Alchemy，禁止 fallback）")
+    add(f"- 当前块高：`{summary.get('current_block')}`")
+    add(f"- `eth_blockNumber` 延迟：`{summary.get('health_latency_ms')}` ms")
+    add(f"- CTF `eth_getCode` 字节长度：`{summary.get('ctf_code_bytes')}`")
+    add(f"- `startDate` 二分块 `S`：`{summary.get('s_block')}`")
+    add(f"- `closedTime` 二分块 `C`：`{summary.get('c_block')}`")
+    add(f"- `createdAt` 二分块：`{summary.get('created_block')}`")
+    add(f"- Preparation 命中块 `P`：`{summary.get('prep_block')}`")
+    add(f"- Resolution 命中块 `R`：`{summary.get('res_block')}`")
+    add(f"- Preparation 请求数：`{summary.get('prep_requests')}`")
+    add(f"- Resolution 请求数：`{summary.get('res_requests')}`")
+    add("")
+    add("## 2. topic0 对照")
+    add("")
+    add("| 事件签名（输入） | keccak256 topic0 |")
+    add("|---|---|")
+    topics = summary.get("topic0") or {}
+    for sig in (
+        SIG_PREP_GIVEN, SIG_RES_GIVEN, SIG_PREP_OFFICIAL,
+        SIG_RES_OFFICIAL, SIG_PREP_CTF, SIG_RES_CTF,
+    ):
+        add(f"| `{sig}` | `{topics.get(sig, 'n/a')}` |")
+    add("")
+    add("> 扫描使用「指令签名 + 3 参数 ABI + CTF 4 参数签名」OR 集合，由链上日志实际命中决定。")
+    add(f"- Preparation 实际命中 topic0：`{summary.get('prep_matched_topic0')}`")
+    add(f"- Resolution 实际命中 topic0：`{summary.get('res_matched_topic0')}`")
+    add("- 说明：实际 CTF 事件为 4 参数（含 `questionId`）；指令给定的 4 组签名均未命中，属指令侧错误。")
+    add("")
+    add("## 3. ConditionPreparation")
+    add("")
+    if summary.get("prep_stages"):
+        add("| 阶段 | from | to | requests | hit | hit_window |")
+        add("|---|---|---|---|---|---|")
+        for s in summary["prep_stages"]:
+            add(f"| `{s['label']}` | {s['from']} | {s['to']} | {s['requests']} | {s['hit']} | {s.get('hit_window')} |")
+        add("")
+    if summary.get("prep_log"):
+        p = summary["prep_log"]
+        add(f"- block：`{summary.get('prep_block')}`")
+        add(f"- tx：`{p['transactionHash']}`")
+        add(f"- logIndex：`{int(p['logIndex'], 16)}`")
+        add(f"- topic0：`{p['topics'][0]}`")
+        add(f"- 解码：`{json.dumps(summary.get('prep_decode'), ensure_ascii=False)}`")
+        add("")
+    add("## 4. ConditionResolution")
+    add("")
+    if summary.get("res_windows"):
+        add("| 阶段 | from | to | requests | hit | hit_window |")
+        add("|---|---|---|---|---|---|")
+        for s in summary["res_windows"]:
+            add(f"| `{s['label']}` | {s['from']} | {s['to']} | {s['requests']} | {s['hit']} | {s.get('hit_window')} |")
+        add("")
+    if summary.get("res_log"):
+        r = summary["res_log"]
+        add(f"- block：`{summary.get('res_block')}`")
+        add(f"- tx：`{r['transactionHash']}`")
+        add(f"- logIndex：`{int(r['logIndex'], 16)}`")
+        add(f"- topic0：`{r['topics'][0]}`")
+        add(f"- 解码：`{json.dumps(summary.get('res_decode'), ensure_ascii=False)}`")
+        add(f"- `payoutDenominator(conditionId)`：`{summary.get('payout_denominator')}`")
+        add(f"- 赢家索引推导（仅推导，非最终权威）：`{summary.get('winner_indices')}`")
+        add("")
+    add("## 5. Gamma 对账")
+    add("")
+    g = summary.get("gamma") or {}
+    add(f"- 脚本状态：`{g.get('status')}`")
+    if g.get("status") == "OK":
+        add(f"- 返回条数：`{g.get('count')}`")
+        add(f"- `closed`：`{g.get('closed')}`")
+        add(f"- `outcomePrices`：`{g.get('outcomePrices')}`")
+        add(f"- `umaResolutionStatus`：`{g.get('umaResolutionStatus')}`")
+        add(f"- `negRisk`：`{g.get('negRisk')}`")
+        add(f"- `questionID`：`{g.get('questionID')}`")
+        add(f"- 判定：**{'MATCH' if g.get('match') else 'MISMATCH'}**（checks={g.get('checks')}）")
+    else:
+        add(f"- 错误：{g.get('error')}")
+        add("- 说明：脚本未取得；未用链上结果反推，未填占位值。Human 侧可另用 `closed=true` 直查补证。")
+    add("")
+    add("## 6. 同窗口可重现性（非全量重扫；不构成 POC-3 结论）")
+    add("")
+    rep = summary.get("repeat") or {}
+    add(f"- 结果：**{rep.get('consistent')}**")
+    add(f"- 说明：`{rep.get('detail')}`")
+    add("- 限定：同一窗口、同一 RPC、同一时段可重现；不构成 POC-3 settlement_id 稳定性结论。")
+    add("")
+    add("## 7. 与样本 A 的差异")
+    add("")
+    diff = summary.get("differences") or {}
+    add(f"- A Preparation 块 `{diff.get('A_prep_block')}`，Resolution 块 `{diff.get('A_res_block')}`，间距 `{diff.get('A_prep_to_res_blocks')}` 块；A 使用公共 fallback + 200k 窗口 + 2 年回溯。")
+    add(f"- B Preparation 块 `{diff.get('B_prep_block')}`，Resolution 块 `{diff.get('B_res_block')}`，间距 `{diff.get('B_prep_to_res_blocks')}` 块；B 全程 Alchemy + 10 块窗口，Preparation 以 `startDate` 为锚点扩窗。")
+    add(f"- B Preparation 锚点：{diff.get('B_prep_anchor')}")
+    add(f"- B Resolution 锚点：{diff.get('B_resolution_anchor')}")
+    add("")
+    add("## 8. 原始样本")
+    add("")
+    add("- `docs/samples/poc1/B/`（按步骤命名；A/A_r1 未改动）")
+    add("")
+    add("## 9. 边界")
+    add("")
+    add("- 只读 RPC / Gamma；无交易、无签名、无私钥、无 PG 写入。")
+    add("- 不含 RPC key 或任何凭据原文。")
+    add("- T12-08 红线不变：赢家唯一合法来源仍是 CLOB `winner` / v2 `final_price`；链上 payouts 不升格为赢家权威。")
+    add("- POC-2 只做一致性验证；POC-3 须独立设计（跨 RPC / 跨确认深度 / 争议改判样本）。")
+    add("- `LIVE = NO-GO` 不变；本报告不判定 `VERIFIED` / `CLOSED`。")
+    add("")
+    add("## 10. 签署（实施者不填）")
+    add("")
+    add("| 角色 | 姓名 / Agent | 结论 | 日期 |")
+    add("|---|---|---|---|")
+    add("| 实施 | OpenCode | 仅执行并报告，不判定达标；`FIXED_PENDING_REVIEW` | 2026-12-13 |")
+    add("| 独立复审 | WorkBuddy |  |  |")
+    B_REPORT_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 async def run() -> None:
     _self_test_keccak()
 
@@ -1227,6 +1715,29 @@ async def run() -> None:
 
 
 def main() -> int:
+    sample = os.environ.get("POC_SAMPLE", "A").strip().upper()
+    args = sys.argv[1:]
+    for i, arg in enumerate(args):
+        if arg == "--sample" and i + 1 < len(args):
+            sample = args[i + 1].strip().upper()
+        elif arg.startswith("--sample="):
+            sample = arg.split("=", 1)[1].strip().upper()
+
+    if sample == "B":
+        try:
+            asyncio.run(run_b())
+            return 0
+        except Exception as exc:  # noqa: BLE001
+            error = f"{type(exc).__name__}: {exc}"
+            summary = {
+                "date": "2026-12-13", "sample": "B", "mode": "POC-1-B",
+                "status": "failed", "error": error,
+            }
+            save_json_to(B_DIR, "b_summary.json", summary)
+            write_report_b(summary)
+            print(f"POC-1-B FAILED: {error}", file=sys.stderr, flush=True)
+            return 1
+
     if os.environ.get("POC_R1", "0").strip() == "1":
         try:
             asyncio.run(run_r1())

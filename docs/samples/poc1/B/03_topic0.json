@@ -1,0 +1,8 @@
+{
+  "ConditionPreparation(bytes32,address,uint256,uint256)": "0x74376a344d48f302508348abe0eb386fa0132a83f3a0a78d87b24bb268df3fcc",
+  "ConditionResolution(bytes32,address,uint256,uint256[],uint256[])": "0xbd1e11fcb46c289a5fa30abae12bf6c889b607b0696596168744c2eed15a8b5e",
+  "ConditionPreparation(bytes32,address,uint256)": "0x920881be61172e5e2a5c5358b7fbfcf232c0143e6c930006de91e8b31f497774",
+  "ConditionResolution(bytes32,address,uint256,uint256[])": "0x369f4bc21885c999c29adc16bbe51f731ec6b3c4abd229b802f3a31797615bde",
+  "ConditionPreparation(bytes32,address,bytes32,uint256)": "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+  "ConditionResolution(bytes32,address,bytes32,uint256,uint256[])": "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894"
+}

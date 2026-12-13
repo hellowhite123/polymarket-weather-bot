@@ -1,0 +1,7 @@
+{
+  "result": "0x5e6041c",
+  "dec": 98960412,
+  "latency_ms": 961.2,
+  "rpc_host": "https://polygon-mainnet.g.alchemy.com",
+  "fallback_allowed": false
+}

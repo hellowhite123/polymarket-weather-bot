@@ -1,0 +1,140 @@
+{
+  "date": "2026-12-13",
+  "sample": "B",
+  "mode": "POC-1-B",
+  "status": "partial",
+  "condition_id": "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c",
+  "market_slug": "will-it-snow-in-dc-on-inauguration-day",
+  "closed_time": "2025-01-21T08:25:32Z",
+  "start_date": "2025-01-18T01:28:25Z",
+  "created_at": "2025-01-18T00:38:26Z",
+  "end_date_nominal_only": "2025-01-20T12:00:00Z",
+  "question_id": "0x156526fa2e6d3d9890e725d10ddfc30f27d6675cc7e82d4028cb0171d3442ca6",
+  "rpc_host": "https://polygon-mainnet.g.alchemy.com",
+  "fallback_allowed": false,
+  "current_block": 98960412,
+  "health_latency_ms": 961.2,
+  "ctf_code_bytes": 15007,
+  "topic0": {
+    "ConditionPreparation(bytes32,address,uint256,uint256)": "0x74376a344d48f302508348abe0eb386fa0132a83f3a0a78d87b24bb268df3fcc",
+    "ConditionResolution(bytes32,address,uint256,uint256[],uint256[])": "0xbd1e11fcb46c289a5fa30abae12bf6c889b607b0696596168744c2eed15a8b5e",
+    "ConditionPreparation(bytes32,address,uint256)": "0x920881be61172e5e2a5c5358b7fbfcf232c0143e6c930006de91e8b31f497774",
+    "ConditionResolution(bytes32,address,uint256,uint256[])": "0x369f4bc21885c999c29adc16bbe51f731ec6b3c4abd229b802f3a31797615bde",
+    "ConditionPreparation(bytes32,address,bytes32,uint256)": "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+    "ConditionResolution(bytes32,address,bytes32,uint256,uint256[])": "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894"
+  },
+  "s_block": 66830200,
+  "c_block": 66960333,
+  "created_block": 66828788,
+  "prep_stages": [
+    {
+      "label": "05_prep_stage1",
+      "from": 66830000,
+      "to": 66830199,
+      "requests": 14,
+      "hit": true,
+      "hit_window": [
+        66830130,
+        66830139
+      ]
+    }
+  ],
+  "prep_requests": 14,
+  "prep_block": 66830131,
+  "prep_log": {
+    "address": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+    "topics": [
+      "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+      "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c",
+      "0x0000000000000000000000006a9d222616c90fca5754cd1333cfd9b7fb6a4f74",
+      "0x156526fa2e6d3d9890e725d10ddfc30f27d6675cc7e82d4028cb0171d3442ca6"
+    ],
+    "data": "0x0000000000000000000000000000000000000000000000000000000000000002",
+    "blockNumber": "0x3fbbf33",
+    "transactionHash": "0xf878bee7d1273c8a7226d2408a0fd004f27c3c33d76b69895c88eddc5c86761c",
+    "transactionIndex": "0x2d",
+    "blockHash": "0x673327047af4f24630282a30720e41cbf0d635f0d6e33a0326066c0ea2d94fec",
+    "blockTimestamp": "0x678b0327",
+    "logIndex": "0xa2",
+    "removed": false
+  },
+  "prep_decode": {
+    "data_words": 1,
+    "outcome_slot_count": 2,
+    "extra_word": null,
+    "oracle": "0x0000000000000000000000006a9d222616c90fca5754cd1333cfd9b7fb6a4f74",
+    "question_id": "0x156526fa2e6d3d9890e725d10ddfc30f27d6675cc7e82d4028cb0171d3442ca6"
+  },
+  "prep_matched_topic0": "0xab3760c3bd2bb38b5bcf54dc79802ed67338b4cf29f3054ded67ed24661e4177",
+  "res_windows": [
+    {
+      "label": "07_res_center",
+      "from": 66960324,
+      "to": 66960342,
+      "requests": 1,
+      "hit": true,
+      "hit_window": [
+        66960324,
+        66960333
+      ]
+    }
+  ],
+  "res_requests": 1,
+  "res_block": 66960333,
+  "res_log": {
+    "address": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",
+    "topics": [
+      "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+      "0x3d246ca4f2f932241bcd82d1e07cfd326c8b856af83cdb37c0ddb79edc20243c",
+      "0x0000000000000000000000006a9d222616c90fca5754cd1333cfd9b7fb6a4f74",
+      "0x156526fa2e6d3d9890e725d10ddfc30f27d6675cc7e82d4028cb0171d3442ca6"
+    ],
+    "data": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+    "blockNumber": "0x3fdbbcd",
+    "transactionHash": "0x97900375ed9bea9b9ebf43ff513ffc2f7628a999df2cf0db8130b681216e2500",
+    "transactionIndex": "0x6",
+    "blockHash": "0x1ececa8919613b328e067e77d7b39442640dd618e412627e8633cc0657740aa8",
+    "blockTimestamp": "0x678f59fc",
+    "logIndex": "0xf",
+    "removed": false
+  },
+  "res_decode": {
+    "data_words": 5,
+    "outcome_slot_count": 2,
+    "payout_numerators": [
+      0,
+      1
+    ],
+    "payout_denominator_from_event": null,
+    "matched_signature": "ConditionResolution(bytes32,address,bytes32,uint256,uint256[])"
+  },
+  "payout_denominator": 1,
+  "winner_indices": [
+    1
+  ],
+  "res_matched_topic0": "0xb44d84d3289691f71497564b85d4233648d9dbae8cbdbb4329f301c3a0185894",
+  "gamma": {
+    "status": "ERROR",
+    "error": "ClientConnectorError: Cannot connect to host gamma-api.polymarket.com:443 ssl:default [不能访问网络位置。有关网络排除故障的信息，请参阅 Windows 帮助。]",
+    "checks": {},
+    "match": null,
+    "note": "Script network stack failed; no fields inferred from chain. Human-side direct query may be added separately."
+  },
+  "repeat": {
+    "consistent": true,
+    "detail": "prep=('0xf878bee7d1273c8a7226d2408a0fd004f27c3c33d76b69895c88eddc5c86761c', 66830131, 162) vs ('0xf878bee7d1273c8a7226d2408a0fd004f27c3c33d76b69895c88eddc5c86761c', 66830131, 162); res=('0x97900375ed9bea9b9ebf43ff513ffc2f7628a999df2cf0db8130b681216e2500', 66960333, 15) vs ('0x97900375ed9bea9b9ebf43ff513ffc2f7628a999df2cf0db8130b681216e2500', 66960333, 15)",
+    "note": "same window, same RPC, same time reproducible only; not POC-3 settlement_id stability."
+  },
+  "differences": {
+    "A_prep_block": 66150845,
+    "A_res_block": 81662288,
+    "A_prep_to_res_blocks": 15511443,
+    "B_prep_block": 66830131,
+    "B_res_block": 66960333,
+    "B_prep_to_res_blocks": 130202,
+    "A_prep_anchor": "market creation (~1 year before closedTime), public fallback 200k windows",
+    "B_prep_anchor": "startDate block S=66830200; 10-block expansion; createdAt fallback block=66828788",
+    "A_resolution_anchor": "closedTime block 81662288",
+    "B_resolution_anchor": "closedTime block C=66960333"
+  }
+}

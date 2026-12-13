@@ -1,0 +1,5 @@
+{
+  "consistent": true,
+  "detail": "prep=('0xf878bee7d1273c8a7226d2408a0fd004f27c3c33d76b69895c88eddc5c86761c', 66830131, 162) vs ('0xf878bee7d1273c8a7226d2408a0fd004f27c3c33d76b69895c88eddc5c86761c', 66830131, 162); res=('0x97900375ed9bea9b9ebf43ff513ffc2f7628a999df2cf0db8130b681216e2500', 66960333, 15) vs ('0x97900375ed9bea9b9ebf43ff513ffc2f7628a999df2cf0db8130b681216e2500', 66960333, 15)",
+  "note": "same window, same RPC, same time reproducible only; not POC-3 settlement_id stability."
+}
