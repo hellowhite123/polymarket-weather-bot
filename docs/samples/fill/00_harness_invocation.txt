@@ -1,0 +1,61 @@
+# POC-3 §7.4 Fill Crash/Recovery & Completeness Harness — 可复现调用说明（P3-5）
+
+## 1. 环境与数据库前提
+- **操作系统**：Windows（`x86_64-pc-windows-msvc`）
+- **PostgreSQL 版本**：PostgreSQL 16.16（`127.0.0.1:5432`）
+- **测试库名**：`aiweather_fill_test`（Harness 启动时自动执行 `DROP SCHEMA public CASCADE; CREATE SCHEMA public;` 并按序应用 `db/migrations/0001..0007`）
+- **protoc 环境变量**：`PROTOC=C:/Users/32389/tools/protoc/bin/protoc.exe`（v25.1）
+- **链上请求**：`0`
+
+## 2. 样本参数与确定性口径
+- **账户 ID（`FILL_ACCOUNT`）**：
+  - 崩溃恢复（`run`）：`acct-fill-crash`
+  - 完整性失效探针（`failures`）：`acct-fill-failure-probe`
+- **成交总笔数（`N`）**：`24` 笔（2 个 token × 各 3 个订单 × 每单 4 笔 partial fill）
+- **Token 列表**：
+  - `tok-fill-yes`（`direction = BUY_YES`，12 笔，`cli-tok-fill-yes-{0..2}` / `ex-tok-fill-yes-{0..2}`）
+  - `tok-fill-no`（`direction = BUY_NO`，12 笔，`cli-tok-fill-no-{0..2}` / `ex-tok-fill-no-{0..2}`）
+- **单笔参数构造（`examples/fill_recovery_harness.rs::make_facts`）**：
+  - `trade_id = tr-{token}-{order}-{part}`（同一订单不同 `trade_id`）
+  - `side = BUY`，`limit_price = 0.60`
+  - `size = 3.0 + part`（单笔 3, 4, 5, 6；每单合计 18.0；24 笔总数量 `sum_size = 108.0`）
+  - `filled_price = 0.50 + 0.01 * part + 0.005 * order`（加权均价 `weighted_avg_price = 0.522778`）
+  - `fee = 0.01 * (part + 1)`（总费用 `sum_fee = 0.6`），`fee_rate_bps = Some(10)`
+  - `filled_at = 1_700_100_000 + n`（`n = 0..23`，UTC epoch 秒）
+  - 确定性结算指标：`pnl_at_outcome_1 = 50.94`
+- **Kill 时机**：
+  - 子进程逐笔调用 `FillWal::append_fill`（默认 `SyncPolicy::Os`，每次写入均完成 `flush` + `file.sync_all()`），写完 24 笔并落盘 `01_before_kill.json` 与 `ready` 标记文件后进入 `loop { sleep(60s) }`。
+  - 父进程观测到 `ready` 后立即对子进程调用 `Child::kill()`（Windows `TerminateProcess`，等效 `kill -9`，无优雅 SIGTERM），随后连续执行 4 次真实启动恢复路径（1 次首次恢复 + 3 次幂等重放）。
+
+## 3. 完整复现命令（PowerShell，不覆盖已入档 01–07 样本）
+
+在仓库根目录 `D:\WorkBuddyData\AI Weather` 下进入 `polymarket-rust/polymarket-rust` 执行：
+
+```powershell
+cd "D:\WorkBuddyData\AI Weather\polymarket-rust\polymarket-rust"
+
+$env:PROTOC = "C:/Users/32389/tools/protoc/bin/protoc.exe"
+$env:TRADING_DATABASE_URL = "postgres://postgres@127.0.0.1:5432/aiweather_fill_test"
+
+# 固定 WAL、ready 与重跑输出路径（避免写到不固定的相对路径或覆盖已入档 01-07 样本）
+$env:FILL_WAL_PATH = "C:/Users/32389/AppData/Local/Temp/opencode/fill_repro/fills.wal"
+$env:FILL_READY_PATH = "C:/Users/32389/AppData/Local/Temp/opencode/fill_repro/ready"
+$env:FILL_ARTIFACT_DIR = "C:/Users/32389/AppData/Local/Temp/opencode/fill_repro/artifacts"
+$env:FILL_ACCOUNT = "acct-fill-crash"
+
+# 1) 复跑 24 笔 kill -9 崩溃恢复 + 连续重启验证
+cargo run --example fill_recovery_harness -- run
+
+# 2) 复跑 WAL↔PG 三类完整性失效路径探针
+cargo run --example fill_recovery_harness -- failures
+```
+
+## 4. 预期确定性输出核对
+- `run` 终端最后一行必须输出：
+  `SUMMARY no_duplicates=true pnl_not_double_counted=true all_snapshots_equal=true`
+- 生成的 `01_before_kill.json`、`02_after_restart.json`、`03_restart_3x.json` 中：
+  `count = 24`、`sum_size = 108.0`、`sum_fee = 0.6`、`weighted_avg_price = 0.522778`、`pnl_at_outcome_1 = 50.94`，且 4 次重启 `all_equal = true`。
+- `failures` 终端输出：
+  - `CASE1 missing_detected=true pg_after=1`
+  - `CASE2 extra_detected=true pg_after=2`
+  - `CASE3 mismatch_detected=true pg_price=0.900000`

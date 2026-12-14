@@ -76,13 +76,34 @@ production 任一步失败即 `Err`（`server.rs:86-126`），调用方 `trading
 
 ## 3. 补缺实现
 
-- `fill_projection.rs`：新增 `ProjectedFill` 与 `load_account_fills`（`:440`），只读加载账户 PG `fills`（含 `orders.direction`）。
-- `startup_gate.rs`：新增 `FillReconciliation`、`reconcile_fill_completeness`（`:509`），比较 WAL facts 与 PG rows：
+- `fill_projection.rs`：新增 `ProjectedFill` 与 `load_account_fills`（`:444`），只读加载账户 PG `fills`（含 `orders.direction`，以及 P2-1 补齐的 `limit_price::text` 与 `FLOOR(EXTRACT(EPOCH FROM filled_at))::bigint`）。
+- `startup_gate.rs`：新增 `FillReconciliation`、`reconcile_fill_completeness`（`:520`），比较 WAL facts 与 PG rows（**完整性检查覆盖 9+2 共 11 个字段**；`fee_rate_bps` 因 PG 无列不参与比对）：
   - WAL 有、PG 无 → `missing_in_pg`，记录 `tracing::warn!` 后由幂等投影补齐；
   - PG 有、WAL 无 → `extra_in_pg`，`Failed` / Halt，不删除；
-  - 同身份金额/方向/费用等不符 → `field_mismatches`，`Failed` / Halt，不覆盖。
-- `recover_fill_projection`（`:605`）在投影前做 pre-check、投影后做 post-check；空 WAL 但 PG 有行也会被检出。
+  - 同身份金额/方向/费用/限价/时间等不符 → `field_mismatches`，`Failed` / Halt，不覆盖。
+- `recover_fill_projection`（`:629`）在投影前做 pre-check、投影后做 post-check（按组做全量幂等 `project()`，复杂度 `O(账户事实数)`）；空 WAL 但 PG 有行也会被检出。
 - 未修改 `db/migrations/0001_init.up.sql`，未新增迁移，未改 proto。
+
+### 3.1 P2-1 复审整改：补齐 `limit_price` / `filled_at` 完整性比对
+
+- **为什么必须比对这两个字段**：
+  - `filled_at` 错位会导致成交归错 UTC 日，直接影响 `§8.1` 日亏 `$20` 口径与日切 PnL；
+  - `limit_price` 不符则事后无法审计是否按限价成交。
+- **`limit_price` 比对口径**：
+  - 走 `quantize(fact.limit_price, PRICE_SCALE, "limit_price")` 与 PG `f.limit_price::text` 比对；
+  - **PG 为 `NULL` 而 WAL 有值 → 记 `limit_price` 不符（硬失败 Halt）**，绝不当作“未设置即跳过”。
+- **`filled_at` 精度与容差选择（禁止直接字符串比较）**：
+  - **精度选择**：统一到 **UTC 秒级精度**（`i64` epoch seconds；PG 侧使用 `FLOOR(EXTRACT(EPOCH FROM f.filled_at))::bigint` 截断到秒，同秒内亚秒/微秒偏移在容差内不误报，跨秒 `>= 1s` 偏移必报 `filled_at` 不符）。
+  - **选择精确到秒的理由**：WAL 耐久模型 `FillFact.filled_at` 定义为 `u64`（UTC Unix 秒），投影写入 PG `TIMESTAMPTZ` 时亦以 `Utc.timestamp_opt(fact.filled_at as i64, 0)` 秒级写入，且 `§8.1` UTC 日切边界（`00:00:00Z`）为整秒边界；秒级截断既与 WAL 权威源无损对齐、不会改变 UTC 归属日，又能避免 PG `TIMESTAMPTZ` 亚秒/微秒表示差异在同秒内误触发启动 Halt。
+- **P2-1 新增三条单测实测结果（`startup_gate.rs`）**：
+  1. `t22_fill_completeness_detects_filled_at_mismatch_1s`：PG `filled_at` 偏移 `+1 second` → `field_mismatches` 含 `"filled_at"`，`recover_fill_projection` 返回 `StepStatus::Failed`，PG 原值 `1_700_000_001` 保留未覆盖（`ok`）。
+  2. `t22_fill_completeness_detects_limit_price_mismatch_and_null`：PG `limit_price` 改为 `0.75` 或置 `NULL` → `field_mismatches` 均含 `"limit_price"`，`recover_fill_projection` 返回 `StepStatus::Failed`，PG 原值 `Some("0.750000")` / `None` 保留未覆盖（`ok`）。
+  3. `t22_fill_completeness_tolerates_subsecond_filled_at_within_same_second`（容差边界）：PG `filled_at` 在同秒内偏移 `+999999 microseconds`（相邻精度位）→ `field_mismatches` 为空，不误报，`recover_fill_projection` 返回 `StepStatus::Ok`（`ok`）。
+
+### 3.2 P3-1 留痕：`fee_rate_bps` 不参与完整性比对（建模限制）
+
+- **结论**：**完整性检查覆盖 9+2 字段；`fee_rate_bps` 因 PG 无列不参与比对**。
+- **说明**：基础建模表（`0001_init.up.sql` 的 `fills` / `0007_fill_ingest_state.up.sql` 的 `fill_ingest_state`）无 `fee_rate_bps` 基础列（`0003` 虽追加了可空观测列，但不在 `load_account_fills` 基础对账契约内），而 WAL `FillFact` 含 `fee_rate_bps: Option<u64>`。为防止后人误以为“全部字段都比过了”，在此与 `BUG_TRACKER.md` `OBS-FILL-01/02` 行显式留痕：WAL↔PG 完整性检查精确覆盖 11 个字段（原 9 字段 `side`、`direction`、`token_id`、`client_order_id`、`exchange_order_id`、`filled_price`、`size`、`fee`、`trade_id` 键 + P2-1 新增 2 字段 `limit_price`、`filled_at`），`fee_rate_bps` 不参与比对。
 
 ## 4. 崩溃恢复实证
 
@@ -114,6 +135,7 @@ production 任一步失败即 `Err`（`server.rs:86-126`），调用方 `trading
 
 ### 4.3 产物
 
+- `docs/samples/fill/00_harness_invocation.txt`（P3-5 新增：固定命令、账户 ID、24 笔参数、token 列表、kill 时机与 PG 16.16 `aiweather_fill_test` 复现说明）
 - `docs/samples/fill/01_before_kill.json`
 - `docs/samples/fill/02_after_restart.json`
 - `docs/samples/fill/03_restart_3x.json`
@@ -129,21 +151,29 @@ production 任一步失败即 `Err`（`server.rs:86-126`），调用方 `trading
 
 产物：`docs/samples/fill/05_completeness_failures.json`、`06_completeness_failures.log`。
 
+### 5.1 待裁定：完整性 WARN 的告警归类（P3-4 留痕）
+
+- **现状**：`recover_fill_projection` 在检出 `missing_in_pg`（WAL 有、PG 无）时仅记录本地日志 `tracing::warn!("fill completeness: WAL 有 {} 笔 PG 无（告警后投影补齐）: {:?}", ...)`，随后自动执行幂等 `project()` 补齐。但系统对外告警最小集（D-09）只有四类通道：`signal` / `order` / `risk_halt` / `daily_summary`，因此该 `tracing::warn!` **实际不会送达飞书告警通道**，客观上属于“PG 落后/缺失被静默修复”。
+- **候选方案（需 Human 按 D-09 裁定，本轮不自行决定）**：
+  - **方案 A（归入 `risk_halt` / 启动异常即时告警）**：将启动期 `missing_in_pg` 视为耐久投影滞后异常，复用 `risk_halt`（或同级高优即时通道）在启动恢复时立即推送一条带 `[RECOVERY_BACKFILL]` 标记的飞书通知（注明补齐笔数与 `token_id/trade_id` 列表，但不触发停机 Halt）；优点是第一时间暴露运行期未投影或异常崩溃后的补齐事件，缺点是每次非空 WAL 冷启动都会触发一次即时飞书通知。
+  - **方案 B（并入 `daily_summary` 计数汇总）**：启动恢复时不发即时告警，而是将 `missing_in_pg` 检出次数与补齐笔数记入当日恢复审计计数器，在 `daily_summary` 日报中固定汇报 `startup_wal_backfill_count`；优点是不打扰正常重启、严格维持即时告警最小集信噪比，缺点是潜在的 PG 写入丢失/回滚事件要等到日报时点才会被人工感知。
+
 ## 6. 测试
 
 ```text
 cargo test
-→ 576 passed; 0 failed; 1 ignored
+→ 579 passed; 0 failed; 1 ignored（549 lib + 0 init_wallet + 11 server + 18 p0_production_validation + 1 doc-test）
 ```
 
 - 忽略项：`grpc::service::tests::test_b2_durable_restart_recovery_deferred`（DEFERRED per DCR-001 方案 A；非本轮引入）。
-- 定向基线：`fast::fill` 58/58、`fast::startup_gate` 30/30（含本轮新增 `t22_fill_completeness_detects_missing_extra_and_mismatch`）。
-- 日志：`docs/samples/fill/07_cargo_test.log`。
+- 定向基线：`fast::fill` 58/58、`fast::startup_gate` 33/33（含 `4e98a0a` 的 `t22_fill_completeness_detects_missing_extra_and_mismatch` 及 P2-1 新增 3 条用例）。
+- 日志：`docs/samples/fill/07_cargo_test.log`（`4e98a0a` 原入档日志，576 passed）、`docs/samples/fill/08_p2_1_cargo_test.log`（本轮 P2-1 补齐后全量日志，579 passed / 0 failed / 1 ignored）。
 
 ## 7. 边界与未验证
 
 - **交易所对账未验证**：`reconcile_token_completeness` 的 production provider 仍为 `UnavailableExchangeTradesProvider`，需 B5 L2 凭据；本轮只证明 **WAL↔PG** 完整性，不把交易所对账写成已覆盖。
 - **POC-3 整体门槛**：`MASTER_TASKS.md §7.4` 第一条的 WAL↔PG 部分已实证；交易所对账单独保持未验证，7.4 不整体打勾。
-- **同 `trade_id` 多 fill**：按确认使用「同一订单、不同 `trade_id`」；未授权修改唯一键模型。
+- **同 `trade_id` 多 fill（待验收项）**：按确认样本使用「同一订单、不同 `trade_id`」，本轮不动 `(account_id, trade_id)` 唯一键模型；已知风险：若真实 `/data/trades` 存在「同一 `trade_id` 对应多笔 fill」，该键会丢数据——需 B5 凭据到位后用真实分页样本验证，当前列为**待验收项**，不得声称已验证。
+- **WAL 重扫复杂度（P3-2 边界）**：`FillFact` 不带 `source_seq`，精确切片需修改 WAL schema（破坏性变更，未授权）；`recover_fill_projection` 维持按组全量幂等 `project()`（复杂度 `O(账户事实数)`）。
 - **PG 运行期投影**：仍只在启动恢复执行，运行中 PG 可滞后；WAL 是耐久事实源。
 - 无链上请求；无交易/签名/私钥；`LIVE = NO-GO` 不变；状态 `FIXED_PENDING_REVIEW`，不判 `VERIFIED` / `CLOSED`。

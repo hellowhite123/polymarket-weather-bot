@@ -501,11 +501,24 @@ impl FillReconciliation {
     }
 }
 
-/// 对指定账户做 WAL↔PG 双向核对。
+/// 对指定账户做 WAL↔PG 双向核对（覆盖 9+2 共 11 个字段；`fee_rate_bps` 按 P3-1 留痕不参与比对）。
 ///
 /// - WAL 有、PG 无 → `missing_in_pg`（告警，不静默；启动恢复随后投影补齐）
 /// - PG 有、WAL 无 → `extra_in_pg`（硬失败，不得删除）
 /// - 同身份关键字段不一致 → `field_mismatches`（硬失败，不得覆盖）
+///
+/// P2-1 补充字段理由：
+/// - `filled_at` 错位会导致成交归错 UTC 日，直接影响 `§8.1` 日亏 `$20` 口径与日切 PnL；
+/// - `limit_price` 不符则事后无法审计是否按限价成交。
+///
+/// `filled_at` 精度与容差选择：
+/// - 禁止直接字符串比较；统一到 **UTC 秒级精度**（`i64` epoch seconds，PG 侧由
+///   `FLOOR(EXTRACT(EPOCH FROM f.filled_at))::bigint` 截断到秒，同秒内的亚秒微秒偏移在容差内不误报，
+///   跨秒 `>= 1s` 偏移必报 `filled_at` 不符）。
+/// - 选择精确到秒的理由：WAL 耐久模型 `FillFact.filled_at` 定义为 `u64`（UTC Unix 秒），
+///   投影写入 PG `TIMESTAMPTZ` 时亦以 `Utc.timestamp_opt(fact.filled_at as i64, 0)` 秒级写入，
+///   且 `§8.1` UTC 日切边界（`00:00:00Z`）为整秒边界，秒级截断既与 WAL 权威源无损对齐、不会改变
+///   UTC 归属日，又能避免 PG `TIMESTAMPTZ` 亚秒/微秒表示差异在同秒内误触发启动 Halt。
 pub async fn reconcile_fill_completeness(
     repo: &FillProjectionRepo,
     report: &WalReplayReport,
@@ -567,6 +580,14 @@ pub async fn reconcile_fill_completeness(
         if fact.exchange_order_id != row.exchange_order_id {
             fields.push("exchange_order_id");
         }
+        // P2-1：limit_price 走 quantize(PRICE_SCALE) 比对；PG 为 NULL 而 WAL 有值 → 记不符，不得跳过。
+        match (
+            quantize(fact.limit_price, PRICE_SCALE, "limit_price"),
+            row.limit_price.as_deref(),
+        ) {
+            (Ok(v), Some(pg_v)) if v == pg_v => {}
+            _ => fields.push("limit_price"),
+        }
         match quantize(fact.filled_price, PRICE_SCALE, "filled_price") {
             Ok(v) if v == row.filled_price => {}
             _ => fields.push("filled_price"),
@@ -578,6 +599,11 @@ pub async fn reconcile_fill_completeness(
         match quantize(fact.fee, FEE_SCALE, "fee") {
             Ok(v) if v == row.fee => {}
             _ => fields.push("fee"),
+        }
+        // P2-1：filled_at 禁止字符串比较，统一到 UTC 秒级精度（i64 epoch 秒）比对。
+        match i64::try_from(fact.filled_at) {
+            Ok(wal_secs) if wal_secs == row.filled_at => {}
+            _ => fields.push("filled_at"),
         }
         if !fields.is_empty() {
             field_mismatches.push(format!(
@@ -600,8 +626,8 @@ pub async fn reconcile_fill_completeness(
 }
 
 /// `FillFact` 不携带 source seq，无法精确切片“超出水位”的单条事实；因此当 WAL
-/// 水位高于已投影水位时，对该组 facts 执行幂等 `project()`：已存在 fill 只校验
-/// 不覆盖，仅新增缺失事实，重复启动 `inserted=0`。
+/// 水位高于已投影水位时，对该组做全量幂等 `project()`（复杂度 O(账户事实数)）：
+/// 已存在 fill 只校验不覆盖，仅新增缺失事实，重复启动 `inserted=0`。
 pub async fn recover_fill_projection(
     repo: &FillProjectionRepo,
     report: &WalReplayReport,
@@ -1583,6 +1609,151 @@ mod tests {
             2,
             "硬失败时不得删除 PG 多余行"
         );
+    }
+
+    /// P2-1 用例 1：`filled_at` 偏移 1 秒 → `field_mismatches` 含 `filled_at`，状态 `Failed`，PG 原值不被覆盖。
+    #[tokio::test]
+    async fn t22_fill_completeness_detects_filled_at_mismatch_1s() {
+        let (settlement, projection) = t22_setup().await;
+        let account = "acct-t22-filled-at-mismatch";
+        let token = "tok-t22-filled-at-mismatch";
+        let f1 = t22_fact(account, token, "tr-t22-fa-1s", 0.5);
+        let report = t22_wal_report(vec![f1.clone()], 1);
+        projection.project(&[f1]).await.unwrap();
+
+        let client = settlement.pool().get().await.unwrap();
+        client
+            .execute(
+                "UPDATE fills SET filled_at = filled_at + INTERVAL '1 second'
+                  WHERE platform='polymarket' AND account_id=$1 AND trade_id=$2",
+                &[&account, &"tr-t22-fa-1s"],
+            )
+            .await
+            .unwrap();
+
+        let rec = reconcile_fill_completeness(&projection, &report, account)
+            .await
+            .unwrap();
+        assert!(
+            rec.field_mismatches
+                .iter()
+                .any(|m| m.contains("tr-t22-fa-1s") && m.contains("filled_at")),
+            "mismatches={:?}",
+            rec.field_mismatches
+        );
+        assert!(rec.has_hard_failure());
+
+        let (status, _) = recover_fill_projection(&projection, &report, account).await;
+        assert!(matches!(status, StepStatus::Failed(_)), "{status:?}");
+        let rows = projection.load_account_fills(account).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].filled_at, 1_700_000_001,
+            "PG 原值（+1s）必须保留，不得被覆盖"
+        );
+    }
+
+    /// P2-1 用例 2：`limit_price` 不符（含改值与 NULL）→ `field_mismatches` 含 `limit_price`，状态 `Failed`，PG 原值不被覆盖。
+    #[tokio::test]
+    async fn t22_fill_completeness_detects_limit_price_mismatch_and_null() {
+        let (settlement, projection) = t22_setup().await;
+        let account = "acct-t22-limit-price-mismatch";
+        let token = "tok-t22-limit-price-mismatch";
+        let f1 = t22_fact(account, token, "tr-t22-lp-1", 0.5);
+        let report = t22_wal_report(vec![f1.clone()], 1);
+        projection.project(&[f1]).await.unwrap();
+
+        let client = settlement.pool().get().await.unwrap();
+        // (a) 改值 0.75
+        client
+            .execute(
+                "UPDATE fills SET limit_price = 0.75
+                  WHERE platform='polymarket' AND account_id=$1 AND trade_id=$2",
+                &[&account, &"tr-t22-lp-1"],
+            )
+            .await
+            .unwrap();
+
+        let rec = reconcile_fill_completeness(&projection, &report, account)
+            .await
+            .unwrap();
+        assert!(
+            rec.field_mismatches
+                .iter()
+                .any(|m| m.contains("tr-t22-lp-1") && m.contains("limit_price")),
+            "mismatches={:?}",
+            rec.field_mismatches
+        );
+        assert!(rec.has_hard_failure());
+
+        let (status, _) = recover_fill_projection(&projection, &report, account).await;
+        assert!(matches!(status, StepStatus::Failed(_)), "{status:?}");
+        let rows = projection.load_account_fills(account).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].limit_price.as_deref(),
+            Some("0.750000"),
+            "PG 原值不得被覆盖"
+        );
+
+        // (b) PG 为 NULL 而 WAL 有值 → 同样必须记不符，不得当作未设置跳过
+        client
+            .execute(
+                "UPDATE fills SET limit_price = NULL
+                  WHERE platform='polymarket' AND account_id=$1 AND trade_id=$2",
+                &[&account, &"tr-t22-lp-1"],
+            )
+            .await
+            .unwrap();
+        let rec_null = reconcile_fill_completeness(&projection, &report, account)
+            .await
+            .unwrap();
+        assert!(
+            rec_null
+                .field_mismatches
+                .iter()
+                .any(|m| m.contains("tr-t22-lp-1") && m.contains("limit_price")),
+            "NULL limit_price 必须检出: {:?}",
+            rec_null.field_mismatches
+        );
+        let (status_null, _) = recover_fill_projection(&projection, &report, account).await;
+        assert!(matches!(status_null, StepStatus::Failed(_)), "{status_null:?}");
+        let rows_null = projection.load_account_fills(account).await.unwrap();
+        assert_eq!(rows_null[0].limit_price, None, "PG NULL 原值不得被覆盖");
+    }
+
+    /// P2-1 用例 3（边界）：`filled_at` 在容差内（同秒内相邻精度位 +500000 微秒）→ 不得误报，恢复正常通过。
+    #[tokio::test]
+    async fn t22_fill_completeness_tolerates_subsecond_filled_at_within_same_second() {
+        let (settlement, projection) = t22_setup().await;
+        let account = "acct-t22-filled-at-subsec";
+        let token = "tok-t22-filled-at-subsec";
+        let f1 = t22_fact(account, token, "tr-t22-fa-subsec", 0.5);
+        let report = t22_wal_report(vec![f1.clone()], 1);
+        projection.project(&[f1]).await.unwrap();
+
+        let client = settlement.pool().get().await.unwrap();
+        client
+            .execute(
+                "UPDATE fills SET filled_at = filled_at + INTERVAL '999999 microseconds'
+                  WHERE platform='polymarket' AND account_id=$1 AND trade_id=$2",
+                &[&account, &"tr-t22-fa-subsec"],
+            )
+            .await
+            .unwrap();
+
+        let rec = reconcile_fill_completeness(&projection, &report, account)
+            .await
+            .unwrap();
+        assert!(
+            rec.field_mismatches.is_empty(),
+            "同秒内微秒级偏移在秒级容差内不得误报: {:?}",
+            rec.field_mismatches
+        );
+        assert!(!rec.has_hard_failure());
+
+        let (status, _) = recover_fill_projection(&projection, &report, account).await;
+        assert_eq!(status, StepStatus::Ok, "{status:?}");
     }
 
     /// 场景 4：accounting_effects 与当日一致 → PnL 恢复值正确喂入 DailyLossLimit。
