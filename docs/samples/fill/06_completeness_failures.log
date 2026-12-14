@@ -1,0 +1,114 @@
+warning: fields `maker_address`, `fee_rate_bps`, and `transaction_hash` are never read
+   --> src\fast\market_events.rs:219:5
+    |
+191 | struct TradeApiResponse {
+    |        ---------------- fields in this struct
+...
+219 |     maker_address: String,
+    |     ^^^^^^^^^^^^^
+...
+229 |     fee_rate_bps: String,
+    |     ^^^^^^^^^^^^
+...
+232 |     transaction_hash: String,
+    |     ^^^^^^^^^^^^^^^^
+    |
+    = note: `TradeApiResponse` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `timestamp` is never read
+   --> src\fast\rpc_pool.rs:151:5
+    |
+148 | struct LatencySample {
+    |        ------------- field in this struct
+...
+151 |     timestamp: Instant,
+    |     ^^^^^^^^^
+    |
+    = note: `LatencySample` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: method `advance_recovery_backoff` is never used
+   --> src\fast\rpc_pool.rs:267:8
+    |
+174 | impl RpcNode {
+    | ------------ method in this implementation
+...
+267 |     fn advance_recovery_backoff(&self) {
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `PaginatedResponseRaw` is never constructed
+   --> src\fast\state_sync.rs:129:8
+    |
+129 | struct PaginatedResponseRaw {
+    |        ^^^^^^^^^^^^^^^^^^^^
+
+warning: structure field `apiKeys` should have a snake case name
+   --> src\clob\client.rs:247:13
+    |
+247 |             apiKeys: Vec<ApiKeyCreds>,
+    |             ^^^^^^^ help: convert the identifier to snake case: `api_keys`
+    |
+    = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: structure field `orderType` should have a snake case name
+  --> src\types\clob_types.rs:87:9
+   |
+87 |     pub orderType: String,
+   |         ^^^^^^^^^ help: convert the identifier to snake case: `order_type`
+
+warning: structure field `postOnly` should have a snake case name
+  --> src\types\clob_types.rs:90:9
+   |
+90 |     pub postOnly: Option<bool>,
+   |         ^^^^^^^^ help: convert the identifier to snake case: `post_only`
+
+warning: structure field `errorMsg` should have a snake case name
+  --> src\types\clob_types.rs:99:9
+   |
+99 |     pub errorMsg: String,
+   |         ^^^^^^^^ help: convert the identifier to snake case: `error_msg`
+
+warning: structure field `orderID` should have a snake case name
+   --> src\types\clob_types.rs:102:9
+    |
+102 |     pub orderID: String,
+    |         ^^^^^^^ help: convert the identifier to snake case: `order_id`
+
+warning: structure field `takingAmount` should have a snake case name
+   --> src\types\clob_types.rs:109:9
+    |
+109 |     pub takingAmount: String,
+    |         ^^^^^^^^^^^^ help: convert the identifier to snake case: `taking_amount`
+
+warning: structure field `makingAmount` should have a snake case name
+   --> src\types\clob_types.rs:112:9
+    |
+112 |     pub makingAmount: String,
+    |         ^^^^^^^^^^^^ help: convert the identifier to snake case: `making_amount`
+
+warning: structure field `orderID` should have a snake case name
+   --> src\types\clob_types.rs:196:9
+    |
+196 |     pub orderID: String,
+    |         ^^^^^^^ help: convert the identifier to snake case: `order_id`
+
+warning: structure field `orderIDs` should have a snake case name
+   --> src\types\clob_types.rs:203:9
+    |
+203 |     pub orderIDs: Vec<String>,
+    |         ^^^^^^^^ help: convert the identifier to snake case: `order_ids`
+
+warning: structure field `errorMsg` should have a snake case name
+   --> src\types\clob_types.rs:212:9
+    |
+212 |     pub errorMsg: String,
+    |         ^^^^^^^^ help: convert the identifier to snake case: `error_msg`
+
+warning: `polymarket-rust` (lib) generated 14 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.37s
+     Running `target\debug\examples\fill_recovery_harness.exe failures`
+[2m2026-12-14T12:30:28.390306Z[0m [33m WARN[0m [2mpolymarket_rust::fast::startup_gate[0m[2m:[0m fill completeness: WAL 鏈?1 绗?PG 鏃狅紙鍛婅鍚庢姇褰辫ˉ榻愶級: ["tok-fill-failure/tr-fail-missing"]
+CASE1 missing_detected=true pg_after=1
+CASE2 extra_detected=true pg_after=2
+CASE3 mismatch_detected=true pg_price=0.900000
+WROTE 05_completeness_failures.json

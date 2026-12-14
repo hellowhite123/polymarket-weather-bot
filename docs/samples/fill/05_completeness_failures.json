@@ -1,0 +1,38 @@
+{
+  "authority": "POC-3 Fill completeness probe; real PostgreSQL 16.16",
+  "cases": [
+    {
+      "alert": "tracing::warn!(fill completeness: WAL 有 ... PG 无) + then idempotent project",
+      "case": "wal_has_pg_missing",
+      "deleted": false,
+      "detected": true,
+      "missing_in_pg": [
+        "tok-fill-failure/tr-fail-missing"
+      ],
+      "pg_count_after": 1,
+      "recovery_status": "Ok"
+    },
+    {
+      "case": "pg_has_wal_missing",
+      "deleted": false,
+      "detected": true,
+      "extra_in_pg": [
+        "tok-fill-failure/tr-fail-extra-2"
+      ],
+      "pg_count_after": 2,
+      "recovery_status": "Failed(\"WAL↔PG 完整性检查失败（fail-closed）: groups=1, wal_facts=1, pg_fills=2, missing_in_pg=[], extra_in_pg=[\\\"tok-fill-failure/tr-fail-extra-2\\\"], field_mismatches=[]\")"
+    },
+    {
+      "case": "same_count_field_mismatch",
+      "detected": true,
+      "field_mismatches": [
+        "tok-fill-failure/tr-fail-mismatch: filled_price"
+      ],
+      "overwritten": false,
+      "pg_count_after": 1,
+      "pg_filled_price_after": "0.900000",
+      "recovery_status": "Failed(\"WAL↔PG 完整性检查失败（fail-closed）: groups=1, wal_facts=1, pg_fills=1, missing_in_pg=[], extra_in_pg=[], field_mismatches=[\\\"tok-fill-failure/tr-fail-mismatch: filled_price\\\"]\")"
+    }
+  ],
+  "database": "aiweather_fill_test"
+}

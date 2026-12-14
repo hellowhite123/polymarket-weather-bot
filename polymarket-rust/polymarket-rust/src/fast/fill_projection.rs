@@ -89,6 +89,20 @@ impl std::fmt::Display for ProjectionError {
     }
 }
 
+/// 已投影到 PG 的单笔 fill（WAL↔PG 完整性检查用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedFill {
+    pub trade_id: String,
+    pub token_id: String,
+    pub side: String,
+    pub direction: String,
+    pub client_order_id: String,
+    pub exchange_order_id: String,
+    pub filled_price: String,
+    pub size: String,
+    pub fee: String,
+}
+
 /// WAL → PG 投影器。
 #[derive(Clone)]
 pub struct FillProjectionRepo {
@@ -418,6 +432,54 @@ impl FillProjectionRepo {
             .await
             .map_err(|e| ProjectionError::Db(format!("推进 fill_ingest_state 失败: {e}")))?;
         Ok(())
+    }
+
+    /// T-22 扩展：读取某账户在 PG `fills` 的全部逐笔投影，供 WAL↔PG 双向完整性检查。
+    ///
+    /// 只读；不修改、不删除、不补建。`direction` 来自 `orders`，用于检查方向一致性。
+    pub async fn load_account_fills(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<ProjectedFill>, ProjectionError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| ProjectionError::Unavailable(e.to_string()))?;
+        let rows = client
+            .query(
+                "SELECT f.trade_id,
+                        f.token_id,
+                        f.side,
+                        COALESCE(o.direction, '') AS direction,
+                        f.client_order_id,
+                        f.exchange_order_id,
+                        f.filled_price::text AS filled_price,
+                        f.size::text AS size,
+                        f.fee::text AS fee
+                   FROM fills f
+                   JOIN orders o ON o.order_id = f.order_id
+                  WHERE f.platform = 'polymarket'
+                    AND f.account_id = $1
+                  ORDER BY f.token_id, f.trade_id",
+                &[&account_id],
+            )
+            .await
+            .map_err(|e| ProjectionError::Db(format!("读取 PG fills 失败: {e}")))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| ProjectedFill {
+                trade_id: row.get("trade_id"),
+                token_id: row.get("token_id"),
+                side: row.get("side"),
+                direction: row.get("direction"),
+                client_order_id: row.get("client_order_id"),
+                exchange_order_id: row.get("exchange_order_id"),
+                filled_price: row.get("filled_price"),
+                size: row.get("size"),
+                fee: row.get("fee"),
+            })
+            .collect())
     }
 }
 

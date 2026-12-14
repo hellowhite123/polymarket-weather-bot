@@ -12,16 +12,19 @@
 //! recovery 只验证并报告，不自动修复账务；未实现/无法验证的步骤以
 //! [`StepStatus::Failed`] 显式登记，绝不静默放行。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
 use chrono::Utc;
 
-use crate::fast::fill_projection::{FillProjectionRepo, ProjectionReport};
+use crate::fast::fill_identity::{quantize, FEE_SCALE, PRICE_SCALE, SIZE_SCALE};
+use crate::fast::fill_projection::{
+    FillProjectionRepo, ProjectedFill, ProjectionError, ProjectionReport,
+};
 use crate::fast::fill_wal::{
-    reconcile_token_completeness, FillWal, IngestCompleteness, WalReplayReport,
+    reconcile_token_completeness, FillFact, FillWal, IngestCompleteness, WalReplayReport,
 };
 use crate::fast::settlement_repo::SettlementRepo;
 use crate::fast::state_sync::RemoteTrade;
@@ -430,7 +433,9 @@ pub struct StartupRecoveryResult {
 /// T-22：执行三项启动恢复（验证并报告；任何不一致 fail-closed）。
 pub async fn run_startup_recovery(input: &StartupRecoveryInput<'_>) -> StartupRecoveryResult {
     let fill_projection = match (input.projection_repo, input.wal_report) {
-        (Some(repo), Some(report)) => recover_fill_projection(repo, report).await.0,
+        (Some(repo), Some(report)) => {
+            recover_fill_projection(repo, report, input.account_id).await.0
+        }
         _ => StepStatus::Failed(
             "未配置 PostgreSQL/FillWal，无法验证 fill 投影恢复（fail-closed）".into(),
         ),
@@ -463,15 +468,175 @@ pub async fn run_startup_recovery(input: &StartupRecoveryInput<'_>) -> StartupRe
 
 /// T-22-01：按 `(account_id, token_id)` 水位幂等补投影，并在成功后推进水位。
 ///
+/// WAL↔PG 双向完整性对账结果（T-22 扩展）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FillReconciliation {
+    pub groups: usize,
+    pub wal_facts: usize,
+    pub pg_fills: usize,
+    /// WAL 有、PG 无（可告警后由投影补齐）。
+    pub missing_in_pg: Vec<String>,
+    /// PG 有、WAL 无（不得自动删除，必须 Halt）。
+    pub extra_in_pg: Vec<String>,
+    /// 同一 (token_id, trade_id) 的关键字段不一致（不得覆盖，必须 Halt）。
+    pub field_mismatches: Vec<String>,
+}
+
+impl FillReconciliation {
+    /// 硬失败：PG 多行或字段不一致；缺失只是告警，随后由幂等投影补齐。
+    pub fn has_hard_failure(&self) -> bool {
+        !self.extra_in_pg.is_empty() || !self.field_mismatches.is_empty()
+    }
+
+    pub fn summary(&self) -> String {
+        format!(
+            "groups={}, wal_facts={}, pg_fills={}, missing_in_pg={:?}, extra_in_pg={:?}, field_mismatches={:?}",
+            self.groups,
+            self.wal_facts,
+            self.pg_fills,
+            self.missing_in_pg,
+            self.extra_in_pg,
+            self.field_mismatches
+        )
+    }
+}
+
+/// 对指定账户做 WAL↔PG 双向核对。
+///
+/// - WAL 有、PG 无 → `missing_in_pg`（告警，不静默；启动恢复随后投影补齐）
+/// - PG 有、WAL 无 → `extra_in_pg`（硬失败，不得删除）
+/// - 同身份关键字段不一致 → `field_mismatches`（硬失败，不得覆盖）
+pub async fn reconcile_fill_completeness(
+    repo: &FillProjectionRepo,
+    report: &WalReplayReport,
+    account_id: &str,
+) -> Result<FillReconciliation, ProjectionError> {
+    let wal: Vec<&FillFact> = report
+        .facts
+        .iter()
+        .filter(|f| f.account_id == account_id)
+        .collect();
+    let pg: Vec<ProjectedFill> = repo.load_account_fills(account_id).await?;
+
+    let mut wal_map: BTreeMap<(String, String), &FillFact> = BTreeMap::new();
+    let mut pg_map: BTreeMap<(String, String), &ProjectedFill> = BTreeMap::new();
+    let mut groups: BTreeSet<String> = BTreeSet::new();
+    for fact in &wal {
+        wal_map.insert(
+            (fact.token_id.clone(), fact.trade_id.clone()),
+            fact,
+        );
+        groups.insert(fact.token_id.clone());
+    }
+    for row in &pg {
+        pg_map.insert((row.token_id.clone(), row.trade_id.clone()), row);
+        groups.insert(row.token_id.clone());
+    }
+
+    let mut missing_in_pg = Vec::new();
+    let mut extra_in_pg = Vec::new();
+    let mut field_mismatches = Vec::new();
+
+    for (token_id, trade_id) in wal_map.keys() {
+        if !pg_map.contains_key(&(token_id.clone(), trade_id.clone())) {
+            missing_in_pg.push(format!("{token_id}/{trade_id}"));
+        }
+    }
+    for (token_id, trade_id) in pg_map.keys() {
+        if !wal_map.contains_key(&(token_id.clone(), trade_id.clone())) {
+            extra_in_pg.push(format!("{token_id}/{trade_id}"));
+        }
+    }
+    for (key, fact) in &wal_map {
+        let Some(row) = pg_map.get(key) else {
+            continue;
+        };
+        let mut fields = Vec::new();
+        if fact.side != row.side {
+            fields.push("side");
+        }
+        if fact.direction.as_deref().unwrap_or("") != row.direction {
+            fields.push("direction");
+        }
+        if fact.token_id != row.token_id {
+            fields.push("token_id");
+        }
+        if fact.client_order_id.as_deref().unwrap_or("") != row.client_order_id {
+            fields.push("client_order_id");
+        }
+        if fact.exchange_order_id != row.exchange_order_id {
+            fields.push("exchange_order_id");
+        }
+        match quantize(fact.filled_price, PRICE_SCALE, "filled_price") {
+            Ok(v) if v == row.filled_price => {}
+            _ => fields.push("filled_price"),
+        }
+        match quantize(fact.size, SIZE_SCALE, "size") {
+            Ok(v) if v == row.size => {}
+            _ => fields.push("size"),
+        }
+        match quantize(fact.fee, FEE_SCALE, "fee") {
+            Ok(v) if v == row.fee => {}
+            _ => fields.push("fee"),
+        }
+        if !fields.is_empty() {
+            field_mismatches.push(format!(
+                "{}/{}: {}",
+                key.0,
+                key.1,
+                fields.join(",")
+            ));
+        }
+    }
+
+    Ok(FillReconciliation {
+        groups: groups.len(),
+        wal_facts: wal.len(),
+        pg_fills: pg.len(),
+        missing_in_pg,
+        extra_in_pg,
+        field_mismatches,
+    })
+}
+
 /// `FillFact` 不携带 source seq，无法精确切片“超出水位”的单条事实；因此当 WAL
 /// 水位高于已投影水位时，对该组 facts 执行幂等 `project()`：已存在 fill 只校验
 /// 不覆盖，仅新增缺失事实，重复启动 `inserted=0`。
 pub async fn recover_fill_projection(
     repo: &FillProjectionRepo,
     report: &WalReplayReport,
+    account_id: &str,
 ) -> (StepStatus, ProjectionReport) {
     let mut stats = ProjectionReport::default();
+    let pre = match reconcile_fill_completeness(repo, report, account_id).await {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StepStatus::Failed(format!("WAL↔PG 完整性检查失败（fail-closed）: {e}")),
+                stats,
+            )
+        }
+    };
+    if pre.has_hard_failure() {
+        return (
+            StepStatus::Failed(format!(
+                "WAL↔PG 完整性检查失败（fail-closed）: {}",
+                pre.summary()
+            )),
+            stats,
+        );
+    }
+    if !pre.missing_in_pg.is_empty() {
+        // 任务要求：WAL 有、PG 无必须“检出 + 告警”，不得静默通过；
+        // 告警后由下方幂等 project 补齐，post-check 再验证补齐结果。
+        tracing::warn!(
+            "fill completeness: WAL 有 {} 笔 PG 无（告警后投影补齐）: {:?}",
+            pre.missing_in_pg.len(),
+            pre.missing_in_pg
+        );
+    }
     if report.facts.is_empty() {
+        // 空 WAL + 空 PG 才是干净；PG 有行时 pre.has_hard_failure 已拦截。
         return (StepStatus::Ok, stats);
     }
     if report.watermarks.is_empty() {
@@ -563,6 +728,25 @@ pub async fn recover_fill_projection(
             );
         }
         advanced += 1;
+    }
+
+    let post = match reconcile_fill_completeness(repo, report, account_id).await {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StepStatus::Failed(format!("WAL↔PG 完整性复查失败（fail-closed）: {e}")),
+                stats,
+            )
+        }
+    };
+    if post.has_hard_failure() || !post.missing_in_pg.is_empty() {
+        return (
+            StepStatus::Failed(format!(
+                "WAL↔PG 完整性复查未闭合（fail-closed）: {}",
+                post.summary()
+            )),
+            stats,
+        );
     }
 
     tracing::info!(
@@ -1274,7 +1458,7 @@ mod tests {
         let fact = t22_fact(account, token, "tr-t22-proj-1", 0.5);
         let report = t22_wal_report(vec![fact.clone()], 42);
 
-        let (status, stats) = recover_fill_projection(&projection, &report).await;
+        let (status, stats) = recover_fill_projection(&projection, &report, account).await;
         assert_eq!(status, StepStatus::Ok, "{status:?}");
         assert_eq!(stats.inserted, 1, "首次恢复应补投影 1 笔");
         assert_eq!(
@@ -1288,7 +1472,7 @@ mod tests {
 
         // 重启幂等：同一事实再次恢复只做幂等校验，不重复插入；水位单调前进。
         let report2 = t22_wal_report(vec![fact], 43);
-        let (status2, stats2) = recover_fill_projection(&projection, &report2).await;
+        let (status2, stats2) = recover_fill_projection(&projection, &report2, account).await;
         assert_eq!(status2, StepStatus::Ok, "{status2:?}");
         assert_eq!(stats2.inserted, 0);
         assert_eq!(stats2.idempotent, 1);
@@ -1313,9 +1497,12 @@ mod tests {
             .expect("seed projection");
 
         let report = t22_wal_report(vec![t22_fact(account, token, "tr-t22-conflict-1", 0.7)], 7);
-        let (status, _) = recover_fill_projection(&projection, &report).await;
+        let (status, _) = recover_fill_projection(&projection, &report, account).await;
         match &status {
-            StepStatus::Failed(e) => assert!(e.contains("投影失败"), "{e}"),
+            StepStatus::Failed(e) => assert!(
+                e.contains("完整性检查失败") || e.contains("投影失败"),
+                "{e}"
+            ),
             other => panic!("投影冲突必须 fail-closed，实际 {other:?}"),
         }
 
@@ -1335,6 +1522,67 @@ mod tests {
             }
             other => panic!("投影冲突必须阻止 READY，实际 {other:?}"),
         }
+    }
+
+    /// T-22 扩展：WAL↔PG 双向完整性（缺失告警 / 多余+字段不符硬失败）。
+    #[tokio::test]
+    async fn t22_fill_completeness_detects_missing_extra_and_mismatch() {
+        let (settlement, projection) = t22_setup().await;
+        let account = "acct-t22-completeness";
+        let token = "tok-t22-completeness";
+        let f1 = t22_fact(account, token, "tr-t22-c-1", 0.5);
+        let report = t22_wal_report(vec![f1.clone()], 1);
+
+        // WAL 有、PG 无 → 缺失，但不是硬失败（告警后投影补齐）。
+        let pre = reconcile_fill_completeness(&projection, &report, account)
+            .await
+            .unwrap();
+        assert_eq!(pre.missing_in_pg, vec![format!("{token}/tr-t22-c-1")]);
+        assert!(!pre.has_hard_failure());
+
+        projection.project(&[f1.clone()]).await.unwrap();
+        let clean = reconcile_fill_completeness(&projection, &report, account)
+            .await
+            .unwrap();
+        assert!(clean.missing_in_pg.is_empty());
+        assert!(clean.extra_in_pg.is_empty());
+        assert!(clean.field_mismatches.is_empty());
+
+        // PG 有、WAL 无 → 多余，硬失败；不得自动删除。
+        let extra = t22_fact(account, token, "tr-t22-c-2", 0.6);
+        projection.project(&[extra]).await.unwrap();
+        let with_extra = reconcile_fill_completeness(&projection, &report, account)
+            .await
+            .unwrap();
+        assert_eq!(with_extra.extra_in_pg, vec![format!("{token}/tr-t22-c-2")]);
+        assert!(with_extra.has_hard_failure());
+
+        // 笔数一致但金额不符 → 字段硬失败；保留 PG 原值，不覆盖。
+        let client = settlement.pool().get().await.unwrap();
+        client
+            .execute(
+                "UPDATE fills SET filled_price = 0.9
+                  WHERE platform='polymarket' AND account_id=$1 AND trade_id=$2",
+                &[&account, &"tr-t22-c-1"],
+            )
+            .await
+            .unwrap();
+        let with_mismatch = reconcile_fill_completeness(&projection, &report, account)
+            .await
+            .unwrap();
+        assert!(with_mismatch
+            .field_mismatches
+            .iter()
+            .any(|m| m.contains("tr-t22-c-1") && m.contains("filled_price")));
+        assert!(with_mismatch.has_hard_failure());
+
+        let (status, _) = recover_fill_projection(&projection, &report, account).await;
+        assert!(matches!(status, StepStatus::Failed(_)), "{status:?}");
+        assert_eq!(
+            projection.load_account_fills(account).await.unwrap().len(),
+            2,
+            "硬失败时不得删除 PG 多余行"
+        );
     }
 
     /// 场景 4：accounting_effects 与当日一致 → PnL 恢复值正确喂入 DailyLossLimit。

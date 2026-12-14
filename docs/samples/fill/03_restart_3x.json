@@ -1,0 +1,913 @@
+{
+  "all_snapshots_equal": true,
+  "expected_count": 24,
+  "first_restart": {
+    "comparison": {
+      "all_equal": true,
+      "count_equal": true,
+      "per_trade_equal": true,
+      "pnl_at_outcome_1_equal": true,
+      "sum_fee_equal": true,
+      "sum_size_equal": true,
+      "weighted_avg_price_equal": true
+    },
+    "completeness": "groups=2, wal_facts=24, pg_fills=24, missing_in_pg=[], extra_in_pg=[], field_mismatches=[]",
+    "fill_projection_status": "Ok",
+    "ledger_applied": 24,
+    "pg_rows": 24,
+    "pnl_at_outcome_1": 50.94,
+    "restart_index": 1,
+    "summary": {
+      "by_direction": {
+        "BUY_NO": 12,
+        "BUY_YES": 12
+      },
+      "by_side": {
+        "BUY": 24
+      },
+      "count": 24,
+      "pnl_at_outcome_1": 50.94,
+      "sum_fee": 0.6,
+      "sum_size": 108.0,
+      "trades": {
+        "tr-tok-fill-no-0-0": {
+          "direction": "BUY_NO",
+          "fee": "0.010000",
+          "filled_price": "0.500000",
+          "side": "BUY",
+          "size": "3.000000",
+          "token_id": "tok-fill-no"
+        },
+        "tr-tok-fill-no-0-1": {
+          "direction": "BUY_NO",
+          "fee": "0.020000",
+          "filled_price": "0.510000",
+          "side": "BUY",
+          "size": "4.000000",
+          "token_id": "tok-fill-no"
+        },
+        "tr-tok-fill-no-0-2": {
+          "direction": "BUY_NO",
+          "fee": "0.030000",
+          "filled_price": "0.520000",
+          "side": "BUY",
+          "size": "5.000000",
+          "token_id": "tok-fill-no"
+        },
+        "tr-tok-fill-no-0-3": {
+          "direction": "BUY_NO",
+          "fee": "0.040000",
+          "filled_price": "0.530000",
+          "side": "BUY",
+          "size": "6.000000",
+          "token_id": "tok-fill-no"
+        },
+        "tr-tok-fill-no-1-0": {
+          "direction": "BUY_NO",
+          "fee": "0.010000",
+          "filled_price": "0.505000",
+          "side": "BUY",
+          "size": "3.000000",
+          "token_id": "tok-fill-no"
+        },
+        "tr-tok-fill-no-1-1": {
+          "direction": "BUY_NO",
+          "fee": "0.020000",
+          "filled_price": "0.515000",
+          "side": "BUY",
+          "size": "4.000000",
+          "token_id": "tok-fill-no"
+        },
+        "tr-tok-fill-no-1-2": {
+          "direction": "BUY_NO",
+          "fee": "0.030000",
+          "filled_price": "0.525000",
+          "side": "BUY",
+          "size": "5.000000",
+          "token_id": "tok-fill-no"
+        },
+        "tr-tok-fill-no-1-3": {
+          "direction": "BUY_NO",
+          "fee": "0.040000",
+          "filled_price": "0.535000",
+          "side": "BUY",
+          "size": "6.000000",
+          "token_id": "tok-fill-no"
+        },
+        "tr-tok-fill-no-2-0": {
+          "direction": "BUY_NO",
+          "fee": "0.010000",
+          "filled_price": "0.510000",
+          "side": "BUY",
+          "size": "3.000000",
+          "token_id": "tok-fill-no"
+        },
+        "tr-tok-fill-no-2-1": {
+          "direction": "BUY_NO",
+          "fee": "0.020000",
+          "filled_price": "0.520000",
+          "side": "BUY",
+          "size": "4.000000",
+          "token_id": "tok-fill-no"
+        },
+        "tr-tok-fill-no-2-2": {
+          "direction": "BUY_NO",
+          "fee": "0.030000",
+          "filled_price": "0.530000",
+          "side": "BUY",
+          "size": "5.000000",
+          "token_id": "tok-fill-no"
+        },
+        "tr-tok-fill-no-2-3": {
+          "direction": "BUY_NO",
+          "fee": "0.040000",
+          "filled_price": "0.540000",
+          "side": "BUY",
+          "size": "6.000000",
+          "token_id": "tok-fill-no"
+        },
+        "tr-tok-fill-yes-0-0": {
+          "direction": "BUY_YES",
+          "fee": "0.010000",
+          "filled_price": "0.500000",
+          "side": "BUY",
+          "size": "3.000000",
+          "token_id": "tok-fill-yes"
+        },
+        "tr-tok-fill-yes-0-1": {
+          "direction": "BUY_YES",
+          "fee": "0.020000",
+          "filled_price": "0.510000",
+          "side": "BUY",
+          "size": "4.000000",
+          "token_id": "tok-fill-yes"
+        },
+        "tr-tok-fill-yes-0-2": {
+          "direction": "BUY_YES",
+          "fee": "0.030000",
+          "filled_price": "0.520000",
+          "side": "BUY",
+          "size": "5.000000",
+          "token_id": "tok-fill-yes"
+        },
+        "tr-tok-fill-yes-0-3": {
+          "direction": "BUY_YES",
+          "fee": "0.040000",
+          "filled_price": "0.530000",
+          "side": "BUY",
+          "size": "6.000000",
+          "token_id": "tok-fill-yes"
+        },
+        "tr-tok-fill-yes-1-0": {
+          "direction": "BUY_YES",
+          "fee": "0.010000",
+          "filled_price": "0.505000",
+          "side": "BUY",
+          "size": "3.000000",
+          "token_id": "tok-fill-yes"
+        },
+        "tr-tok-fill-yes-1-1": {
+          "direction": "BUY_YES",
+          "fee": "0.020000",
+          "filled_price": "0.515000",
+          "side": "BUY",
+          "size": "4.000000",
+          "token_id": "tok-fill-yes"
+        },
+        "tr-tok-fill-yes-1-2": {
+          "direction": "BUY_YES",
+          "fee": "0.030000",
+          "filled_price": "0.525000",
+          "side": "BUY",
+          "size": "5.000000",
+          "token_id": "tok-fill-yes"
+        },
+        "tr-tok-fill-yes-1-3": {
+          "direction": "BUY_YES",
+          "fee": "0.040000",
+          "filled_price": "0.535000",
+          "side": "BUY",
+          "size": "6.000000",
+          "token_id": "tok-fill-yes"
+        },
+        "tr-tok-fill-yes-2-0": {
+          "direction": "BUY_YES",
+          "fee": "0.010000",
+          "filled_price": "0.510000",
+          "side": "BUY",
+          "size": "3.000000",
+          "token_id": "tok-fill-yes"
+        },
+        "tr-tok-fill-yes-2-1": {
+          "direction": "BUY_YES",
+          "fee": "0.020000",
+          "filled_price": "0.520000",
+          "side": "BUY",
+          "size": "4.000000",
+          "token_id": "tok-fill-yes"
+        },
+        "tr-tok-fill-yes-2-2": {
+          "direction": "BUY_YES",
+          "fee": "0.030000",
+          "filled_price": "0.530000",
+          "side": "BUY",
+          "size": "5.000000",
+          "token_id": "tok-fill-yes"
+        },
+        "tr-tok-fill-yes-2-3": {
+          "direction": "BUY_YES",
+          "fee": "0.040000",
+          "filled_price": "0.540000",
+          "side": "BUY",
+          "size": "6.000000",
+          "token_id": "tok-fill-yes"
+        }
+      },
+      "weighted_avg_price": 0.522778
+    },
+    "wal_facts": 24
+  },
+  "no_duplicates": true,
+  "phase": "restart_3x",
+  "pnl_not_double_counted": true,
+  "runs": [
+    {
+      "comparison": {
+        "all_equal": true,
+        "count_equal": true,
+        "per_trade_equal": true,
+        "pnl_at_outcome_1_equal": true,
+        "sum_fee_equal": true,
+        "sum_size_equal": true,
+        "weighted_avg_price_equal": true
+      },
+      "completeness": "groups=2, wal_facts=24, pg_fills=24, missing_in_pg=[], extra_in_pg=[], field_mismatches=[]",
+      "fill_projection_status": "Ok",
+      "ledger_applied": 24,
+      "pg_rows": 24,
+      "pnl_at_outcome_1": 50.94,
+      "restart_index": 2,
+      "summary": {
+        "by_direction": {
+          "BUY_NO": 12,
+          "BUY_YES": 12
+        },
+        "by_side": {
+          "BUY": 24
+        },
+        "count": 24,
+        "pnl_at_outcome_1": 50.94,
+        "sum_fee": 0.6,
+        "sum_size": 108.0,
+        "trades": {
+          "tr-tok-fill-no-0-0": {
+            "direction": "BUY_NO",
+            "fee": "0.010000",
+            "filled_price": "0.500000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-0-1": {
+            "direction": "BUY_NO",
+            "fee": "0.020000",
+            "filled_price": "0.510000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-0-2": {
+            "direction": "BUY_NO",
+            "fee": "0.030000",
+            "filled_price": "0.520000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-0-3": {
+            "direction": "BUY_NO",
+            "fee": "0.040000",
+            "filled_price": "0.530000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-1-0": {
+            "direction": "BUY_NO",
+            "fee": "0.010000",
+            "filled_price": "0.505000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-1-1": {
+            "direction": "BUY_NO",
+            "fee": "0.020000",
+            "filled_price": "0.515000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-1-2": {
+            "direction": "BUY_NO",
+            "fee": "0.030000",
+            "filled_price": "0.525000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-1-3": {
+            "direction": "BUY_NO",
+            "fee": "0.040000",
+            "filled_price": "0.535000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-2-0": {
+            "direction": "BUY_NO",
+            "fee": "0.010000",
+            "filled_price": "0.510000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-2-1": {
+            "direction": "BUY_NO",
+            "fee": "0.020000",
+            "filled_price": "0.520000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-2-2": {
+            "direction": "BUY_NO",
+            "fee": "0.030000",
+            "filled_price": "0.530000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-2-3": {
+            "direction": "BUY_NO",
+            "fee": "0.040000",
+            "filled_price": "0.540000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-yes-0-0": {
+            "direction": "BUY_YES",
+            "fee": "0.010000",
+            "filled_price": "0.500000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-0-1": {
+            "direction": "BUY_YES",
+            "fee": "0.020000",
+            "filled_price": "0.510000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-0-2": {
+            "direction": "BUY_YES",
+            "fee": "0.030000",
+            "filled_price": "0.520000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-0-3": {
+            "direction": "BUY_YES",
+            "fee": "0.040000",
+            "filled_price": "0.530000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-1-0": {
+            "direction": "BUY_YES",
+            "fee": "0.010000",
+            "filled_price": "0.505000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-1-1": {
+            "direction": "BUY_YES",
+            "fee": "0.020000",
+            "filled_price": "0.515000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-1-2": {
+            "direction": "BUY_YES",
+            "fee": "0.030000",
+            "filled_price": "0.525000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-1-3": {
+            "direction": "BUY_YES",
+            "fee": "0.040000",
+            "filled_price": "0.535000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-2-0": {
+            "direction": "BUY_YES",
+            "fee": "0.010000",
+            "filled_price": "0.510000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-2-1": {
+            "direction": "BUY_YES",
+            "fee": "0.020000",
+            "filled_price": "0.520000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-2-2": {
+            "direction": "BUY_YES",
+            "fee": "0.030000",
+            "filled_price": "0.530000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-2-3": {
+            "direction": "BUY_YES",
+            "fee": "0.040000",
+            "filled_price": "0.540000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-yes"
+          }
+        },
+        "weighted_avg_price": 0.522778
+      },
+      "wal_facts": 24
+    },
+    {
+      "comparison": {
+        "all_equal": true,
+        "count_equal": true,
+        "per_trade_equal": true,
+        "pnl_at_outcome_1_equal": true,
+        "sum_fee_equal": true,
+        "sum_size_equal": true,
+        "weighted_avg_price_equal": true
+      },
+      "completeness": "groups=2, wal_facts=24, pg_fills=24, missing_in_pg=[], extra_in_pg=[], field_mismatches=[]",
+      "fill_projection_status": "Ok",
+      "ledger_applied": 24,
+      "pg_rows": 24,
+      "pnl_at_outcome_1": 50.94,
+      "restart_index": 3,
+      "summary": {
+        "by_direction": {
+          "BUY_NO": 12,
+          "BUY_YES": 12
+        },
+        "by_side": {
+          "BUY": 24
+        },
+        "count": 24,
+        "pnl_at_outcome_1": 50.94,
+        "sum_fee": 0.6,
+        "sum_size": 108.0,
+        "trades": {
+          "tr-tok-fill-no-0-0": {
+            "direction": "BUY_NO",
+            "fee": "0.010000",
+            "filled_price": "0.500000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-0-1": {
+            "direction": "BUY_NO",
+            "fee": "0.020000",
+            "filled_price": "0.510000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-0-2": {
+            "direction": "BUY_NO",
+            "fee": "0.030000",
+            "filled_price": "0.520000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-0-3": {
+            "direction": "BUY_NO",
+            "fee": "0.040000",
+            "filled_price": "0.530000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-1-0": {
+            "direction": "BUY_NO",
+            "fee": "0.010000",
+            "filled_price": "0.505000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-1-1": {
+            "direction": "BUY_NO",
+            "fee": "0.020000",
+            "filled_price": "0.515000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-1-2": {
+            "direction": "BUY_NO",
+            "fee": "0.030000",
+            "filled_price": "0.525000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-1-3": {
+            "direction": "BUY_NO",
+            "fee": "0.040000",
+            "filled_price": "0.535000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-2-0": {
+            "direction": "BUY_NO",
+            "fee": "0.010000",
+            "filled_price": "0.510000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-2-1": {
+            "direction": "BUY_NO",
+            "fee": "0.020000",
+            "filled_price": "0.520000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-2-2": {
+            "direction": "BUY_NO",
+            "fee": "0.030000",
+            "filled_price": "0.530000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-2-3": {
+            "direction": "BUY_NO",
+            "fee": "0.040000",
+            "filled_price": "0.540000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-yes-0-0": {
+            "direction": "BUY_YES",
+            "fee": "0.010000",
+            "filled_price": "0.500000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-0-1": {
+            "direction": "BUY_YES",
+            "fee": "0.020000",
+            "filled_price": "0.510000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-0-2": {
+            "direction": "BUY_YES",
+            "fee": "0.030000",
+            "filled_price": "0.520000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-0-3": {
+            "direction": "BUY_YES",
+            "fee": "0.040000",
+            "filled_price": "0.530000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-1-0": {
+            "direction": "BUY_YES",
+            "fee": "0.010000",
+            "filled_price": "0.505000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-1-1": {
+            "direction": "BUY_YES",
+            "fee": "0.020000",
+            "filled_price": "0.515000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-1-2": {
+            "direction": "BUY_YES",
+            "fee": "0.030000",
+            "filled_price": "0.525000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-1-3": {
+            "direction": "BUY_YES",
+            "fee": "0.040000",
+            "filled_price": "0.535000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-2-0": {
+            "direction": "BUY_YES",
+            "fee": "0.010000",
+            "filled_price": "0.510000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-2-1": {
+            "direction": "BUY_YES",
+            "fee": "0.020000",
+            "filled_price": "0.520000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-2-2": {
+            "direction": "BUY_YES",
+            "fee": "0.030000",
+            "filled_price": "0.530000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-2-3": {
+            "direction": "BUY_YES",
+            "fee": "0.040000",
+            "filled_price": "0.540000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-yes"
+          }
+        },
+        "weighted_avg_price": 0.522778
+      },
+      "wal_facts": 24
+    },
+    {
+      "comparison": {
+        "all_equal": true,
+        "count_equal": true,
+        "per_trade_equal": true,
+        "pnl_at_outcome_1_equal": true,
+        "sum_fee_equal": true,
+        "sum_size_equal": true,
+        "weighted_avg_price_equal": true
+      },
+      "completeness": "groups=2, wal_facts=24, pg_fills=24, missing_in_pg=[], extra_in_pg=[], field_mismatches=[]",
+      "fill_projection_status": "Ok",
+      "ledger_applied": 24,
+      "pg_rows": 24,
+      "pnl_at_outcome_1": 50.94,
+      "restart_index": 4,
+      "summary": {
+        "by_direction": {
+          "BUY_NO": 12,
+          "BUY_YES": 12
+        },
+        "by_side": {
+          "BUY": 24
+        },
+        "count": 24,
+        "pnl_at_outcome_1": 50.94,
+        "sum_fee": 0.6,
+        "sum_size": 108.0,
+        "trades": {
+          "tr-tok-fill-no-0-0": {
+            "direction": "BUY_NO",
+            "fee": "0.010000",
+            "filled_price": "0.500000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-0-1": {
+            "direction": "BUY_NO",
+            "fee": "0.020000",
+            "filled_price": "0.510000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-0-2": {
+            "direction": "BUY_NO",
+            "fee": "0.030000",
+            "filled_price": "0.520000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-0-3": {
+            "direction": "BUY_NO",
+            "fee": "0.040000",
+            "filled_price": "0.530000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-1-0": {
+            "direction": "BUY_NO",
+            "fee": "0.010000",
+            "filled_price": "0.505000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-1-1": {
+            "direction": "BUY_NO",
+            "fee": "0.020000",
+            "filled_price": "0.515000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-1-2": {
+            "direction": "BUY_NO",
+            "fee": "0.030000",
+            "filled_price": "0.525000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-1-3": {
+            "direction": "BUY_NO",
+            "fee": "0.040000",
+            "filled_price": "0.535000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-2-0": {
+            "direction": "BUY_NO",
+            "fee": "0.010000",
+            "filled_price": "0.510000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-2-1": {
+            "direction": "BUY_NO",
+            "fee": "0.020000",
+            "filled_price": "0.520000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-2-2": {
+            "direction": "BUY_NO",
+            "fee": "0.030000",
+            "filled_price": "0.530000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-no-2-3": {
+            "direction": "BUY_NO",
+            "fee": "0.040000",
+            "filled_price": "0.540000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-no"
+          },
+          "tr-tok-fill-yes-0-0": {
+            "direction": "BUY_YES",
+            "fee": "0.010000",
+            "filled_price": "0.500000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-0-1": {
+            "direction": "BUY_YES",
+            "fee": "0.020000",
+            "filled_price": "0.510000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-0-2": {
+            "direction": "BUY_YES",
+            "fee": "0.030000",
+            "filled_price": "0.520000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-0-3": {
+            "direction": "BUY_YES",
+            "fee": "0.040000",
+            "filled_price": "0.530000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-1-0": {
+            "direction": "BUY_YES",
+            "fee": "0.010000",
+            "filled_price": "0.505000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-1-1": {
+            "direction": "BUY_YES",
+            "fee": "0.020000",
+            "filled_price": "0.515000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-1-2": {
+            "direction": "BUY_YES",
+            "fee": "0.030000",
+            "filled_price": "0.525000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-1-3": {
+            "direction": "BUY_YES",
+            "fee": "0.040000",
+            "filled_price": "0.535000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-2-0": {
+            "direction": "BUY_YES",
+            "fee": "0.010000",
+            "filled_price": "0.510000",
+            "side": "BUY",
+            "size": "3.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-2-1": {
+            "direction": "BUY_YES",
+            "fee": "0.020000",
+            "filled_price": "0.520000",
+            "side": "BUY",
+            "size": "4.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-2-2": {
+            "direction": "BUY_YES",
+            "fee": "0.030000",
+            "filled_price": "0.530000",
+            "side": "BUY",
+            "size": "5.000000",
+            "token_id": "tok-fill-yes"
+          },
+          "tr-tok-fill-yes-2-3": {
+            "direction": "BUY_YES",
+            "fee": "0.040000",
+            "filled_price": "0.540000",
+            "side": "BUY",
+            "size": "6.000000",
+            "token_id": "tok-fill-yes"
+          }
+        },
+        "weighted_avg_price": 0.522778
+      },
+      "wal_facts": 24
+    }
+  ]
+}

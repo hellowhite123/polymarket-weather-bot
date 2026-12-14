@@ -1,0 +1,741 @@
+warning: fields `maker_address`, `fee_rate_bps`, and `transaction_hash` are never read
+   --> src\fast\market_events.rs:219:5
+    |
+191 | struct TradeApiResponse {
+    |        ---------------- fields in this struct
+...
+219 |     maker_address: String,
+    |     ^^^^^^^^^^^^^
+...
+229 |     fee_rate_bps: String,
+    |     ^^^^^^^^^^^^
+...
+232 |     transaction_hash: String,
+    |     ^^^^^^^^^^^^^^^^
+    |
+    = note: `TradeApiResponse` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `timestamp` is never read
+   --> src\fast\rpc_pool.rs:151:5
+    |
+148 | struct LatencySample {
+    |        ------------- field in this struct
+...
+151 |     timestamp: Instant,
+    |     ^^^^^^^^^
+    |
+    = note: `LatencySample` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: method `advance_recovery_backoff` is never used
+   --> src\fast\rpc_pool.rs:267:8
+    |
+174 | impl RpcNode {
+    | ------------ method in this implementation
+...
+267 |     fn advance_recovery_backoff(&self) {
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `PaginatedResponseRaw` is never constructed
+   --> src\fast\state_sync.rs:129:8
+    |
+129 | struct PaginatedResponseRaw {
+    |        ^^^^^^^^^^^^^^^^^^^^
+
+warning: structure field `apiKeys` should have a snake case name
+   --> src\clob\client.rs:247:13
+    |
+247 |             apiKeys: Vec<ApiKeyCreds>,
+    |             ^^^^^^^ help: convert the identifier to snake case: `api_keys`
+    |
+    = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: structure field `orderType` should have a snake case name
+  --> src\types\clob_types.rs:87:9
+   |
+87 |     pub orderType: String,
+   |         ^^^^^^^^^ help: convert the identifier to snake case: `order_type`
+
+warning: structure field `postOnly` should have a snake case name
+  --> src\types\clob_types.rs:90:9
+   |
+90 |     pub postOnly: Option<bool>,
+   |         ^^^^^^^^ help: convert the identifier to snake case: `post_only`
+
+warning: structure field `errorMsg` should have a snake case name
+  --> src\types\clob_types.rs:99:9
+   |
+99 |     pub errorMsg: String,
+   |         ^^^^^^^^ help: convert the identifier to snake case: `error_msg`
+
+warning: structure field `orderID` should have a snake case name
+   --> src\types\clob_types.rs:102:9
+    |
+102 |     pub orderID: String,
+    |         ^^^^^^^ help: convert the identifier to snake case: `order_id`
+
+warning: structure field `takingAmount` should have a snake case name
+   --> src\types\clob_types.rs:109:9
+    |
+109 |     pub takingAmount: String,
+    |         ^^^^^^^^^^^^ help: convert the identifier to snake case: `taking_amount`
+
+warning: structure field `makingAmount` should have a snake case name
+   --> src\types\clob_types.rs:112:9
+    |
+112 |     pub makingAmount: String,
+    |         ^^^^^^^^^^^^ help: convert the identifier to snake case: `making_amount`
+
+warning: structure field `orderID` should have a snake case name
+   --> src\types\clob_types.rs:196:9
+    |
+196 |     pub orderID: String,
+    |         ^^^^^^^ help: convert the identifier to snake case: `order_id`
+
+warning: structure field `orderIDs` should have a snake case name
+   --> src\types\clob_types.rs:203:9
+    |
+203 |     pub orderIDs: Vec<String>,
+    |         ^^^^^^^^ help: convert the identifier to snake case: `order_ids`
+
+warning: structure field `errorMsg` should have a snake case name
+   --> src\types\clob_types.rs:212:9
+    |
+212 |     pub errorMsg: String,
+    |         ^^^^^^^^ help: convert the identifier to snake case: `error_msg`
+
+warning: `polymarket-rust` (lib) generated 14 warnings
+warning: value assigned to `wal_report` is never read
+   --> src\bin\server.rs:253:51
+    |
+253 |     let mut wal_report: Option<WalReplayReport> = None;
+    |                                                   ^^^^ this value is reassigned later and never used
+...
+264 |             wal_report = outcome.report;
+    |             ---------- `wal_report` is overwritten here before the previous value is read
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `min` is never read
+  --> examples\latency_bench.rs:50:5
+   |
+44 | struct Stat {
+   |        ---- field in this struct
+...
+50 |     min: f64,
+   |     ^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `polymarket-rust` (bin "server" test) generated 1 warning
+warning: `polymarket-rust` (lib test) generated 12 warnings (12 duplicates)
+warning: `polymarket-rust` (bin "server") generated 1 warning (1 duplicate)
+warning: `polymarket-rust` (example "latency_bench") generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.36s
+     Running unittests src\lib.rs (target\debug\deps\polymarket_rust-5e7be4b30323d27e.exe)
+
+running 547 tests
+test clob::client::tests::test_get_order_raw_amounts_buy ... ok
+test clob::error::tests::test_is_unknown_outcome_5xx_unknown_4xx_definite ... ok
+test clob::client::tests::test_parse_units_to_string ... ok
+test clob::client::tests::test_round_up ... ok
+test clob::client::tests::test_get_order_raw_amounts_sell ... ok
+test clob::client::tests::test_round_down ... ok
+test clob::error::tests::test_is_unknown_outcome_local_errors_definite ... ok
+test clob::signing::hmac_sig::tests::test_hmac_invalid_secret_fails_closed ... ok
+test clob::client::tests::test_round_normal ... ok
+test clob::signing::hmac_sig::tests::test_hmac_signature ... ok
+test clob::signing::eip712_order::tests::test_order_hash_deterministic ... ok
+test clob::signing::eip712_order::tests::test_salt_generation ... ok
+test clob::signing::hmac_sig::tests::test_hmac_matches_official_vector ... ok
+test fast::fill_identity::tests::digest_distinguishes_null_empty_and_fee_rate ... ok
+test fast::fill_identity::tests::digest_detects_each_identity_field ... ok
+test fast::fatal_shutdown::tests::trigger_is_sticky_and_first_reason_wins ... ok
+test fast::fill_identity::tests::digest_is_delimiter_collision_resistant ... ok
+test fast::fill_identity::tests::digest_is_order_independent ... ok
+test fast::fill_identity::tests::duplicate_trade_ids_are_rejected ... ok
+test fast::fill_identity::tests::quantize_rounds_half_away_from_zero ... ok
+test fast::fill_identity::tests::quantize_text_matches_numeric_rendering ... ok
+test fast::fill_identity::tests::quantize_uses_field_scale_for_outcome ... ok
+test fast::fill_projection::tests::test_num_matches_digest_quantize ... ok
+test fast::fill_projection::tests::test_num_rejects_non_finite_and_guard ... ok
+test fast::fill_records::tests::test_compute_pnl_buy_loss ... ok
+test fast::fill_records::tests::test_cancel_keeps_filled_fills_and_is_terminal ... ok
+test fast::fill_records::tests::test_compute_pnl_buy_win ... ok
+test fast::fill_records::tests::test_compute_pnl_sell ... ok
+test fast::fill_records::tests::test_compute_pnl_unknown_side_is_error ... ok
+test fast::fill_records::tests::test_compute_slippage_negative_improvement ... ok
+test clob::signing::eip712_order::tests::test_order_signing ... ok
+test fast::fill_records::tests::test_compute_pnl_with_fee ... ok
+test fast::fill_records::tests::test_compute_slippage_positive ... ok
+test fast::fill_records::tests::test_compute_slippage_zero_limit ... ok
+test fast::fill_records::tests::test_compute_slippage_zero_when_same_price ... ok
+test fast::fill_records::tests::test_fill_record_from_fact_preserves_identity_fields ... ok
+test fast::fill_records::tests::test_fill_record_lifecycle ... ok
+test fast::fill_records::tests::test_fill_record_notional ... ok
+test fast::fill_records::tests::test_ledger_multi_fill_not_overwritten ... ok
+test fast::fill_records::tests::test_ledger_multi_fill_settle_by_token ... ok
+test fast::fill_records::tests::test_ledger_record_and_list ... ok
+test fast::fill_records::tests::test_ledger_settle_and_cancel ... ok
+test fast::fill_records::tests::test_ledger_settle_by_token ... ok
+test fast::fill_records::tests::test_ledger_stats ... ok
+test fast::fill_records::tests::test_ledger_to_json ... ok
+test fast::fill_records::tests::test_preview_commit_rejects_after_concurrent_fill ... ok
+test fast::fill_records::tests::test_preview_commit_rejects_same_count_and_pnl_but_different_set ... ok
+test fast::fill_records::tests::test_preview_digest_is_order_independent ... ok
+test fast::fill_records::tests::test_rebuild_from_wal_facts_conflict_is_reported_and_replay_safe ... ok
+test fast::fill_records::tests::test_preview_settlement_is_read_only_and_commit_checks_snapshot ... ok
+test fast::fill_records::tests::test_record_conflict_does_not_overwrite ... ok
+test fast::fill_records::tests::test_record_conflicts_on_filled_at ... ok
+test fast::fill_records::tests::test_record_duplicate_does_not_double_count_order ... ok
+test fast::fill_records::tests::test_record_conflicts_on_full_identity_fields ... ok
+test fast::fill_records::tests::test_record_concurrent_duplicate_inserts_once ... ok
+test fast::fill_records::tests::test_record_rejects_empty_trade_id ... ok
+test fast::fill_records::tests::test_record_rejects_invalid_fields_and_mixed_order ... ok
+test fast::fill_records::tests::test_settle_by_token_with_pnl_authoritative_ts_and_delta ... ok
+test fast::fill_records::tests::test_verify_matches_wal_detects_set_differences ... ok
+test fast::fatal_shutdown::tests::sidecar_is_atomic_and_contains_required_fields ... ok
+test fast::fill_wal::tests::test_reconcile_completeness_detects_missing_and_unknown ... ok
+test fast::fill_wal::tests::test_wal_append_fsync_failure_and_disk_full_do_not_accept ... ok
+test fast::fill_wal::tests::test_wal_idempotent_duplicate_and_conflict_detection ... ok
+test fast::fill_wal::tests::test_wal_rotation_and_safe_cleanup ... ok
+test fast::fill_wal::tests::test_wal_truncation_and_checksum_error_fail_closed ... ok
+test fast::fill_wal::tests::test_wal_rotation_refuses_to_overwrite_unprojected_archive ... ok
+test fast::condition_resolution::tests::candidate_does_not_create_finality ... ok
+test fast::hot_wallet::tests::test_normalize ... ok
+test fast::fill_projection::tests::test_projection_requires_direction_and_client_order_id ... ok
+test fast::fill_projection::tests::test_pg_roundtrip_matches_quantize ... ok
+test fast::fill_projection::tests::test_projection_conflict_rejected_and_batch_atomic ... ok
+test fast::http_fast::tests::test_build_client_succeeds ... ok
+test fast::http_fast::tests::test_default_tuning_sane ... ok
+test fast::http_fast::tests::test_low_latency_is_tighter ... ok
+test fast::http_fast::tests::test_user_agent_contains_version ... ok
+test fast::latency::tests::test_display_order_latency ... ok
+test fast::latency::tests::test_only_http_is_network ... ok
+test fast::latency::tests::test_order_latency_accumulate ... ok
+test fast::latency::tests::test_percentiles_basic ... ok
+test fast::latency::tests::test_percentiles_empty ... ok
+test fast::fill_projection::tests::test_projection_inserts_and_is_idempotent ... ok
+test fast::latency::tests::test_report_contains_stages ... ok
+test fast::latency::tests::test_reset ... ok
+test fast::latency::tests::test_ring_buffer_wraps ... ok
+test fast::latency::tests::test_stage_names_unique ... ok
+test fast::latency::tests::test_tracker_records_and_breaches ... ok
+test fast::latency::tests::test_tracker_stage_percentiles ... ok
+test fast::latency::tests::test_within_budget ... ok
+test fast::market_cache::tests::test_get_or_fetch_only_fetches_once ... ok
+test fast::latency::tests::test_stage_timer ... ok
+test fast::market_cache::tests::test_hit_rate ... ok
+test fast::market_cache::tests::test_invalidate ... ok
+test fast::market_cache::tests::test_get_or_fetch_propagates_error ... ok
+test fast::market_cache::tests::test_parse_tick_size ... ok
+test fast::market_cache::tests::test_put_get ... ok
+test fast::market_cache::tests::test_put_many_and_clear ... ok
+test fast::market_events::tests::test_attribute_order_maker_empty_order_id_returns_none ... ok
+test fast::market_events::tests::test_attribute_order_maker_match_owner ... ok
+test fast::market_events::tests::test_attribute_order_maker_multi_no_match_returns_none ... ok
+test fast::market_events::tests::test_attribute_order_maker_single_fallback ... ok
+test fast::market_events::tests::test_attribute_order_taker ... ok
+test fast::market_events::tests::test_attribute_order_taker_empty_returns_none ... ok
+test fast::market_events::tests::test_attribute_order_unknown_side_returns_none ... ok
+test fast::market_events::tests::test_event_stats_default ... ok
+test fast::fill_projection::tests::test_pg_distinct_raw_facts_not_merged ... ok
+test fast::market_events::tests::test_mark_settled ... ok
+test fast::market_events::tests::test_load_token_ids_from_registry ... ok
+test fast::market_events::tests::test_mark_settled_emits_only_never_settles_ledger ... ok
+test fast::fill_projection::tests::test_projection_same_client_order_id_across_accounts_isolated ... ok
+test fast::fill_projection::tests::test_projection_concurrent_and_restart_replay_no_duplicates ... ok
+test fast::market_events::tests::test_own_side_maker_inverts ... ok
+test fast::market_events::tests::test_own_side_taker_unchanged ... ok
+test fast::market_events::tests::test_parse_f64_invalid_string_returns_err ... ok
+test fast::market_events::tests::test_parse_f64_non_finite_returns_err ... ok
+test fast::market_events::tests::test_parse_f64_null_returns_err ... ok
+test fast::market_events::tests::test_parse_f64_number ... ok
+test fast::market_events::tests::test_parse_f64_string ... ok
+test fast::market_events::tests::test_parse_timestamp_invalid_returns_err ... ok
+test fast::market_events::tests::test_poll_trades_attaches_l2_headers ... ok
+test fast::market_cache::tests::test_ttl_expiry ... ok
+test fast::market_events::tests::test_poll_trades_cursor_not_advancing_and_interrupted_page_fail_closed ... ok
+test fast::condition_resolution::tests::chain_unavailable_does_not_finalize ... ok
+test fast::market_events::tests::test_poll_trades_drops_empty_trade_id ... ok
+test fast::market_events::tests::test_poll_trades_maker_side_inverted ... ok
+test fast::market_events::tests::test_poller_creation ... ok
+test fast::market_events::tests::test_poll_trades_paginated_wrapper_and_duplicate_pages_dedup ... ok
+test fast::market_events::tests::test_poll_trades_crosses_500_boundary_without_losing_dedup ... ok
+test fast::mempool::tests::test_a6_failed_stale_free_global_capacity ... ok
+test fast::mempool::tests::test_a6_repeated_terminal_update_idempotent ... ok
+test fast::mempool::tests::test_a6_terminal_frees_global_capacity ... ok
+test fast::mempool::tests::test_custom_front_run_detector ... ok
+test fast::mempool::tests::test_dedup_allow_first ... ok
+test fast::mempool::tests::test_dedup_clear ... ok
+test fast::market_events::tests::test_tick_reports_errors_and_degrades_on_poll_failure ... ok
+test fast::mempool::tests::test_dedup_different_fingerprints_ok ... ok
+test fast::mempool::tests::test_dedup_reject_duplicate ... ok
+test fast::mempool::tests::test_dedup_stats ... ok
+test fast::mempool::tests::test_fingerprint_basic ... ok
+test fast::mempool::tests::test_fingerprint_display ... ok
+test fast::mempool::tests::test_fingerprint_equality ... ok
+test fast::mempool::tests::test_fingerprint_price_alignment ... ok
+test fast::mempool::tests::test_monitor_blocks_duplicate ... ok
+test fast::mempool::tests::test_monitor_blocks_rate_limit ... ok
+test fast::mempool::tests::test_monitor_check_passes ... ok
+test fast::mempool::tests::test_monitor_confirm_flow ... ok
+test fast::market_events::tests::test_tick_uses_configured_token_ids ... ok
+test fast::mempool::tests::test_monitor_disable ... ok
+test fast::mempool::tests::test_monitor_full_stats ... ok
+test fast::mempool::tests::test_monitor_on_submitted_records ... ok
+test fast::mempool::tests::test_pending_capacity_limit ... ok
+test fast::mempool::tests::test_pending_stats ... ok
+test fast::mempool::tests::test_pending_status_flow ... ok
+test fast::mempool::tests::test_pending_submit_and_track ... ok
+test fast::mempool::tests::test_rate_limiter_basic ... ok
+test fast::mempool::tests::test_rate_limiter_per_token ... ok
+test fast::mempool::tests::test_rate_limiter_reset ... ok
+test fast::mempool::tests::test_rate_limiter_stats ... ok
+test fast::mempool::tests::test_warning_does_not_block ... ok
+test fast::mempool::tests::test_try_submit_atomic_capacity ... ok
+test fast::nonce_manager::tests::test_manager_basic_flow ... ok
+test fast::nonce_manager::tests::test_manager_pending_nonces ... ok
+test fast::nonce_manager::tests::test_manager_rbf_bump ... ok
+test fast::nonce_manager::tests::test_manager_rbf_exhausted ... ok
+test fast::nonce_manager::tests::test_manager_stats ... ok
+test fast::nonce_manager::tests::test_manager_sync_and_reset ... ok
+test fast::nonce_manager::tests::test_manager_tick_no_stuck ... ok
+test fast::nonce_manager::tests::test_non_tracker_basic ... ok
+test fast::nonce_manager::tests::test_non_tracker_confirm ... ok
+test fast::nonce_manager::tests::test_non_tracker_mark_failed ... ok
+test fast::nonce_manager::tests::test_non_tracker_pending_list ... ok
+test fast::nonce_manager::tests::test_non_tracker_reset ... ok
+test fast::nonce_manager::tests::test_non_tracker_sync ... ok
+test fast::nonce_manager::tests::test_nonce_out_of_order_confirm_no_skip ... ok
+test fast::nonce_manager::tests::test_nonce_state_machine_transitions ... ok
+test fast::nonce_manager::tests::test_nonce_sync_advances_allocator ... ok
+test fast::nonce_manager::tests::test_stuck_entry_exhausted ... ok
+test fast::nonce_manager::tests::test_stuck_entry_rbf_gas ... ok
+test fast::order_state::tests::test_active_orders_excludes_terminal ... ok
+test fast::nonce_manager::tests::test_nonce_concurrent_allocation_unique ... ok
+test fast::order_state::tests::test_apply_fill_accumulates ... ok
+test fast::order_state::tests::test_apply_fill_by_exchange_order_id_rejects_invalid ... ok
+test fast::order_state::tests::test_apply_fill_ignores_invalid_and_clamps ... ok
+test fast::order_state::tests::test_apply_fill_by_exchange_order_id_concurrent_no_lost_update ... ok
+test fast::order_state::tests::test_bind_remote_order_idempotent_and_conflict ... ok
+test fast::order_state::tests::test_claim_or_retry_rejects_filled ... ok
+test fast::order_state::tests::test_claim_retry_after_rejected ... ok
+test fast::order_state::tests::test_get_by_exchange_order_id ... ok
+test fast::order_state::tests::test_in_doubt_orders_selection ... ok
+test fast::order_state::tests::test_concurrent_fill_and_reject_no_regression ... ok
+test fast::order_state::tests::test_mark_cancelled_atomic_terminal_protection ... ok
+test fast::order_state::tests::test_mark_cancelled_by_exchange_order_id ... ok
+test fast::order_state::tests::test_mark_rejected_clears_pending ... ok
+test fast::order_state::tests::test_mark_rejected_does_not_overwrite_filled ... ok
+test fast::order_state::tests::test_order_direction_rejects_invalid_missing_order_and_restart_loss ... ok
+test fast::order_state::tests::test_order_direction_set_and_require_strict ... ok
+test fast::order_state::tests::test_order_full_lifecycle_terminal_states ... ok
+test fast::order_state::tests::test_order_lifecycle_cancelled ... ok
+test fast::order_state::tests::test_order_lifecycle_expired ... ok
+test fast::order_state::tests::test_order_lifecycle_rejected ... ok
+test fast::order_state::tests::test_order_state_direction_serde_default_is_none ... ok
+test fast::order_state::tests::test_order_state_lifecycle ... ok
+test fast::order_state::tests::test_order_store_idempotency ... ok
+test fast::order_state::tests::test_partial_fill_not_full ... ok
+test fast::order_state::tests::test_order_store_concurrent_dedup ... ok
+test fast::presign::tests::test_clear ... ok
+test fast::mempool::tests::test_monitor_sweep ... ok
+test fast::presign::tests::test_insert_and_take ... ok
+test fast::presign::tests::test_invalidate_market ... ok
+test fast::presign::tests::test_levels_and_coverage ... ok
+test fast::presign::tests::test_multiple_orders_same_price ... ok
+test fast::presign::tests::test_price_ladder ... ok
+test fast::presign::tests::test_price_ladder_clamps_to_open_interval ... ok
+test fast::presign::tests::test_price_ticks_quantization ... ok
+test fast::market_events::tests::test_mark_settled_concurrent_calls_no_duplicate_event ... ok
+test fast::market_events::tests::test_mark_settled_idempotent_single_event ... ok
+test fast::presign::tests::test_take_acceptable_buy_picks_highest_within_limit ... ok
+test fast::presign::tests::test_take_acceptable_no_match ... ok
+test fast::presign::tests::test_take_acceptable_sell_picks_lowest_above_limit ... ok
+test fast::presign::tests::test_take_is_not_repeatable ... ok
+test fast::presign::tests::test_take_wrong_side_or_token_misses ... ok
+test fast::market_events::tests::test_mark_settled_send_failure_can_retry ... ok
+test fast::presign::tests::test_expiry_on_take ... ok
+test fast::presign::tests::test_sweep ... ok
+test fast::risk_engine::tests::test_a7_concentration_numerator_counts_pending_reserve ... ok
+test fast::risk_engine::tests::test_b1_partial_fills_then_full_releases_limit_reserve ... ok
+test fast::risk_engine::tests::test_b1_price_improvement_releases_limit_reserve ... ok
+test fast::risk_engine::tests::test_b1_sell_does_not_release_buy_reserve ... ok
+test fast::risk_engine::tests::test_b1_two_orders_different_limits_same_token ... ok
+test fast::risk_engine::tests::test_b1_unknown_limit_holds_reserve_conservatively ... ok
+test fast::risk_engine::tests::test_check_and_reserve_blocks_second_order ... ok
+test fast::risk_engine::tests::test_check_and_reserve_concentration_failure_rolls_back ... ok
+test fast::risk_engine::tests::test_check_and_reserve_global_limit ... ok
+test fast::risk_engine::tests::test_concentration_blocked ... ok
+test fast::risk_engine::tests::test_concentration_counts_pending_reserves ... ok
+test fast::risk_engine::tests::test_concentration_ok ... ok
+test fast::risk_engine::tests::test_daily_loss_halted ... ok
+test fast::risk_engine::tests::test_daily_loss_normal ... ok
+test fast::risk_engine::tests::test_daily_loss_progression ... ok
+test fast::risk_engine::tests::test_daily_loss_warning ... ok
+test fast::risk_engine::tests::test_date_util_today_format ... ok
+test fast::risk_engine::tests::test_drawdown_tracking ... ok
+test fast::risk_engine::tests::test_engine_pre_check_all_pass ... ok
+test fast::risk_engine::tests::test_engine_pre_check_halted ... ok
+test fast::risk_engine::tests::test_engine_snapshot ... ok
+test fast::risk_engine::tests::test_gas_blocked ... ok
+test fast::risk_engine::tests::test_gas_ok ... ok
+test fast::risk_engine::tests::test_on_fill_converts_reserve_to_filled ... ok
+test fast::risk_engine::tests::test_oracle_status ... ok
+test fast::risk_engine::tests::test_position_limit_global ... ok
+test fast::risk_engine::tests::test_position_limit_per_market ... ok
+test fast::risk_engine::tests::test_rebuild_reserve_blocks_subsequent_order ... ok
+test fast::risk_engine::tests::test_rebuild_reserve_ignores_invalid ... ok
+test fast::risk_engine::tests::test_reject_inf_notional ... ok
+test fast::risk_engine::tests::test_reject_nan_notional ... ok
+test fast::risk_engine::tests::test_reject_negative_notional ... ok
+test fast::risk_engine::tests::test_reject_zero_or_negative_qty ... ok
+test fast::risk_engine::tests::test_release_reserve_frees_capacity ... ok
+test fast::risk_engine::tests::test_report_pnl_forwards_to_daily_loss ... ok
+test fast::risk_engine::tests::test_risk_config_validate_invalid ... ok
+test fast::risk_engine::tests::test_sell_concentration_failure_does_not_release_existing_reserve ... ok
+test fast::risk_engine::tests::test_sell_concentration_rejected_without_position_limit_breach ... ok
+test fast::risk_engine::tests::test_sell_reduces_exposure ... ok
+test fast::risk_engine::tests::test_settlement_far_future_ok ... ok
+test fast::risk_engine::tests::test_settlement_freeze_new_buy ... ok
+test fast::risk_engine::tests::test_settlement_freeze_sell_ok ... ok
+test fast::risk_engine::tests::test_sync_position_ignores_non_finite ... ok
+test fast::risk_engine::tests::test_sync_position_rebuild_and_remove ... ok
+test fast::rpc_pool::tests::test_hex_str_to_u64 ... ok
+test fast::rpc_pool::tests::test_node_initial_state ... ok
+test fast::rpc_pool::tests::test_node_mark_dead_then_recover ... ok
+test fast::rpc_pool::tests::test_node_record_sample_dead ... ok
+test fast::rpc_pool::tests::test_node_record_sample_degraded ... ok
+test fast::rpc_pool::tests::test_node_record_sample_healthy ... ok
+test fast::rpc_pool::tests::test_node_recovery_backoff ... ok
+test fast::rpc_pool::tests::test_node_stats ... ok
+test fast::rpc_pool::tests::test_pool_all_stats ... ok
+test fast::rpc_pool::tests::test_pool_creation ... ok
+test fast::rpc_pool::tests::test_pool_default_nodes ... ok
+test fast::rpc_pool::tests::test_transaction_receipt_failed ... ok
+test fast::rpc_pool::tests::test_transaction_receipt_success ... ok
+test fast::settlement_identity::tests::algo_version_constants_are_fixed ... ok
+test fast::settlement_identity::tests::canonical_payload_is_length_prefixed ... ok
+test fast::settlement_identity::tests::condition_id_accepts_valid_forms_and_lowercases ... ok
+test fast::settlement_identity::tests::condition_id_rejects_invalid_forms ... ok
+test fast::settlement_identity::tests::derive_is_deterministic_and_matches_known_vector ... ok
+test fast::settlement_identity::tests::derive_rejects_unnormalized_inputs ... ok
+test fast::settlement_identity::tests::uint256_max_constant_is_78_digits_and_equals_2_pow_256_minus_1 ... ok
+test fast::settlement_identity::tests::winning_asset_id_rejects_zero_and_non_digits ... ok
+test fast::settlement_identity::tests::winning_asset_id_strips_leading_zeros ... ok
+test fast::settlement_identity::tests::winning_asset_id_uint256_boundary ... ok
+test fast::settlement_repo::tests::test_already_applied_rejects_effect_link_mismatch ... ok
+test fast::settlement_repo::tests::test_already_applied_rejects_extra_db_fill ... ok
+test fast::condition_resolution::tests::finalize_is_idempotent_and_conflict_preserves_existing ... ok
+test fast::settlement_repo::tests::test_ambiguous_commit_is_recoverable_by_query ... ok
+test fast::pg_test_support::t11_schema_tests::test_0006_schema_append_only_and_down_gate ... ok
+test fast::settlement_repo::tests::test_commit_failure_before_commit_is_definite_not_ambiguous ... ok
+test fast::resolution_producer::tests::api_mismatch_records_candidate_only ... ok
+test fast::settlement_repo::tests::test_already_applied_requires_identical_fill_set ... ok
+test fast::settlement_repo::tests::test_concurrent_different_accounts_same_token_do_not_conflict ... ok
+test fast::settlement_repo::tests::test_concurrent_duplicate_settlement_exactly_one_effect ... ok
+test fast::settlement_repo::tests::test_concurrent_same_settlement_id_stays_idempotent ... ok
+test fast::settlement_repo::tests::test_daily_pnl_uses_accounting_effects_only ... ok
+test fast::settlement_repo::tests::test_different_settlement_same_token_is_rejected ... ok
+test fast::settlement_repo::tests::test_duplicate_settlement_is_idempotent_and_conflict_rejected ... ok
+test fast::settlement_repo::tests::test_duplicate_trade_conflict_covers_limit_price ... ok
+test fast::settlement_repo::tests::test_concurrent_different_settlement_ids_same_token_exactly_one_wins ... ok
+test fast::settlement_repo::tests::test_first_settlement_writes_effect_settlement_and_fill ... ok
+test fast::resolution_producer::tests::chain_mismatch_is_reported_and_not_finalized ... ok
+test fast::settlement_repo::tests::test_mark_retryable_and_failed_check_affected_rows ... ok
+test fast::settlement_repo::tests::test_mid_transaction_failure_rolls_back_everything ... ok
+test fast::settlement_repo::tests::test_identity_concurrent_get_or_create ... ok
+test fast::settlement_repo::tests::test_missing_direction_rejected_before_db_write ... ok
+test fast::settlement_repo::tests::test_persisted_halt_restore_and_controlled_clear ... ok
+test fast::settlement_repo::tests::test_numeric_precision_is_field_scaled_in_db ... ok
+test fast::resolution_producer::tests::chain_unavailable_records_candidate_only ... ok
+test fast::executor::tests::test_with_presign_allocates_pool ... ok
+test fast::settlement_repo::tests::test_projected_order_status_and_exchange_id ... ok
+test fast::settlement_repo::tests::test_identity_created_then_existing ... ok
+test fast::settlement_repo::tests::test_to_ts_rejects_out_of_range ... ok
+test fast::settlement_repo::tests::test_validate_request_rejects_ambiguous_identity_fields ... ok
+test fast::signing_cache::tests::test_digest_deterministic ... ok
+test fast::signing_cache::tests::test_domain_cache_hits ... ok
+test fast::signing_cache::tests::test_domain_separator_deterministic ... ok
+test fast::signing_cache::tests::test_domain_separator_differs_by_chain ... ok
+test fast::signing_cache::tests::test_domain_separator_differs_by_contract ... ok
+test fast::signing_cache::tests::test_name_hash_follows_eip712_spec ... ok
+test fast::signing_cache::tests::test_parse_address_20 ... ok
+test fast::signing_cache::tests::test_parse_uint256 ... ok
+test fast::signing_cache::tests::test_prepared_order_roundtrip ... ok
+test fast::signing_cache::tests::test_prewarm_domains ... ok
+test fast::signing_cache::tests::test_struct_hash_deterministic ... ok
+test fast::fill_projection::tests::test_projection_pg_unavailable_is_reported ... ok
+test fast::settlement_repo::tests::test_repo_accepts_url_and_libpq_dsn ... ok
+test fast::signing_cache::tests::test_struct_hash_sensitive_to_fields ... ok
+test fast::startup_gate::tests::active_persisted_halt_blocks_recovery_gate ... ok
+test fast::startup_gate::tests::default_env_is_production ... ok
+test fast::startup_gate::tests::duplicate_or_unknown_steps_are_rejected ... ok
+test fast::startup_gate::tests::early_gate_does_not_apply_to_paper_or_test ... ok
+test fast::startup_gate::tests::early_gate_passes_without_recovery_steps ... ok
+test fast::startup_gate::tests::early_gate_rejects_missing_infrastructure ... ok
+test fast::startup_gate::tests::invalid_env_is_rejected ... ok
+test fast::startup_gate::tests::paper_and_test_are_not_forced ... ok
+test fast::startup_gate::tests::production_all_steps_ok_passes ... ok
+test fast::startup_gate::tests::production_failed_step_blocks_with_name ... ok
+test fast::startup_gate::tests::production_gate_state_unreadable_blocks ... ok
+test fast::startup_gate::tests::production_repo_unavailable_blocks ... ok
+test fast::startup_gate::tests::completeness_complete_gap_and_unknown ... ok
+test fast::startup_gate::tests::production_unavailable_step_blocks ... ok
+test fast::startup_gate::tests::production_without_db_blocks ... ok
+test fast::startup_gate::tests::recovery_steps_are_wired_and_fail_closed ... ok
+test fast::startup_gate::tests::required_steps_must_be_complete ... ok
+test fast::settlement_repo::tests::test_settlement_same_client_order_id_across_accounts_isolated ... ok
+test fast::settlement_repo::tests::test_retryable_and_failed_are_persisted ... ok
+test fast::startup_gate::tests::t21_pg_projection_matches_wal_facts_and_conflicts ... ok
+test fast::startup_gate::tests::t22_accounted_missing_effect_halts_without_backfill ... ok
+test fast::startup_gate::tests::t22_pending_settlement_blocks_and_does_not_retry ... ok
+test fast::startup_gate::tests::t22_fill_completeness_detects_missing_extra_and_mismatch ... ok
+test fast::startup_gate::tests::t22_projection_conflict_fails_closed ... ok
+test fast::startup_gate::tests::t22_all_recovery_green_allows_ready ... ok
+test fast::startup_gate::tests::wal_bootstrap_creates_missing_parent_dir ... ok
+test fast::startup_gate::tests::wal_bootstrap_rejects_corrupt_archive ... ok
+test fast::startup_gate::tests::wal_bootstrap_rejects_corrupt_file ... ok
+test fast::startup_gate::tests::t22_r1_null_next_attempt_settlement_is_reported ... ok
+test fast::state_sync::tests::test_a3_cursor_not_advancing_fails_closed ... ok
+test fast::startup_gate::tests::wal_bootstrap_replays_existing_facts ... ok
+test fast::settlement_repo::tests::test_identity_cross_account_same_condition ... ok
+test fast::state_sync::tests::test_a3_fetch_open_orders_two_pages ... ok
+test fast::state_sync::tests::test_a3_fetch_positions_paginates_two_pages ... ok
+test fast::state_sync::tests::test_a3_fetch_trades_two_pages ... ok
+test fast::state_sync::tests::test_build_recovery_plan_filled_order ... ok
+test fast::state_sync::tests::test_build_recovery_plan_maker_side_inverted ... ok
+test fast::state_sync::tests::test_build_recovery_plan_multi_fill_generates_all_actions ... ok
+test fast::state_sync::tests::test_build_recovery_plan_no_diff_no_actions ... ok
+test fast::state_sync::tests::test_build_recovery_plan_invalid_trade_goes_unresolved ... ok
+test fast::state_sync::tests::test_a3_mid_page_error_fails_closed ... ok
+test fast::state_sync::tests::test_build_recovery_plan_nonfilled_order ... ok
+test fast::state_sync::tests::test_build_recovery_plan_skips_empty_trade_id ... ok
+test fast::state_sync::tests::test_build_recovery_plan_taker_side_unchanged ... ok
+test fast::state_sync::tests::test_build_recovery_plan_position_rebuild ... ok
+test fast::state_sync::tests::test_build_recovery_plan_unresolved_when_trades_none ... ok
+test fast::state_sync::tests::test_build_recovery_plan_remove_local_only_position ... ok
+test fast::state_sync::tests::test_canonical_decimal ... ok
+test fast::state_sync::tests::test_classify_vanished_order_filled_vs_nonfilled ... ok
+test fast::state_sync::tests::test_find_trades_for_order_returns_all ... ok
+test fast::state_sync::tests::test_mark_disconnected ... ok
+test fast::state_sync::tests::test_paginated_invalid_body_error_preview ... ok
+test fast::state_sync::tests::test_paginated_orders_parse_bare_array ... ok
+test fast::state_sync::tests::test_paginated_orders_parse_empty_wrapped ... ok
+test fast::state_sync::tests::test_initial_state_connected ... ok
+test fast::state_sync::tests::test_paginated_orders_parse_wrapped ... ok
+test fast::state_sync::tests::test_paginated_positions_parse_bare_array ... ok
+test fast::startup_gate::tests::t22_runtime_pnl_restored_and_fed_to_risk_engine ... ok
+test fast::resolution_producer::tests::consistent_three_layers_finalize_then_existing ... ok
+test fast::state_sync::tests::test_paginated_positions_parse_wrapped ... ok
+test fast::state_sync::tests::test_reconcile_positions_diff ... ok
+test fast::state_sync::tests::test_remote_trade_invalid_price_size_is_err ... ok
+test fast::state_sync::tests::test_remote_trade_parse_camelcase_and_snakecase ... ok
+test fast::state_sync::tests::test_reconcile_positions_ignore_small_diff ... ok
+test fast::state_sync::tests::test_remote_trade_price_size_parse_number ... ok
+test fast::state_sync::tests::test_reconcile_orders ... ok
+test fast::state_sync::tests::test_remote_trade_price_size_parse_string ... ok
+test fast::state_sync::tests::test_remote_trade_references_order ... ok
+test fast::state_sync::tests::test_resolve_ambiguous_stays_unresolved ... ok
+test fast::state_sync::tests::test_reconnect_flow ... ok
+test fast::state_sync::tests::test_reconnect_policy_backoff ... ok
+test fast::state_sync::tests::test_resolve_empty_local_is_noop ... ok
+test fast::state_sync::tests::test_resolve_client_order_id_priority ... ok
+test fast::state_sync::tests::test_resolve_created_at_mismatch_no_match ... ok
+test fast::state_sync::tests::test_resolve_excludes_known_remote_ids ... ok
+test fast::trading_gate::tests::test_default_state_is_starting ... ok
+test fast::state_sync::tests::test_resolve_reciprocal_uniqueness ... ok
+test fast::trading_gate::tests::test_ensure_ready_allows_when_ready ... ok
+test fast::trading_gate::tests::test_ensure_ready_blocks_when_reconciling ... ok
+test fast::state_sync::tests::test_reconcile_positions_in_sync ... ok
+test fast::state_sync::tests::test_resolve_unique_fingerprint_matches ... ok
+test fast::state_sync::tests::test_resolve_token_side_must_match_exactly ... ok
+test fast::trading_gate::tests::test_ensure_ready_blocks_when_starting ... ok
+test fast::trading_gate::tests::test_halt_blocks_trading_and_records_reason ... ok
+test fast::trading_gate::tests::test_reconcile_complete_both_in_sync_enters_ready ... ok
+test fast::trading_gate::tests::test_reconcile_complete_both_mismatch_stays_reconciling ... ok
+test fast::trading_gate::tests::test_reconcile_complete_degrade_stays_reconciling_on_persistent_diff ... ok
+test fast::trading_gate::tests::test_reconcile_complete_degrade_then_recover ... ok
+test fast::state_sync::tests::test_sync_stats ... ok
+test fast::trading_gate::tests::test_reconcile_complete_order_mismatch_stays_reconciling ... ok
+test fast::trading_gate::tests::test_reconcile_complete_position_mismatch_stays_reconciling ... ok
+test fast::trading_gate::tests::test_set_state_clears_reason_unless_halted ... ok
+test fast::trading_gate::tests::test_reconcile_complete_does_not_override_halted ... ok
+test fast::tx_lifecycle::tests::test_calculate_rbf_gas_price ... ok
+test fast::trading_gate::tests::test_set_state_transition ... ok
+test fast::startup_gate::tests::t22_unprojected_wal_facts_are_projected_and_watermark_advanced ... ok
+test fast::tx_lifecycle::tests::test_poll_interval_exponential_backoff ... ok
+test fast::tx_lifecycle::tests::test_confirm_and_mark_failed ... ok
+test fast::tx_lifecycle::tests::test_state_change_callback ... ok
+test fast::tx_lifecycle::tests::test_prepare_rbf_no_gas ... ok
+test fast::tx_lifecycle::tests::test_prepare_rbf_replacement ... ok
+test fast::tx_lifecycle::tests::test_register_and_track ... ok
+test fast::tx_lifecycle::tests::test_tx_entry_new ... ok
+test fast::tx_lifecycle::tests::test_stats ... ok
+test fast::tx_lifecycle::tests::test_tx_state_is_active ... ok
+test fast::tx_lifecycle::tests::test_tick_detects_active ... ok
+test fast::tx_lifecycle::tests::test_tx_state_is_terminal ... ok
+test fast::tx_lifecycle::tests::test_update_nonexistent ... ok
+test fast::tx_lifecycle::tests::test_update_state ... ok
+test fast::uma_monitor::tests::test_hex_to_u64 ... ok
+test fast::uma_monitor::tests::test_topic_to_address ... ok
+test fast::uma_monitor::tests::test_monitor_creation ... ok
+test fast::uma_monitor::tests::test_monitor_parse_empty_log ... ok
+test grpc::service::tests::test_apply_recovery_rebuild_and_nonfilled ... ok
+test grpc::service::tests::test_apply_recovery_filled_records_fill ... ok
+test grpc::service::tests::test_b1_on_market_trade_holds_reserve_when_limit_unknown ... ok
+test grpc::service::tests::test_b2_durable_restart_recovery_deferred ... ignored, DEFERRED per DCR-001 鏂规 A锛坉urable persistence 鏈疄鐜帮級
+test grpc::service::tests::test_apply_recovery_rejects_empty_trade_id ... ok
+test grpc::service::tests::test_b1_on_market_trade_releases_reserve_at_limit_price ... ok
+test grpc::service::tests::test_b2_resolve_replay_is_noop ... ok
+test grpc::service::tests::test_b2_gate_after_reconcile_decision_table ... ok
+test grpc::service::tests::test_b1_on_market_trade_unknown_identity_holds_reserve ... ok
+test grpc::service::tests::test_b2_ambiguous_fingerprint_stays_unresolved ... ok
+test grpc::service::tests::test_b2_unique_remote_match_progresses_to_submitted ... ok
+test grpc::service::tests::test_b2_unmatched_keeps_reserve_no_ttl_release ... ok
+test grpc::service::tests::test_batch1_conflicting_trade_id_halts_without_overwrite ... ok
+test grpc::service::tests::test_batch1_duplicate_trade_is_idempotent_for_ledger_and_order ... ok
+test grpc::service::tests::test_batch1_memory_commit_failure_halts_and_returns_error ... ok
+test grpc::service::tests::test_batch1_empty_trade_id_fails_closed_without_recording ... ok
+test grpc::service::tests::test_batch_b_halt_persisted_reports_memory_only_without_repo ... ok
+test grpc::service::tests::test_batch_b_production_requires_fill_wal ... ok
+test grpc::service::tests::test_cancel_all_releases_reserves ... ok
+test grpc::service::tests::test_cancel_order_releases_reserve ... ok
+test grpc::service::tests::test_classify_settlement_day_three_way ... ok
+test grpc::service::tests::test_batch_b_service_uses_mounted_wal ... ok
+test grpc::service::tests::test_batch_b_halt_persisted_durable_with_repo ... ok
+test grpc::service::tests::test_consume_trade_events_closed_exits ... ok
+test grpc::service::tests::test_derive_price_by_side ... ok
+test grpc::service::tests::test_direction_to_side_buy_no_is_buy ... ok
+test grpc::service::tests::test_failed_place_order_marks_rejected ... ok
+test grpc::service::tests::test_filled_size_live_zero ... ok
+test grpc::service::tests::test_filled_size_matched_full ... ok
+test grpc::service::tests::test_batch1_pending_without_pending_fills_is_not_success_noop ... ok
+test grpc::service::tests::test_filled_size_matched_partial ... ok
+test grpc::service::tests::test_gas_protection_rejects_high_gwei ... ok
+test grpc::service::tests::test_m1_apply_settlement_idempotent ... ok
+test grpc::service::tests::test_m1_apply_settlement_rejects_illegal_inputs ... ok
+test grpc::service::tests::test_m1_consume_settlement_event_wired ... ok
+test grpc::service::tests::test_m1_day_conversion_failure_degrades_gate_not_cross_day ... ok
+test grpc::service::tests::test_m1_future_day_within_tolerance_not_treated_as_late ... ok
+test grpc::service::tests::test_m1_late_settlement_isolated_from_today ... ok
+test grpc::service::tests::test_map_execution_status_delayed_pending ... ok
+test grpc::service::tests::test_m1_same_day_settlement_halts_new_orders ... ok
+test grpc::service::tests::test_map_execution_status_live_is_not_filled ... ok
+test grpc::service::tests::test_map_execution_status_matched_is_filled ... ok
+test grpc::service::tests::test_map_execution_status_rejected ... ok
+test grpc::service::tests::test_mt_p3_03_invalid_input_returns_err_without_halt ... ok
+test grpc::service::tests::test_mt_p3_03_legacy_in_memory_path_still_works ... ok
+test grpc::service::tests::test_consume_trade_events_ignores_non_trade_events ... ok
+test grpc::service::tests::test_consume_trade_events_wires_on_market_trade ... ok
+test fast::settlement_repo::tests::test_identity_requires_finality_and_winner_match ... ok
+test grpc::service::tests::test_mt_p3_03_missing_identity_fails_closed_and_persists_halt ... ok
+test grpc::service::tests::test_on_market_trade_idempotent_by_trade_id ... ok
+test grpc::service::tests::test_on_market_trade_accumulates_partial_fills ... ok
+test grpc::service::tests::test_on_market_trade_updates_fill_ledger_and_risk ... ok
+test grpc::service::tests::test_parse_gas_price_hex_to_gwei ... ok
+test grpc::service::tests::test_parse_gas_price_invalid_returns_err ... ok
+test grpc::service::tests::test_phase1_duplicate_settlement_event_no_double_pnl ... ok
+test grpc::service::tests::test_phase1_illegal_settlement_event_no_partial_state ... ok
+test grpc::service::tests::test_phase1_mark_settled_end_to_end_unique_entry ... ok
+test grpc::service::tests::test_place_order_over_limit_rejected_before_executor ... ok
+test grpc::service::tests::test_mt_p3_03_pg_happy_path_and_idempotent_replay ... ok
+test grpc::service::tests::test_rebuild_open_order_reserves_rebuilds_reserve ... ok
+test grpc::service::tests::test_rebuild_open_order_reserves_skips_sell ... ok
+test grpc::service::tests::test_recovery_report_distinguishes_conflict ... ok
+test grpc::service::tests::test_settle_cancel_by_exchange_releases_reserve ... ok
+test grpc::service::tests::test_settle_cancel_filled_order_not_released ... ok
+test grpc::service::tests::test_settle_cancel_idempotent ... ok
+test grpc::service::tests::test_settle_cancel_missing_limit_price_does_not_release_others ... ok
+test grpc::service::tests::test_settle_cancel_terminal_order_not_released ... ok
+test grpc::service::tests::test_consume_trade_events_lagged_not_fatal ... ok
+test grpc::service::tests::test_utc_day_of_midnight_boundary ... ok
+test grpc::service::tests::test_utc_day_of_normal ... ok
+test grpc::service::tests::test_utc_day_of_out_of_range ... ok
+test grpc::service::tests::test_stage2_fill_wal_ordering_and_restart_replay ... ok
+test grpc::service::tests::test_wal_append_failure_without_repo_triggers_fatal ... ok
+test grpc::service::tests::test_mt_p3_03_unresolved_direction_fails_closed ... ok
+test grpc::service::tests::test_wal_fsync_failure_without_repo_triggers_fatal ... ok
+test order::flow::tests::test_parse_tick_size ... ok
+test grpc::service::tests::test_wal_append_failure_persists_durable_halt ... ok
+test grpc::service::tests::test_wal_failure_persists_durable_halt ... ok
+test grpc::service::tests::test_r6_accounted_without_memory_facts_fails_closed ... ok
+test fast::daemon::tests::test_daemon_minimal ... ok
+test grpc::service::tests::test_batch_a_duplicate_without_exchange_time_reuses_filled_at ... ok
+test fast::hot_wallet::tests::test_cache_hit_avoids_pbkdf2 ... ok
+test fast::executor::tests::test_build_unsigned_order_matches_wire_shape ... ok
+test fast::hot_wallet::tests::test_lock_clears_cache ... ok
+test fast::settlement_repo::tests::test_pg_unavailable_is_reported ... ok
+test fast::executor::tests::test_execute_fast_cache_hit_path ... ok
+test fast::hot_wallet::tests::test_hit_rate ... ok
+test fast::hot_wallet::tests::test_case_insensitive_address ... ok
+test fast::daemon::tests::test_daemon_with_tracker ... ok
+test fast::hot_wallet::tests::test_prewarm_then_get ... ok
+test fast::hot_wallet::tests::test_sweep ... ok
+test fast::hot_wallet::tests::test_ttl_expiry ... ok
+test wallet::keystore::tests::test_keystore_operations ... ok
+test grpc::service::tests::test_batch_b_halt_persisted_memory_only_on_db_failure ... ok
+test wallet::manager::tests::test_persistence ... ok
+test grpc::service::tests::test_place_order_fails_closed_when_gas_fetch_fails ... ok
+test wallet::manager::tests::test_import_and_unlock ... ok
+test wallet::keystore::tests::test_wrong_password_fails ... ok
+test wallet::keystore::tests::test_encrypt_decrypt_roundtrip ... ok
+test grpc::service::tests::test_mt_p3_03_pg_unavailable_propagates_and_halts ... ok
+
+test result: ok. 546 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 6.63s
+
+     Running unittests src\bin\init_wallet.rs (target\debug\deps\init_wallet-e7d92935683b72ac.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\server.rs (target\debug\deps\server-38b86628c0983887.exe)
+
+running 11 tests
+test tests::both_missing_returns_empty_for_upper_layer_fail_closed ... ok
+test tests::require_settlement_identity_flag_semantics ... ok
+test tests::secret_missing_falls_back_to_env ... ok
+test tests::secret_file_takes_priority_and_trims ... ok
+test tests::secret_configured_read_error_fails_without_fallback ... ok
+test tests::t21_missing_wal_path_blocks_production ... ok
+test tests::secret_configured_empty_fails_without_fallback ... ok
+test tests::t21_complete_wal_yields_ok_step_and_gate_can_continue ... ok
+test tests::t21_completeness_unknown_blocks_production_and_fails_paper ... ok
+test tests::t21_corrupt_wal_blocks_production ... ok
+test tests::t21_completeness_gap_blocks_production_and_fails_paper ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\p0_production_validation.rs (target\debug\deps\p0_production_validation-a7a395708529c92d.exe)
+
+running 18 tests
+test trading_gate::p0_007_gate_default_not_ready ... ok
+test risk_engine::p0_003_position_limit_per_market_rejected ... ok
+test risk_engine::p0_003_sell_always_allowed_to_reduce_exposure ... ok
+test risk_engine::p0_003_check_and_reserve_over_limit_no_reserve_leak ... ok
+test risk_engine::p0_003_global_exposure_rejected ... ok
+test risk_engine::p0_003_check_and_reserve_global_over_limit_no_reserve_leak ... ok
+test trading_gate::p0_011_reconcile_any_mismatch_stays_reconciling ... ok
+test trading_gate::p0_011_reconcile_both_sync_enters_ready ... ok
+test trading_gate::p0_007_ensure_ready_blocks_reconciling ... ok
+test trading_gate::p0_011_halt_blocks_trading ... ok
+test order_dedup::p0_004_concurrent_claim_only_one_wins ... ok
+test state_sync_startup::p0_007_startup_normal_sync_enters_ready ... ok
+test state_sync_startup::p0_007_startup_critical_position_diff_not_ready ... ok
+test state_sync_startup::p0_007_startup_unresolved_fail_closed ... ok
+test fast_executor_init::p0_001_create_500_propagates ... ok
+test fast_executor_init::p0_001_init_api_key_failure_no_prewarm ... ok
+test fast_executor_init::p0_001_create_then_derive_on_400 ... ok
+test fast_executor_init::p0_001_init_api_key_success_prewarms_all ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.49s
+
+   Doc-tests polymarket_rust
+
+running 1 test
+test src\lib.rs - (line 10) - compile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
