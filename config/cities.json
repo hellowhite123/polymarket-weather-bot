@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "cities": [
+    {
+      "name": "New York",
+      "lat": 40.7128,
+      "lon": -74.006,
+      "timezone": "America/New_York",
+      "sources": ["noaa", "open_meteo"],
+      "tier": 1,
+      "enabled": true
+    },
+    {
+      "name": "Chicago",
+      "lat": 41.8781,
+      "lon": -87.6298,
+      "timezone": "America/Chicago",
+      "sources": ["noaa", "open_meteo"],
+      "tier": 1,
+      "enabled": true
+    },
+    {
+      "name": "Miami",
+      "lat": 25.7617,
+      "lon": -80.1918,
+      "timezone": "America/New_York",
+      "sources": ["noaa", "open_meteo"],
+      "tier": 1,
+      "enabled": true
+    },
+    {
+      "name": "Los Angeles",
+      "lat": 34.0522,
+      "lon": -118.2437,
+      "timezone": "America/Los_Angeles",
+      "sources": ["noaa", "open_meteo"],
+      "tier": 1,
+      "enabled": true
+    },
+    {
+      "name": "San Francisco",
+      "lat": 37.7749,
+      "lon": -122.4194,
+      "timezone": "America/Los_Angeles",
+      "sources": ["noaa", "open_meteo"],
+      "tier": 1,
+      "enabled": true
+    },
+    {
+      "name": "Seattle",
+      "lat": 47.6062,
+      "lon": -122.3321,
+      "timezone": "America/Los_Angeles",
+      "sources": ["noaa", "open_meteo"],
+      "tier": 1,
+      "enabled": true
+    },
+    {
+      "name": "Atlanta",
+      "lat": 33.749,
+      "lon": -84.388,
+      "timezone": "America/New_York",
+      "sources": ["noaa", "open_meteo"],
+      "tier": 1,
+      "enabled": true
+    },
+    {
+      "name": "Shanghai",
+      "lat": 31.2304,
+      "lon": 121.4737,
+      "timezone": "Asia/Shanghai",
+      "sources": ["caiyun", "open_meteo"],
+      "tier": 1,
+      "enabled": true
+    },
+    {
+      "name": "Beijing",
+      "lat": 39.9042,
+      "lon": 116.4074,
+      "timezone": "Asia/Shanghai",
+      "sources": ["caiyun", "open_meteo"],
+      "tier": 1,
+      "enabled": true
+    },
+    {
+      "name": "Shenzhen",
+      "lat": 22.5431,
+      "lon": 114.0579,
+      "timezone": "Asia/Shanghai",
+      "sources": ["caiyun", "open_meteo"],
+      "tier": 1,
+      "enabled": true
+    },
+    {
+      "name": "Seoul",
+      "lat": 37.5665,
+      "lon": 126.978,
+      "timezone": "Asia/Seoul",
+      "sources": ["jma", "open_meteo"],
+      "tier": 2,
+      "enabled": false
+    },
+    {
+      "name": "Tokyo",
+      "lat": 35.6762,
+      "lon": 139.6503,
+      "timezone": "Asia/Tokyo",
+      "sources": ["jma", "open_meteo"],
+      "tier": 2,
+      "enabled": false
+    },
+    {
+      "name": "Singapore",
+      "lat": 1.3521,
+      "lon": 103.8198,
+      "timezone": "Asia/Singapore",
+      "sources": ["open_meteo"],
+      "tier": 2,
+      "enabled": false
+    },
+    {
+      "name": "London",
+      "lat": 51.5074,
+      "lon": -0.1278,
+      "timezone": "Europe/London",
+      "sources": ["open_meteo"],
+      "tier": 2,
+      "enabled": false
+    },
+    {
+      "name": "Hong Kong",
+      "lat": 22.3193,
+      "lon": 114.1694,
+      "timezone": "Asia/Hong_Kong",
+      "sources": ["open_meteo"],
+      "tier": 2,
+      "enabled": false
+    }
+  ]
+}
