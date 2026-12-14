@@ -11,13 +11,13 @@
 
 | 阻塞类别 | 编号 | 状态 |
 |---------|------|------|
-| **P0 硬阻塞（新增）** | **P0-BUYNO-001** BUY_NO 概率/市价二次取反 + 限价错位 | 🔴 OPEN（R6-G1） |
-| **P0 硬阻塞（新增）** | **P0-GAMMA-001** Gamma 字段 JSON 字符串解析失败 + 静默 Mock 回退 | 🔴 OPEN（R6-G2） |
-| **P0 硬阻塞（新增）** | **P0-FORECAST-001** 非降水指标返回物理量而非 [0,1] 概率 | 🔴 OPEN（R6-G2） |
+| **P0 硬阻塞（新增）** | **P0-BUYNO-001** BUY_NO 概率/市价二次取反 + 限价错位 | ✅ **VERIFIED（2026-12-08，T-18 主体 + T-19 残留补齐 + 独立复审；Kelly 解析解精确命中、BUY_YES 黄金样本逐字节、四策略产出点全部换算）** |
+| **P0 硬阻塞（新增）** | **P0-GAMMA-001** Gamma 字段 JSON 字符串解析失败 + 静默 Mock 回退 | ✅ **VERIFIED（2026-12-08，T-16 修复 + 独立复审；76 测试 + 7 项针对断言实测通过）** |
+| **P0 硬阻塞（新增）** | **P0-FORECAST-001** 非降水指标返回物理量而非 [0,1] 概率 | ✅ **VERIFIED（2026-12-08，T-17 方案 D 修复 + 独立复审；属性断言独立复现全绿、概率语义数学抽查一致）** |
 | P0 硬阻塞（延续） | **P0-RISK-001** 日亏熔断生产零调用 | 🔴 **PARTIAL — M1 进程内接线 IMPLEMENTED（2026-10-17）**；生产结算源（UMA）& 跨重启持久化仍 BLOCKED（见二-F） |
 | P0 硬阻塞（延续） | **P0-RISK-002** 结算窗口未注册 + 未知即放行 | 🔴 OPEN（见二-F） |
 | P0 硬阻塞（新登记） | **P0-RISK-003** 盘中平仓（SELL Fill）Realized PnL 缺失 | 🔴 OPEN（2026-10-17 新登记；先设计，**不混入 M1**） |
-| P0 硬阻塞（新登记） | **P0-RISK-004** Settlement Poller Pre-settlement Bypasses PnL Risk Accounting（`mark_settled` 预结算 → 事件幂等短路 → 绕过 `report_pnl`） | 🟢 **FIXED（Phase 1 代码级旁路已消除，2026-10-19；最终状态待独立审查定级）**；**生产结算源仍未接通（HA-007 UMA BLOCKED）**（见二-F） |
+| P0 硬阻塞（新登记） | **P0-RISK-004** Settlement Poller Pre-settlement Bypasses PnL Risk Accounting | ✅ **VERIFIED（仅代码级预结算旁路，2026-12-08 独立判定）**；**生产结算源仍未接通（依赖 C 线 UMA + B 线 C2/C3），该部分仍 BLOCKED**（见二-F、报告 `PHASE3_ROUND11_VERIFIED4_REVIEW_2026-12-08.md`） |
 | **P0/P1 候选（本轮新登记·未施工）** | **OBS-FILL-01 ~ OBS-FILL-06** Fill 事实源缺失 / 冷启动无法重建逐笔 Fill / 结算错误传播缺失 / D1 事务边界 / 启动 Ready 门禁 / 成交分页与费用与方向来源 | 🟠 **CANDIDATE — 设计方向已批准（Round 06），本轮仅审查登记、未施工、未验证；最终级别以影响分析与独立验证为准**（见二-H） |
 | P1 开放 | P1-RISK-UNIT-001（＝B3）风险单位不一致 | 🟠 不能关闭（R6-G1，须 proto 变更授权） |
 | P1 开放（新增） | **P1-RISK-015** 撤单后迟到成交 → 预留二次释放 + 终态倒退 | 🟠 OPEN（R6-G3） |
@@ -150,9 +150,12 @@
 |------|------|------|--------|
 | P0-RISK-001 | 日亏熔断从未触发（`post_check` 生产零调用） | CONFIRMED / P0 | G1 |
 | P0-RISK-002 | 结算窗口（2h 禁开 Buy）未接线，且未知即放行 | CONFIRMED / P0 | G1 |
-| P0-RISK-003 | Gas 费保护被硬编码 `0` 绕过 | CONFIRMED / P0 → 🔧 FIXED（09-17，G1-003；待独立判 VERIFIED） | G1 |
-| P0-EXEC-004 | 实时成交链不生效（`/data/trades` 无 L2 认证 + token 列表恒空 + 错误吞没） | CONFIRMED / P0 → 🔧 FIXED（09-17，G2；待独立判 VERIFIED） | G2 |
-| P0-EXEC-005 | Maker 成交未按 `trader_side`/`maker_orders` 归属本方方向 | CONFIRMED / P0 → 🔧 FIXED（09-17，G3；待独立判 VERIFIED） | G3 |
+| P0-RISK-003 | Gas 费保护被硬编码 `0` 绕过 | CONFIRMED / P0 → ✅ **VERIFIED（09-17 修复，2026-12-08 独立判定；9 gas 测试实测通过）** | G1 |
+| P0-EXEC-004 | 实时成交链不生效（`/data/trades` 无 L2 认证 + token 列表恒空 + 错误吞没） | CONFIRMED / P0 → ✅ **VERIFIED（09-17 修复，2026-12-08 独立判定；31 market_events 测试实测通过）** | G2 |
+| P0-EXEC-005 | Maker 成交未按 `trader_side`/`maker_orders` 归属本方方向 | CONFIRMED / P0 → ✅ **VERIFIED（09-17 修复，2026-12-08 独立判定；maker/taker 方向测试通过）** | G3 |
+
+> **2026-12-08 独立验证**：P0-RISK-003[Gas] / P0-EXEC-004 / P0-EXEC-005 / P0-RISK-004（仅代码级旁路）四项判 `VERIFIED`。详见 `docs/PHASE3_ROUND11_VERIFIED4_REVIEW_2026-12-08.md`。
+> ⚠️ 环境限制：本机 `cargo test --lib` = 514 passed / **22 failed（全部「需要真实 PostgreSQL」环境性失败，已逐项验根因）** / 1 ignored；判定不依赖这 22 项，G1 账务门 PG 验证须在有真实 PG 环境执行。
 
 > 独立审查方另确认：P1-035 维持 `FIXED / Verification Pending`，不得由实施者自证 VERIFIED。
 >
@@ -580,16 +583,20 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 ### 3. 新登记候选 Finding（Round 06 追加）
 
 > 编号口径：按「统一编号规则」新增域 `FILL`；因最终级别尚未定级，**暂以候选标识 `OBS-FILL-0x` 登记**，定级后再分配正式 `P0-FILL-00x` / `P1-FILL-00x`。
-> **状态一律为 `⬜ TODO（候选）`——本轮未施工、未验证。**
+> **状态以本表逐项为准**（原「一律 `⬜ TODO（候选）`」为登记时声明，已随逐项推进失效；勿整列覆盖）。
 
 | 候选编号 | 建议级别 | 问题域 | 问题描述与根因定位 | 状态 | 归属 |
 |---|---|---|---|---|---|
-| **OBS-FILL-01** | P0 候选 | Fill 事实持久化 | Fill 事实无任何耐久来源：成交仅存内存（`fill_records.rs:319-326`），`src/` 无 PG 写入；进程退出即丢失，结算 PnL 无从重算 | ⬜ TODO | R6-F1 |
-| **OBS-FILL-02** | P0 候选 | 启动恢复 | 冷启动恢复依赖内存 pending 集合（`server.rs:155-156` / `state_sync.rs:1009`），空集合时既不拉 trades 也不重建逐笔 Fill → 重启后无法保证 Fill 完整性 | ⬜ TODO | R6-F1 |
+| **OBS-FILL-01** | P0 候选 | Fill 事实持久化 | **机制齐备、生产零接线**：WAL 追加 `append_fill`（`fill_wal.rs:503`）、PG 投影 `INSERT INTO fills … ON CONFLICT (platform, account_id, trade_id)`（`fill_projection.rs:236`）、摄取水位（`:405`）均已实现；但**全仓生产路径零调用** `append_fill` / `project()`（唯一调用点在 `server.rs:954` 起的 `#[cfg(test)] mod tests` 与模块内单测；`market_events.rs` / `executor.rs` / `service.rs` 零引用）→ 成交事件不写 WAL，进程退出仍丢失，结算 PnL 无从重算 | 🟠 **接线缺失（2026-12-14 复核）** | R6-F1 |
+| **OBS-FILL-02** | P0 候选 | 启动恢复 | 启动重建**已接线**：`startup_gate.rs` 的 `fill_wal_replay` / `fill_projection_recovery` 步骤，且 `reconcile_token_completeness` 为实调用（`:383` / `:390`）；但 WAL 无生产写入（见 01）→ replay 恒为空集，重启后仍无法保证 Fill 完整性 | 🟡 **依赖 01（2026-12-14 复核）** | R6-F1 |
 | **OBS-FILL-05** | P0 候选 | 结算错误传播 | `apply_settlement` 无错误返回且消费者丢弃结果（`service.rs:476-484, 911-915`）→ 结算失败不可重试、不可审计，且无法 fail-closed 阻断交易 | 🔧 **FIXED（代码级；待独立验证）** | R6-F2 |
 | **OBS-FILL-06** | P0/P1 候选 | 订单方向权威源 | 订单方向 `BUY_YES/BUY_NO` 无持久化来源（`order_state.rs:59-72`），`orders.direction` 必填（`0001:155`）；且成交携带交易所 order id、映射依赖内存态 → 缺失方向时若以默认值填充即构成造假 | 🔧 **FIXED（代码级；待独立验证）** | R6-F2 |
 | **OBS-FILL-03** | P1 候选 | 成交摄取完整性 | `poll_trades` 无分页、裸数组解析、500 条缓存清空（`market_events.rs:285, 313, 400-413`），与 `state_sync` 的分页实现不一致 → 成交漏取/重复风险 | 🔧 **FIXED（代码级；待独立验证；禁止仅凭 WireMock 关闭）** | R6-F1 |
 | **OBS-FILL-04** | P1 候选 | 费用口径 | 成交 fee 固定 0、`feeRateBps` 未使用（`service.rs:668`、`market_events.rs:165-166`）→ 结算 PnL 可能系统性偏差；证据不足前不得宣称 PnL 精确 | ⬜ **TODO（候选；费用来源待验证）** | R6-F2 |
+
+> **2026-12-14 复核（审计方，改判 01/02 状态）**：原 `⬜ TODO` 描述「无任何耐久来源 / 依赖内存 pending 集合」已不准确。实测结论：**机制齐备、生产零接线**。证据链——① `append_fill`（`fill_wal.rs:503`）与 `project()`（`fill_projection.rs:120`）全仓调用点**仅存在于 `#[cfg(test)]`**（`server.rs:954` 起）与模块单测；② `market_events.rs` / `executor.rs` / `grpc/service.rs` 对 `wal` / `append_fill` / `FillFact` 零生产引用；③ `reconcile_token_completeness` 已由 `startup_gate.rs:383/390` 实调用（原「全仓零调用」已不成立）。
+> ⇒ **01 = 接线缺失**（有机制、无生产写入方），**02 = 依赖 01**（重建路径已通，但 WAL 恒空）。**两项均未验证，不得据此判 `FIXED` / `VERIFIED` / `CLOSED`**；`§7.4` 第一条门槛仍为未通过。
+> **修复方向（供 R6-F1 实施参考，不构成授权）**：在成交摄取路径（`market_events` 成交处理 → `FillFact` 构造 → `wal.append_fill`）接线，再驱动 `project()`；接线后必须做 `kill -9` 崩溃恢复实证 + 三次重启不重复入账。
 
 > **既有阻塞（非本轮新登记）**：`OBS-FILL-07`＝`SettlementEvent` 缺生产级 `settlement_id`，POC-3 前禁止硬编码或未经验证派生（关联 `0001_init.up.sql:303`、`settlement_pnl_risk_wiring.md` §18）。
 > **任务组归口**：`R6-F1`＝Fill 事实源与启动恢复（WAL + PG 投影 + 交易所对账）；`R6-F2`＝D1 事务与结算错误通道（方向来源、费用口径、错误传播）。
@@ -1691,3 +1698,354 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 2. C2 当前未决争议样本：仍缺（历史 disputed 已采集，当前未决 `reproposed_price≠price` 缺）。
 3. A5 全量 token 枚举：需链上 `balanceOf` 全量枚举才能证明「缺失=漏报」。
 4. P1-02 实现前置：确认逐笔 fee 来源（`fd`+公式）后，才能写手续费核算。
+
+### 24. Phase 3 工业化实盘验收基线 — 审计方独立复审（2026-12-06）
+
+> 报告：`docs/PHASE3_INDUSTRIAL_GRADE_REVIEW_WORKBUDDY_2026-12-06.md`。被审：`83d8829`（P0 事实摘录）+ `0b16b7e`（验收基线，15 决策 / 14 验收 / 五道 LIVE 门）。
+> **裁决**：🟡 **CHANGES_REQUESTED**。核心方向正确、`0/14 无完整验收证据` + `LIVE=NO-GO` 成立；3 处 P1 + 4 处 P2 + 2 处 P3 需修正。
+
+- **P1（F-1 待 OpenCode 修正；F-3/F-4 已由 Human 裁定定稿）**：F-1 编号维度颠倒 + 虚构 `P0-002`（台账旧清单 2 位 `P0-02`→重映射新编号 3 位 `P0-831`；不存在 `P0-002`）；F-3 ✅ RPO=0 = 本地已确认事实零丢失（WAL+PG crash-safe），交易所侧另设同步延迟 SLA 归 G4 数据源门、不叫 RPO；F-4 ✅ 单市场 2,000 受总敞口约束，「总损失 10,000」= 瞬时敞口红线（触达即全面降仓/熔断）、「总敞口 5,000」= 正常目标敞口，层级 2,000 ≤ 5,000 ≤ 10,000。
+- **P2（应改）**：F-2 「部分证据」口径过松；F-5 IG-06/07 跨门重复未说明；F-6 「4 周演练」时序矛盾；F-7 UMA 解耦前提未核实（endDate vs umaEndDate 时间语义）。
+- **P3（建议）**：F-8 请求文件 HEAD 过期；F-9 P0-03 UMA 标注过绝对。
+- **DEC-0013 建议**：纳入 D-02/03/05/06/07（D-02/D-07 已按 Human 裁定定稿）；D-08 已由 DEC-0012 覆盖不重复。待 Human 正式追认后落盘。
+- **一句话**：不能托管真实资金；最先关 **G1 账务门**（IG-06 恢复 + IG-07 结算最终性，关联 P0-02[R10]/P0-03[R10]/OBS-FILL-01/02）。
+- **Human 裁定记录（2026-12-06）**：D-02 = 10,000 USDC 瞬时敞口红线 / 5,000 正常目标敞口 / 2,000 单市场硬上限（受总敞口约束）；D-07 = RPO 仅覆盖本地已确认事实（WAL+PG crash-safe 零丢失），交易所实时事实另设同步延迟 SLA 归 G4、不纳入 RPO。详见报告 §9。
+- **状态不变**：`LIVE=NO-GO`；未产生任何 `VERIFIED`/`CLOSED`。
+
+### 25. Gemini 复审意见综合 — 工业化基线（2026-12-08）
+
+> 报告 §10：`docs/PHASE3_INDUSTRIAL_GRADE_REVIEW_WORKBUDDY_2026-12-06.md`。不采信转述，全部回 `git show` + 被审文档 file:line 实证。
+> **裁决维持**：🟡 CHANGES_REQUESTED + `LIVE=NO-GO`；未产生任何 `VERIFIED`/`CLOSED`。`1250970..HEAD` 的 `*.rs/*.py/*.sql` 改动 = 0（HEAD 已前进至 `9c727e5`，纯文档基线成立）。
+- **REV-01（缺正文，P0）**：❌ 对当前不成立。`0b16b7e`(1 file/294 行)、`83d8829`(1 file/201 行) 均独立存在、正文可取；`9c727e5` 提交说明即「审查请求补入两被审文档全文」。§24 已据正文完成逐条对拍。
+- **REV-02（放行门槛失真，P0）**：✅ 成立并采纳。明确区分「正式基线草案决策」与「实盘放行许可」；放行须 14/14 独立证据齐备 + P0 清零；P0-02[R10]/P0-03[R10] 未关闭、LIVE=NO-GO 不变。
+- **REV-03（敞口/热冷对齐，P1）**：⚠️ 半覆盖。10,000 vs 5,000 冲突已由 F-4 裁定消除；新增 **F-10(P1)**：热钱包 ≤2,500 + 冷钱包 7,500 与总敞口 ≤5,000 的口径未定义（名义本金 vs 资金占用），IG-05 演练未测「目标敞口可达性」→ 由 Human 裁定，审计方不代拍。
+- **REV-04（RPO/RTO/样本，P1）**：⚠️ 半覆盖。RPO 边界已由 F-3 裁定闭合；新增 **F-11(P2)**：RTO≤5min 计时起止点未定义、IG-07 争议/改判样本无最低覆盖与人工介入红线 → OpenCode 修。
+- **对 15 决策/14 验收/DEC-0013「无法出具」**：报告 §4/§5/§6 已逐条定性，缺口已覆盖，无需重复等待。
+- **下一步（取代 §24 旧 §8）**：① Human 裁定 F-10 → ② OpenCode 修 F-1/F-11 + P2/P3 → ③ Human 追认落 DEC-0013（D-06 待 F-10）→ 排 G1 门。
+
+### 26. GPT 工业化基线独立复审综合（2026-12-08）
+
+> 报告 §11：`docs/PHASE3_INDUSTRIAL_GRADE_REVIEW_WORKBUDDY_2026-12-06.md`。GPT 16 条 IG-REV 逐条回 `file:line` 核验：**15 条属实、1 条（D-02）已由 F-4/F-10 + Human 裁定覆盖但暴露裁定未写回文档**。裁决维持 🟡 CHANGES_REQUESTED + `LIVE=NO-GO`；无 Finding 关闭、无 VERIFIED/CLOSED、无代码授权。
+- **F-12（P0，IG-REV-001 新增）**：`ACCEPTANCE.md:18-19`/`IG-07:137` 把「CLOB winner / v2 final_price」定义为权威结果并与「不可再改判」的最终化定义连成等价链，但 disputed→re-proposed 会改变 winner、final_price 随改判更新，不能单独证明最终性。要求拆「候选市场结果」vs「生产结算最终性」（+ UMA 争议/改判 + 链上证据）。**守 T12-08 红线**：赢家来源仍认 CLOB winner / v2 final_price，`resolutions.price` 无论标度不得当 0/1，T12-08 保持 P1/OPEN、Adapter 未授权。
+- **新增/扩展**：F-13(P1) D-03 USDC vs pUSD 资产角色矩阵（§21 已确认 rebate 币种 pUSD，BUY/SELL 扣取仍待一手样本）；F-11 扩展（IG-06 故障模型 7 问，WAL+PG 一致 ≠ 交易所事实完整）；F-14(P1) IG-05 密钥/Allowance/EOA 攻击模型；F-15(P1) Finding→IG→Gate 全量映射（建议归属非重新定级）；F-16(P1) IG-09:162 事件簇 ≤2,000 未经 D-10 确认，标待 Human。
+- **其余属实项**：D-02 日亏 PnL 口径（并入 F-10，关联 P0-RISK-003[Intraday]）；IG-08 六类告警盲区；IG-03 Critical 分级响应；IG-11 Canary 量化；IG-12 熔断语义；IG-13 备份防篡改；IG-14 外部事件改可验证防复发（P2）；P0 统计 17 条含候选（请求文件:27/192-195）；D1 编号重复拆 D1-A/D1-B（请求文件:233/:234）；版本元数据三元冲突（ACCEPTANCE:5）。
+- **DEC-0013**：暂缓晋升。GPT 指出「15 条均称 Human 确认却只建议 5 条入 DEC-0013、其余 10 条状态不明」属实，须先明确决策结构。
+- **下一步（取代 §25 旧 §8）**：① Human 裁定（F-10 / F-12 措辞 / D-03 资产矩阵 / 事件簇 / DEC-0013 结构）→ ② OpenCode 仅文档修订（F-1/F-11/F-12 + IG-REV-002~016，标 FIXED_PENDING_REVIEW）→ ③ WorkBuddy 独立复审 → ④ Human 终审。排 G1 门不绕过状态机。
+- **Human 裁定（2026-12-08，见报告 §11.6）**：① F-12 按「三层证据框架 + 守 T12-08 红线」边界定稿；② DEC-0013 按**三层方案**（否决 5/15 二选一）——立册 D-02/D-07；引用+补丁 D-03/D-08；挂起 D-01/04/05/06/09/10/11/12/13/14/15（11 条）。修正原 §6 把 D-06 列「纳入」的疏漏（挂 F-10+F-14，改挂起）。
+- **T-15 指令已出**：`docs/PHASE3_ROUND11_T15_DOC_REVISION_2026-12-08.md`，仅文档修订、零代码授权；F-1 编号已按码点断言（虚构 P0-002 / 重映射 P0-002 / 序列 P0-001,P0-002,P0-003~007 / legacy P0-002[legacy]）。待 OpenCode 执行后 WorkBuddy 复审。
+
+### 27. T-15 交付独立复审（2026-12-08）
+
+> 报告：`docs/PHASE3_ROUND11_T15_REVIEW_2026-12-08.md`。被审 OpenCode T-15 交付 HEAD `66099cd`（4 提交，全文档，代码改动 0）。
+> **裁决**：✅ **APPROVE（文档修订层面）**。全部核心项经 git + 原文 + 码点独立核验属实；两条硬红线守住（T12-08 赢家来源未改、无静默定级/无 Finding 状态改动/无 VERIFIED-CLOSED）。附 1 处 P3（`ACCEPTANCE:8` review HEAD 写 9c727e5 未更新到 66099cd）。
+- **通过项**：F-12 三层证据 + 赢家红线、DEC-0013 三层（2 立册 D-02/D-07 + 2 引用补丁 D-03/D-08 + 11 挂起，D-06 挂起）、F-13 资产矩阵、F-11 故障模型、F-14 威胁模型、F-1 编号（码点断言）、F-15 22 条映射、F-16 事件簇 NOT CONFIRMED，及 10 项属实修订（REV-002/007/009/010/011/012/013/014/015/016）+ 附带 F-7/F-9。
+- **下一步**：① Human 追认 DEC-0013（先让 OpenCode 修 review HEAD）→ ② Human 裁定 F-10 敞口口径 / D-02 日亏口径 / IG-08 盲区 → ③ 按 F-15 矩阵排 G1 账务门。
+- **状态不变**：`LIVE=NO-GO`、P0-02[R10] IN_PROGRESS、P0-03[R10] BLOCKED、T12-08 P1/OPEN、Producer OFF、DEC-0013 PROPOSED、无 VERIFIED/CLOSED。
+
+### 28. 三线作战图评估（GPT 2026-12-08 意见 + 审计方修正）
+
+> 详见 `MASTER_TASKS.md` §7.14。GPT 提 A 线（历史 P0 清零）/ B 线（外部证据）/ C 线（UMA 专项）三线并行。
+> **框架采纳，三处须修正**：① A 线「逐项清零」表述过度简化，P0 真实状态分三桶；② 三线并非真并行，有硬依赖；③ C 线须收敛范围 + 独立取证。
+
+- **A 线三桶（回 §〇 核验后）**：
+  - **已 FIXED 待 VERIFIED**：P0-RISK-003[Gas]、P0-RISK-004、P0-EXEC-004、P0-EXEC-005（🟢 代码级 FIXED 09-17）→ 动作是**补三重证据判级**，不是「清零」；严禁自证。
+  - **BLOCKED 依赖 UMA/外部样本**：P0-RISK-001（PARTIAL，生产结算源+持久化 BLOCKED）、P0-RISK-004（生产源未接通）、P0-03[R10]（BLOCKED）→ A 线内部无法闭环，依赖 C 线 + B 线 C2/C3。
+  - **OPEN 待设计/实施**：P0-RISK-002、P0-RISK-003[Intraday]、P0-BUYNO-001、P0-GAMMA-001、P0-FORECAST-001、P0-01[R10]、P0-02[R10]（IN_PROGRESS）→ 真正的清零对象，需授权 + 六态状态机。
+- **交叉依赖**：P0-RISK-001/RISK-004 生产结算源、P0-03[R10] settlement_id 源 → 依赖 C 线；P0-03[R10] 另依赖 B 线 C2/C3。三线为**战略并行、执行有硬依赖**。
+- **优先级（2026-12-08 读代码后修正）**：① **4 项已 FIXED 补验证**（P0-RISK-003[Gas]/RISK-004/EXEC-004/005）——唯一零前置纯审计动作，审计方可立即启动 → ② **B 线 Human 拍板**（D1-A/D1-B/D2/B5，解锁面最大）→ ③ **G1 账务门**（需先授权 MT-P3-04 + 外部凭据；P0-01[R10] 复审可并行）→ ④ C 线 UMA 并行 → ⑤ OPEN 项逐项授权。
+- 🔴 **修正说明**：初版把 G1/P0-02 列第 1 属误判。源码实证：`startup_gate.rs:281-292` 三项 recovery 硬编码 `Unavailable` → production 恒 `RecoveryIncomplete`；修复即 `MT-P3-04`，台账明载「未批准/待授权」（`MASTER_TASKS:979/1067/1084/1116`）；`server.rs:178-182` completeness reconciliation 缺交易所成交源恒 `Unavailable`。故 G1 非「可直接推进」，须先授权 + 外部凭据。
+- **红线**：不因「优先推进」绕过 Finding 状态机、不经授权改代码、不自证 VERIFIED、不擅自动 `MT-P3-04`；UMA 结论须独立抓官方文档/合约/链上事件，不采信 GPT 记忆。
+- **状态不变**：`LIVE=NO-GO`；未产生任何授权、未改变任何 Finding 状态。
+
+### 29. 4 项 FIXED 独立验证 — 判 VERIFIED（2026-12-08）
+
+> 报告：`docs/PHASE3_ROUND11_VERIFIED4_REVIEW_2026-12-08.md`。方法：git 提交证据 + 源码事实 + **实测 cargo test**（非只看 diff）。
+> **结果**：4 项全部判 `VERIFIED`（三线作战 §7.14.5 修正后第 1 优先项，已闭环）。
+
+| Finding | 修复提交 | 实测证据 | 判定 |
+|---|---|---|---|
+| P0-RISK-003[Gas] | `cb6d768`（service.rs +161） | `cargo test --lib gas` = 9 passed；含 `test_gas_protection_rejects_high_gwei`、`test_place_order_fails_closed_when_gas_fetch_fails` | ✅ VERIFIED |
+| P0-EXEC-004 | `97adf69`（server.rs +44、market_events.rs +408） | `cargo test --lib market_events` = 31 passed；含 L2 认证 / token 列表 / 错误不吞 / 分页 fail-closed | ✅ VERIFIED |
+| P0-EXEC-005 | `e02d26f`（market_events.rs +74、state_sync.rs +77） | 同上；含 maker 反转 / 多单无匹配不误判 / taker 不误伤 | ✅ VERIFIED |
+| P0-RISK-004 | Phase 1（10-19） | `test_mark_settled_emits_only_never_settles_ledger` 等 passed；Poller 类型不持有 FillLedger（源码结构） | ✅ VERIFIED（**仅代码级旁路**；生产源仍 BLOCKED） |
+
+- 🔴 **环境限制（不得静默）**：本机 `cargo test --lib` = **514 passed / 22 failed / 1 ignored**；22 项失败**全部为「需要真实 PostgreSQL」的环境性失败**，已逐项验根因（`settlement_repo.rs:3007`「T-11 身份测试需要真实 PostgreSQL」、`service.rs:4873`「T-02 需要真实 PostgreSQL」等）。非代码回退；判定不依赖这 22 项。**G1 账务门 PG 验证必须在有真实 PG 环境执行**。
+- **P0-RISK-004 残余**：生产结算源未接通（依赖 C 线 UMA + B 线 C2/C3），该部分**不随本判定解除**。
+- **状态不变**：`LIVE=NO-GO`；P0-RISK-001 PARTIAL、P0-RISK-002/RISK-003[Intraday]/BUYNO/GAMMA/FORECAST OPEN、P0-01[R10] FIXED_PENDING_REVIEW、P0-02[R10] IN_PROGRESS、P0-03[R10] BLOCKED、T12-08 P1/OPEN、Producer OFF、DEC-0013 PROPOSED。
+- **下一步**：① 提供真实 PG 环境重跑 → ② Human 授权 `MT-P3-04` → ③ B 线 Human 拍板 → ④ P0-01[R10] 复审。
+
+### 30. 历史 P0 三项事实核查（2026-12-08）
+
+> 报告：`docs/PHASE3_ROUND11_P0_FACTCHECK_2026-12-08.md`。三项 OPEN 登记于 2026-10-14（近两个月），**先核实是否仍存在再派活**，避免 OpenCode 修已修好的代码。方法：读源码 + 独立复现，未改任何代码。
+
+| 项 | 台账 | **实测结论** | 动作 |
+|---|---|---|---|
+| **P0-GAMMA-001** | OPEN | 🔴 **仍存在，已实证复现**；**另有台账未登记缺陷**（静默 mock 降级） | OpenCode 五项修复 → 复审 |
+| **P0-BUYNO-001** | OPEN | 🟢 **已修复**（R2-P0-01 / P0-02 / P0-08 / R2-P1-12 四处痕迹） | 补调用链核查后申请 VERIFIED |
+| **P0-FORECAST-001** | OPEN | 🟢 **已修复**（P0-07，`probability.py` 专做概率化） | 补调用链核查后申请 VERIFIED |
+
+- **GAMMA-001 缺陷一（实证）**：`models.py:29-41` `_parse_prices` 假定 `raw` 是 list，但 Gamma `outcomePrices` 返回 **JSON 字符串** `'["0.55","0.45"]'` → `for p in raw` 逐字符遍历 → 全部解析失败 → 静默填 0.5。独立复现：应得 `[0.55,0.45]`（2 个），实得 **16 个垃圾值** `[0.5,0.5,0.0,0.5,0.05,...]`。影响链：错误 market_price → `ensemble_fusion.py:658` 方向判反 → 买错 token → 资金损失。
+- **GAMMA-001 缺陷二（台账未登记）**：`gamma_client.py:61-74` API 失败/空列表 → **静默返回 mock 假盘**（`mock-*` token），仅 `logger.warning`，无 Halt 无门禁；mock `liquidity` 2000~30000 可通过 IG-09「≥500」校验 → 下游可能拿假 token 下单真钱。日常有网测试永不触发该分支。
+- **BUYNO-001 已修证据**：`service.rs:48` BuyNo→Side::Buy（测试 passed）；`models.py:108-122` token_for/price_for 按方向取；`aggregator.py:309-312` BUY_NO 成本 = `1-market_price`（**正确公式，非缺陷**）；`position_sizer.py:98-103` 赔率按方向分离。
+- **FORECAST-001 已修证据**：`strategy_engine/probability.py` 全文标注「P0-07 修复」，提供 `normal_cdf`/`probability_above`/`probability_below`，docstring 明示「避免上层把原始值误当概率」。
+- **未核验项（需 OpenCode 补）**：BUYNO「限价错位」在 Python 侧无独立 `limit_price`（可能在 Rust 侧）；FORECAST `probability.py` 是否被所有策略实际调用（防「有工具没接上」）。
+- **状态不变**：本次核查**未改任何 Finding 状态**（BUYNO/FORECAST 需补测方判 VERIFIED；GAMMA 待修）；`LIVE=NO-GO`。
+
+### 31. T-16 指令 — P0-GAMMA-001 修复（2026-12-08）
+
+> 指令：`docs/PHASE3_ROUND11_T16_GAMMA_FIX_2026-12-08.md`。依据 §30 实证核查。
+> **授权范围**：仅 `market_discovery/models.py`、`market_discovery/gamma_client.py`、`test_market_discovery.py`；禁改 `.rs`/proto/RiskConfig/迁移/`strategy_engine/`/`weather_data_ingestion/`。
+
+| 任务 | 级别 | 内容 |
+|---|---|---|
+| T16-01 | P0 | `_parse_prices` 支持 JSON 字符串（`json.loads`）；**删除 `except → 0.5` 静默兜底**，解析失败抛 `ValueError` |
+| T16-02 | P0 | `from_gamma` 价格为空或长度≠outcomes → raise（封死 16 垃圾值路径） |
+| T16-03 | P0 | 禁静默 mock 降级：新增 `allow_mock_fallback`（默认 False，由 `ALLOW_MOCK_FALLBACK` 控制）；False 时抛 `GammaUnavailableError` |
+| T16-04 | P1 | `MarketInfo` 新增 `is_mock: bool = False`（带默认值）；mock 盘标 True；**本次不改执行层** |
+| T16-05 | P1 | 回归测试补齐（保留 `check()` 风格），重点：16 垃圾值必须被拒、默认不降级 |
+
+- 🔴 **重要约束**：Python 侧**无统一 `ENV`/`production` 判定**（已核实，仅散落 `os.getenv`）→ 指令明确**禁止**自行发明 `ENV=production` 语义，只用 `ALLOW_MOCK_FALLBACK` 单开关。
+- 🔴 **兼容约束**：`force_mock=True` 行为必须保留（本地调试/回放依赖）；`fetch_mock_markets()` 签名不改；`is_mock` 带默认值不破坏既有构造点。
+- **终态**：P0-GAMMA-001 `OPEN` → `FIXED_PENDING_REVIEW`（复审通过方可 VERIFIED）；其余 Finding 不变；`LIVE=NO-GO`。
+
+### 32. T-16 交付独立复审 — P0-GAMMA-001 判 VERIFIED（2026-12-08）
+
+> 报告：`docs/PHASE3_ROUND11_T16_REVIEW_2026-12-08.md`。被审 HEAD `b81d64d`（3 个 Python 文件，+276/-27，禁止路径零命中）。
+> **裁决**：✅ **APPROVE**。5 任务全落地，**7 项针对性断言实测全绿**，两个原始缺陷封死，兼容性未破。附 2 处 P3（`gui/dashboard.py:1036` 注释过期、`main.py` CLI 错误提示），不阻断。
+
+**实测证据（非只看报告）**：
+
+| # | 断言 | 结果 |
+|---|---|---|
+| 1 | `_parse_prices('["0.55","0.45"]')` | ✅ 恰好 `[0.55, 0.45]` 2 值 |
+| 2 | 16 垃圾值路径 | ✅ 被拦：`outcomePrices 数量 16 != outcomes 数量 2` |
+| 3 | 真实 Gamma 全 JSON 字符串形状 | ✅ 正确构造，`is_mock=False` |
+| 4 | 无 0.5 静默兜底 | ✅ `['abc']`/`'bad json'` 均抛 ValueError |
+| 5 | 默认构造 + API 异常 | ✅ 抛 `GammaUnavailableError` |
+| 6 | `force_mock=True` | ✅ 直接 mock，不触网，`is_mock` 全 True |
+| 7 | `ALLOW_MOCK_FALLBACK=1` | ✅ 降级 + **stderr 实测捕获** `logger.error("...返回 mock 假数据")` |
+
+- **全量测试**：`python test_market_discovery.py` = **76 通过 / 0 失败**（基线 53 + 新增 23），与交付报告一致。
+- **扩展项核验**：`outcomes`/`clobTokenIds` 同为 JSON 字符串一并解析——实测证明**必要**，否则真实盘因 `len(outcomes)!=2` 被拒。仍属 P0-GAMMA-001 原始范围，未越界。
+- **诚实性加分**：OpenCode 主动披露 `gui/dashboard.py` 注释过期、`main.py` 行为变化、测试 stderr 兼容修正——本审计核实准确。
+- **状态变更（本轮唯一）**：P0-GAMMA-001 `OPEN` → ✅ **VERIFIED**。其余不变：BUYNO-001/FORECAST-001 仍 OPEN（待补调用链核查）、P0-RISK-001 PARTIAL、P0-RISK-002/003[Intraday] OPEN、P0-01[R10] FIXED_PENDING_REVIEW、P0-02 IN_PROGRESS、P0-03 BLOCKED、T12-08 P1/OPEN、Producer OFF、DEC-0013 PROPOSED、`LIVE=NO-GO`。
+- **下一步**：① BUYNO/FORECAST 补调用链核查 → 可再清两项 → ② T16-REV-001/002 小指令 → ③ B 线 Human 拍板 → ④ `MT-P3-04` 授权待 Human。
+
+### 33. 🔴 更正 §30 误判 — P0-FORECAST-001 实际仍存在（2026-12-08）
+
+> **自我更正**：§30 判 P0-FORECAST-001「已修复」，**错误**。§30 只验证「`probability.py` 工具有没有」，未验证「有没有用」。深查调用链后推翻。
+
+- **`probability.py` 工具真实调用点**（grep 实证）：仅 `strategy_engine/strategies/nowcast_correction.py:37,362,374` 一处。`forecast_deviation` / `multi_source` / `historical_statistical` 等**均不走它**。
+- **真缺陷位置**：`strategy_engine/strategies/forecast_utils.py:14-110`
+  - 函数名 `extract_probability`，docstring 承诺 `Returns: 概率值 (0.0~1.0)，或 None`
+  - 实际：`temperature` 分支 `:66-75` 返回 **`sum(temps)/len(temps)` 均值 °C**；`wind` 分支 `:77-86` 返回 **`max(speed_kph)` KPH**；`humidity` 返回均值湿度比例
+  - 仅 `rain` 和默认分支返回真正的 0~1 概率
+- **影响链**：策略拿到 `23.5` 当概率 → 与 `market_price`(0~1) 比较 → **23.5 恒大于任何市场价** → 方向判定恒定错误 → 必然错误下单。这是**契约违反**，比单纯「量纲错」更严重。
+- **教训（已写入 §30 §3.5）**：「有工具」≠「已修复」。判据必须是**契约是否在所有调用路径成立**，而非「是否存在修好的模块」。
+- **处置**：出 T-17 指令（`docs/PHASE3_ROUND11_T17_FORECAST_FIX_2026-12-08.md`），T17-01 要求温度/风速/湿度改用 `probability_above/below` 概率化，阈值解析失败 fail-closed 返回 `None`，并加**属性测试**（全 event_type 返回值必须 ∈ [0,1] ∪ {None}）。
+- **状态**：P0-FORECAST-001 维持 `OPEN`（T-17 交付后 → `FIXED_PENDING_REVIEW`）；`LIVE=NO-GO` 不变。
+
+### 34. T-17 阻塞报告裁决 — 采用方案 D（2026-12-08）
+
+> 报告：`docs/PHASE3_ROUND11_T17_BLOCKER_RULING_2026-12-08.md`。OpenCode 报 T17-01 因「阈值来源缺失」无法实现，**未改任何代码**（符合授权）。
+
+- **阻塞成立**（逐条核验准确）：`extract_probability` 签名无 question（`forecast_utils.py:14-18`）；`WeatherForecast`（`weather_data_ingestion/models.py:164-182`）、`MarketSnapshot`（`strategy_engine/models.py:73-94`）均无 question；`to_market_snapshot()`（`market_discovery/models.py:151-170`）丢弃 question；4 处策略调用 + 4 处 pipeline 调用全无 question。**实施者未偷懒，是指令设计缺陷**。
+- **否决 A/B/C**：A 用 `setattr` 把市场信息挂到气象对象（层次污染 + 动态属性无语义约束）；B 改动面过大；C 只是把错误信号变无信号，非修复。
+- **采用方案 D**（本审计发现）：策略侧 `_evaluate_one` **本就同时持有** `market: MarketSnapshot`，`evaluate_batch:86-94` 保证 index 一一对应 → question 应走 `MarketSnapshot` 通道，不需挂到 forecast。三处最小改：`MarketSnapshot` 加 `question: str = ""`、`to_market_snapshot()` 透传、`extract_probability` 加可选 `market_question` 参数。
+- **零破坏已核验**：`MarketSnapshot` 全部 5 处构造点均用关键字参数（`backtest/engine.py:281`、`pipeline.py:914/937/961`、`mock_market.py:72`）。
+- **std 裁决**：温度 1.5°C / 风速 5 km/h **暂准但须注明沿用 `nowcast_correction` 现有值、非科学依据**；🔴 **湿度 std 暂不准自行定义**，本轮湿度分支返回 `None` + warning，待 Human 裁定。
+- **T17-02**：同意源码级静态断言交付（非运行时 E2E），但三问（BUY_NO 限价来源 / 补单路径风险 / 预留金额正确性）必须逐条回答，不得用「测试通过」替代。
+- **新增 Finding T17-FC-001（P1，本轮不修）**：`pipeline.py:804-805/842-845/1021-1022/1102-1103` 把 `extract_probability` 返回的 `None`（无数据）静默回退为 `0.5`（中性概率）→ **把「不知道」伪装成「五五开」**，缺数据时策略仍会下单。与 P0-GAMMA-001「静默 mock 降级」同属**用假数据填补缺失**一类，建议合并为治理主题，另行排期。
+- **状态**：P0-FORECAST-001 仍 `OPEN`（阻塞解除，待方案 D 实施）；P0-BUYNO-001 `OPEN`；P0-GAMMA-001 `VERIFIED` 不变；代码改动 0；`LIVE=NO-GO`。
+
+### 35. T-17 交付独立复审 — FORECAST 判 VERIFIED + BUYNO MISMATCH 实锤（2026-12-08）
+
+> 报告：`docs/PHASE3_ROUND11_T17_REVIEW_2026-12-08.md`。被审 HEAD `cbd2246`（`3819350` 9 文件 + `cbd2246` 2 文件；禁止路径零命中，**零 `.rs` 改动**）。
+> **裁决**：✅ **APPROVE — P0-FORECAST-001 判 VERIFIED**；T17-02 的 BUYNO MISMATCH 发现**属实**（本审计独立确认），`P0-BUYNO-001` 维持 `OPEN` 待 T-18 修复。
+
+- **属性断言独立复现**：rain=0.7 / temperature=6.3e-5（question "exceed 30°C"）/ wind=0.2923（"exceed 25 mph" 含换算）/ humidity=None / snow=0.7 / unknown=0.7 → **全部 ∈ [0,1] ∪ {None}，无一越界**。
+- **概率语义数学抽查**：temperature 实际 0.0001 ≈ `probability_above(24.25, 1.5, 30.0)` 期望 0.0001，一致 → 非「形式合规数学错误」。
+- **硬边界逐条守住**：零 `setattr`、`to_market_snapshot` 既有 key 全原样仅追加 question、无 AGG_*/min_confidence/Kelly 变更、`probability.py` 仅调用未改、湿度返回 None 未偷偷定 std、std 注释逐字含来源与「不得视为科学依据」。
+- **测试复跑**：test_p0_fixes 41✅ / test_grpc 全✅ / test_market_discovery 76✅ / test_aggregator 16✅。
+- **T17-02 MISMATCH 实锤（独立确认）**：`forecast_deviation.py:204` BUY_NO 时 `target_price=round(model_prob,4)` 不随方向换算（model_prob=P(YES)）→ `converter.py:73` 原样透传 → `service.rs:1817` `set_limit_price` 直接存 → **BUY_NO 限价=P(YES)，应为 1-P(YES)**。补单/重试继承原值无重算（:1274-1288/:491）；预留按 P(YES)×qty 系统性偏差（:1355-1364）。**实施者守住「只报告不修」**。
+- **加分项**：OpenCode 主动发现 §3.4 关联观察——`position_sizer.py` docstring 声明 market_price 是 YES 价格但策略传 `price_for(direction)`（BUY_NO 时是 NO 价格），`_kelly` 的 `q=1-p`/`cost=1-price` 在 BUY_NO 下**双重取反** → 与限价错位同源，属同一 BUY_NO 定价链问题。本审计核实属实。
+- **处置**：P0-BUYNO-001 维持 `OPEN`；修复需 **T-18 指令 + Human 授权**（定价语义属策略域变更）；湿度 std 待 Human 裁定后小改启用。
+- **状态变更（本轮唯一）**：P0-FORECAST-001 `OPEN` → ✅ **VERIFIED**。`LIVE=NO-GO` 不变。
+- **历史 P0 进度**：已清 6 项（RISK-003[Gas]/RISK-004/EXEC-004/EXEC-005/GAMMA-001/FORECAST-001）；剩 6 项（BUYNO 待修 + RISK-001/002/003[Intraday] 需授权 + P0-01/02/03[R10] 待复审/授权/外部输入）。
+
+### 36. T-18 指令 — P0-BUYNO-001 定价链修复（2026-12-08，Human 三项拍板后出）
+
+> 指令：`docs/PHASE3_ROUND11_T18_BUYNO_FIX_2026-12-08.md`。Human 拍板：①语义统一「target_price/limit_price = 目标 token 价格」②本轮继续零 `.rs` ③回测归档重跑、旧数据留对照。
+> **本轮解除 Python 策略域冻结**（首次授权改策略数学）：新增允许 `aggregator/position_sizer.py`、`backtest/engine.py` 等；**仍零 `.rs`**。
+
+| 任务 | 内容 |
+|---|---|
+| T18-01（P0） | 信号层 BUY_NO 时 `target_price = 1 - model_prob`（forecast_deviation:204 / multi_source:307）；融合前先换算 |
+| T18-02（P0） | `position_sizer` 消除双重取反：`market_price` 语义统一为目标 token 价，删 `:119` 的 `(1.0-price)` 分支，`p_win` 按 direction 取；**BUY_YES 必须逐字节不变** |
+| T18-03（P1） | 回测 `engine.py:301-322` 信号段同规则对齐；**simulator/portfolio/metrics 禁改**（入场/结算公式已核验正确） |
+| T18-04（P1） | 旧回测归档 `*_pre_t18.json`（不删）→ seed=42 重跑 → 新旧对照表（预期 BUY_NO qty 约 ×1.86） |
+| T18-05（P1） | 回归测试：BUY_NO 三点一致性、**BUY_YES 黄金样本逐字节锁定**、Kelly 解析解、融合方向感知、回测 entry_price 回归 |
+
+- **审计事实基础**：旧回测 `use_aggregator=false` 走 `backtest_simple`，**未受 position_sizer 双重取反污染**；BUY_NO qty 分母误用 yes_price → 系统性买少 ~×0.54（66 笔中 42 笔 BUY_NO 占 64%）；入场/结算公式正确，旧 equity 13,088.94「方向未错、幅度虚低」。
+- **附带登记 T18-FC-001（P1，本轮不修）**：`portfolio.py` realized_pnl 全程 0.0（66 笔 18 赢却恒 0）疑似盈亏统计缺陷，审计方标记待查；本轮禁止顺手修。
+- **预期收益**：复审通过后历史 P0 清至 **7/12**。
+- **终态**：P0-BUYNO-001 实施 `FIXED_PENDING_REVIEW`；`LIVE=NO-GO` 不变。
+
+### 37. T-18 交付独立复审 — 主体通过，P0-BUYNO-001 维持 OPEN（2026-12-08）
+
+> 报告：`docs/PHASE3_ROUND11_T18_REVIEW_2026-12-08.md`。被审 HEAD `aa74cd3`（`081ad6a` 7 文件 + `aa74cd3` 10 个 data 归档）。禁止路径零命中、零 `.rs`、零参数值改动。
+> **裁决**：✅ **T-18 五任务全部通过**；**P0-BUYNO-001 维持 OPEN**——OpenCode 自我披露的 **T18-FC-002 属实**（本审计独立核验），同一 Finding 有残留路径未闭合，不判 VERIFIED。
+
+- **Kelly BUY_NO 解析解独立手算复现**：p=0.35/no_price=0.50 → b=1.0、f*=0.30、qty=150（精确命中）；no_price=0.65 公平价 → f*=0、qty=0。推导核验一致。
+- **BUY_YES 黄金样本逐字节**：A=`120.00000000000003`、B=`136.36363636363626`，本审计独立复算与报告逐字节一致；**新旧公式代数等价独立验证通过**（BUY_YES 零变化有数学保证）。
+- **测试复跑**：test_buyno_pricing（新增）34✅ / test_aggregator 16✅ / test_p0_fixes 41✅ / test_backtest EXIT=0。
+- **回测对照**：归档 `*_pre_t18.*` 存在未删；OpenCode 诚实指出历史对照不可直接归因（synthetic 事件以 now() 为锚，窗口不同），以**受控 A/B**（同窗口、pre-T18 代码 vs 新代码）为有效对照——BUY_NO 19→27、avg qty ×0.881（该样本 no_price>yes_price，修正后按 NO 成本收缩）、profit_factor 0.48→0.72；**新回测仍为负收益，如实报告未调参数**。OpenCode 主动纠正指令「预期 ×1.86」的先入预期（仅 yes>no 场景解析特例），用数据说话。
+- **T18-FC-002 核验属实**：`historical_statistical.py:257`（blended_prob）、`nowcast_correction.py:196`（corrected_prob）BUY_NO 时 target_price 仍为 P(YES) 未换算，market_price 已是方向价 → 同信号两价格语义不一致，与修复前主链同病。**责任在指令侧**：T-18 §1 仅列 forecast_deviation/multi_source 两处（基于 T17-02 时点证据），未要求全量排查 BUY_NO 产出点——审计方指令疏漏已记录。
+- **处置**：需 **T-19 小补丁**（2 文件各 1 处换算 + 2 条 BUY_NO 用例，单 commit）；闭合后 P0-BUYNO-001 方可 VERIFIED，历史 P0 方清至 **7/12**（当前 6/12）。
+- **附带登记**：T18-FC-001（realized_pnl 恒 0）、T17-FC-001（None→0.5）均按边界未顺手修，维持待排期。
+- **状态**：`LIVE=NO-GO`；其余 Finding 不变；VERIFIED/CLOSED 无新增。
+
+### 38. T-19 指令 — T18-FC-002 残留补齐（2026-12-08，Human 批准）
+
+> 指令：`docs/PHASE3_ROUND11_T19_FC002_FIX_2026-12-08.md`。纯机械对齐（规则沿用 T-18 §0.1），无新决策。
+> 允许文件严格限定 3 个：`historical_statistical.py`（仅 :257 一处）、`nowcast_correction.py`（仅 :196 一处）、测试文件（仅 2 条用例）。**改多了即退回**。
+> 预期：T-19 复审通过后 P0-BUYNO-001 → VERIFIED，历史 P0 清至 **7/12**。
+
+### 39. T-19 交付独立复审 — P0-BUYNO-001 判 VERIFIED，历史 P0 清至 7/12（2026-12-08）
+
+> 报告：`docs/PHASE3_ROUND11_T19_REVIEW_2026-12-08.md`。被审 HEAD `c3a5a6e`（单 commit，**恰好 3 文件** +208/-2）。
+> **裁决**：✅ **APPROVE — P0-BUYNO-001 判 VERIFIED**；T18-FC-002 随主 Finding 闭合。
+
+- **四条复审重点全过**：① 文件数恰好 3（2 策略 + 1 测试），多一个即退回的红线守住；② 两处换算写法与 T-18 语义一致（`forecast_deviation` 为三元风格、T-19 为 if/else 块——均符合指令示例，语义相同，仅风格差异，记录备查）；③ `market_price` 差分为空（`price_for(direction)` 原样）；④ 新用例走策略真实 `evaluate_sync`/`evaluate` 路径（monkeypatch 固定 prob=0.35），修复前会真实失败，非源码字符串假测试。
+- **实测**：`test_t19_buyno_target_price.py` **17 通过 / 0 失败**；13 个测试文件全绿，T-18 的 34 项无回归；语义独立抽查 BUY_NO=0.65 / BUY_YES=0.35 ✅。
+- **状态变更**：P0-BUYNO-001 `OPEN` → ✅ **VERIFIED**。
+- **🎯 历史 P0 清至 7/12**：RISK-003[Gas]、RISK-004、EXEC-004、EXEC-005、GAMMA-001、FORECAST-001、**BUYNO-001** 全部 VERIFIED。**剩余 5 项无一可纯代码独立清零**：RISK-001（卡 UMA+MT-P3-04）、RISK-002/RISK-003[Intraday]（需授权设计）、P0-01[R10]（待复审，唯一可立即推进）、P0-02/03[R10]（待授权+外部输入）。
+- **终态**：`LIVE=NO-GO`；其余 Finding 不变。
+
+### 41. P0-01[R10] 独立复审 — 判 VERIFIED（含条件）（2026-12-10）
+
+> 报告：`docs/PHASE3_ROUND12_P001_R10_REVIEW_2026-12-10.md`。Batch A / 2026-11-07 实施，修复入库 `a692590`（2026-11-26）。
+> **裁决**：✅ **VERIFIED（纯函数层实测 + 集成层证据齐备；PG 运行时验证列为 G1 关闭前置）**。
+
+- **三重证据**：① 源码实现逐条对照台账 6 项要求全部满足且多项超出（digest 覆盖 trade_id/order_id/client_order_id/direction/token/side/limit_price/filled_price/size/fee/fee_rate_bps/filled_at 共 12 字段；空 trade_id 与重复 trade_id 拒绝；不一致 → Conflict 带 digest_hint）；② 测试 9 项直接 + 8 项基础性质，覆盖台账全部 5 场景；③ **纯函数 8 项实测通过**（digest 顺序无关/分隔符防碰撞/字段敏感/quantize）。
+- 🔴 **审计关键发现 RUST-SKIP-001（方法项，新登记）**：本仓库测试存在 `else { eprintln!("SKIP..."); return; }` 模式——无 PG 时**显示 ok 实际未执行**。`--nocapture` 实锤：`already_applied` 3 项集成测试 SKIP 但报 passed。**本机「514 passed」含假阳性**（PG 依赖测试约 22 项）。建议：SKIP 显式化或 CI 强制不跳过；**G1 账务门必须以真实 PG 环境执行输出为准**。
+- **风险残留**：集成路径未在本机运行时验证（低——digest 纯函数数学性质已实测；集成测试曾于 T-11 有 PG 时期 559 tests 复现）。
+- **状态变更**：P0-01[R10] `FIXED_PENDING_REVIEW` → ✅ **VERIFIED（附 G1 关闭前置：真实 PG 重跑 already_applied 3 项）**。
+- **历史 P0：7.5/12**（第 7 项 BUYNO 后半项——P0-01[R10] 属 R10 批次，与 P0-02/03[R10] 并列计数）。`LIVE=NO-GO` 不变。
+
+### 42. PG 运行时证据确认 — P0-01 G1 前置闭合（2026-12-10）
+
+> OpenCode 以便携版 PG 17.9（`%TEMP%\opencode\pg17`，端口 55433，无提权/无服务/可整体删除）补齐运行时证据。**审计方独立复跑确认，非采信报告**：already_applied 3/3 passed（0.65s 真实耗时）、全量 **561 passed / 1 ignored / 0 failed**、`SKIP: TRADING_DATABASE_URL` 计数 **0**——与报告逐项一致。关键甄别：无 PG 时同类测试 0.00s 瞬过，本轮 lib 全量 6.17s 有真实耗时，假阳性排除。唯一 ignored = DCR-001 合规延期项。
+- **三项确认**：① P0-01 G1 前置闭合（3 项 + 22 项 PG 测试真实执行）✅；② RUST-SKIP-001 按「框架隐患另行排期」登记（设 env 即真跑已证；无 env 静默 skip 的框架问题单独修）✅；③ PG 环境保留供 MT-P3-04 / G1 复用 ✅。
+- **PG 解锁下一步**：P0-02[R10] 的进程级启动测试现可真实执行；G1 账务门仅剩 completeness reconciliation（B5 凭据）+ MT-P3-04 授权两项外部依赖。
+- **状态**：P0-01[R10] VERIFIED 维持 + G1 前置闭合落账；`LIVE=NO-GO` 不变。
+
+### 43. T-21 指令 — P0-02[R10] 完整接线 + 进程级启动测试（2026-12-10，Human 授权）
+
+> 指令：`docs/PHASE3_ROUND12_T21_P002_WIRING_2026-12-10.md`。审计方事实核验后修正认知：**B5 真实凭据不阻塞代码级闭环**——completeness 接线可用 mock/注入验证管线，B5 只影响「真实交易所数据验证」。
+> 审计方核验事实：`reconcile_token_completeness` 全仓零调用（仅 fill_wal.rs 纯函数+单测）；server.rs bin 仅 6 个 secret 测试无启动测试；startup_gate 20 单测全绿。
+
+| 任务 | 内容 |
+|---|---|
+| T21-01（P0） | completeness 接线：WAL facts 按 (account,token) 分组调 `reconcile_token_completeness`；数据源 trait 注入（B5 后续接，本轮 mock）；Complete→Ok / Gap→production 拒 READY / Unknown→同 Gap |
+| T21-02（P0） | 进程级启动集成测试 6 场景（真实 PG 55433）：Ok 路径 / Gap fail-closed / Unknown fail-closed / WAL 损坏 / 无 WAL_PATH / PG 投影一致；**新测试禁复刻 RUST-SKIP-001 静默跳过** |
+| T21-03（P1） | RUST-SKIP-001 显式化：方案 A（无 env panic）或 B（feature flag + `[SKIPPED-N]` 汇总行），选一并说明理由 |
+
+- **硬边界**：startup_gate REQUIRED_STEPS 与 fail-closed 语义不得放宽（只增不改）；fill_wal.rs 数学逻辑不动；零 B5 硬编码；无 env 全量预期 failed 数如实报告。
+- **预期**：复审通过后 P0-02[R10] → VERIFIED，历史向 **8/12** 推进；G1 账务门仅剩 B5 凭据 + MT-P3-04 授权两项外部输入。
+
+### 44. T-21 交付独立复审 — P0-02[R10] 判 VERIFIED，历史 P0 清至 8/12（2026-12-10）
+
+> 报告：`docs/PHASE3_ROUND12_T21_REVIEW_2026-12-10.md`。被审 HEAD `9d9126d`（`8e640ad` 接线 + `9d9126d` 测试/SKIP 框架）。禁止路径零命中、**REQUIRED_STEPS diff 为空**（门禁红线守住）、`fill_wal.rs` 未动。
+> **裁决**：✅ **APPROVE — P0-02[R10] 判 VERIFIED**；RUST-SKIP-001 → **已闭合**。
+
+- **审计方亲跑**：有 env 全量 **568 passed / 0 failed**（lib 6.24s）；无 env **487 passed / 51 failed**（方案 A panic 逐字出现，0 静默）；startup_gate **22 项全绿无回归**（20 原有 + completeness 三态 + PG 投影）；T21 server bin 测试 5 项全过；already_applied 3 项维持。
+- **接线真实性**：`server.rs:113` → `reconcile_wal_completeness`（startup_gate:361）→ 逐组 `reconcile_token_completeness`——从零调用到真实接线；写死 `Unavailable("...BLOCKED...")` 全仓清零；`ExchangeTradesProvider` trait 注入（Unavailable 实现默认 fail-closed）。
+- **两个说明点裁定（均接受）**：① `StepStatus::Ok` 无载荷——分组计数落启动日志已满足可审计性，RecoveryStep 携带明细列为后续增强；② 「进程级」测试驱动 `bootstrap_fill_wal`（main 抽出的完整装配函数）而非 spawn OS 进程——main 在 WAL 前强制 keystore，spawn 会先死于钱包校验，符合本轮意图。
+- **RUST-SKIP-001 闭合**：改前同环境 50 次静默跳过不可见 → 改后 51 failed 全部显式暴露（panic「PG 环境缺失…禁止静默 skip」）。
+- **状态变更**：P0-02[R10] `IN_PROGRESS` → ✅ **VERIFIED**；历史 P0 **8/12**。剩 4 项：RISK-001（UMA+MT-P3-04）/ RISK-002 / RISK-003[Intraday]（需授权）/ P0-03[R10]（B5+D2 外部输入）。**G1 账务门代码侧阻断已全部清除**，仅剩 B5 凭据 + MT-P3-04 授权两项 Human 输入。
+- **终态**：`LIVE=NO-GO` 不变；T17-FC-001 待排期。
+
+### 45. T-22 指令 — MT-P3-04 授权实施（2026-12-10，Human 批准）
+
+> 指令：`docs/PHASE3_ROUND12_T22_MTP304_RECOVERY_2026-12-10.md`。MT-P3-04 自 2026-10-23 起三处登记「未批准」，本轮 Human 正式授权；PG 环境就绪、P0-01/02 闭合，为 G1 最后一块代码拼图。
+> **审计方事实核验**：三项 unavailable 的现状——① `FillProjectionRepo::project()` 幂等投影已实现但启动未调，`fill_ingest_state` 水位表**不存在于任何迁移**（需新增 0007）；② `accounting_effects` 表 0001 已有（复合主键），`service.rs:943` 注释明示「权威归属交 PG」但启动恢复未接；③ `settlements.status` 含 PENDING/RETRYABLE（0002 已建 retry 部分索引 + `settlement_gate_state` 持久化 Halt 表）。
+
+| 任务 | 内容 |
+|---|---|
+| T22-01（P0） | fill_projection_recovery：0007 新增 `fill_ingest_state` 水位表（只许新增表）→ 启动对比水位补投影 → 投影冲突 production Halt |
+| T22-02（P0） | runtime_pnl_recovery：启动从 accounting_effects 重建当日 UTC PnL 喂 DailyLossLimit；ACCOUNTED 缺 effect → Halt（禁止静默补建） |
+| T22-03（P0） | settlement_recovery：启动扫描 PENDING/RETRYABLE → 有则 failed + production 拒 READY；**禁止启动路径自动重试**（只扫描+报告） |
+| T22-04（P0） | 7 场景真实 PG 测试；缺 env 显式 panic（沿用 T-21 纪律） |
+
+- **🔴 核心红线**：recovery 是「验证并报告」不是「自动修复」——发现不一致必须 fail-closed 交人工，任何顺手补数/自动对齐即整批退回；0001~0006 迁移零改动。
+- **预期**：复审通过后 MT-P3-04 → FIXED，startup_gate 三项 unavailable 归零，production 启动门禁具备真实通过路径，**G1 账务门代码侧 100% 清除**；P0-RISK-001 的跨重启持久化子项解除 BLOCKED。
+
+### 46. T-22 交付独立复审 — MT-P3-04 判 FIXED，G1 账务门代码侧 100% 清除（2026-12-10）
+
+> 报告：`docs/PHASE3_ROUND12_T22_REVIEW_2026-12-10.md`。被审 HEAD `d6c84b3`（`b631f1c` 接线+0007 / `d6c84b3` 测试）。迁移红线：0001~0006 零改动（git diff 实测空）、0007 up/down 成对只新增表。**「自动修复」红线甄别**：grep `UPDATE settlements`/`mark_retryable`/`INSERT INTO accounting_effects` → 启动路径零命中（唯一 INSERT 在 `#[tokio::test]` 夹具 `startup_gate.rs:1363`，逐行确认）。
+> **裁决**：✅ **APPROVE — MT-P3-04 判 FIXED**；三项 unavailable 归零（grep "MT-P3-04 未实现" = 0）。
+
+- **审计方亲跑**：T22 六场景 **6 passed（0.39s）**；startup_gate **28 项全绿无回归**；有 env 全量 **574/1/0**（lib 6.13s）；无 env **487/57 failed**（方案 A 显式失败）；already_applied 3 项维持。
+- **fail-closed 实测**：`recovery_steps` 真实产出三项 Failed（projection conflict / accounted missing effect / pending settlement）——不再是硬编码字符串。
+- **说明点裁定**：① FillFact 无 per-fact seq → 整组幂等 project() 接受（幂等性有测试覆盖）；② **NULL next_attempt_at 口径——原则通过、列入 T-22-R1 整改**（实测 `settlement_repo.rs:816` 谓词比 0002 索引谓词窄：漏掉 `PENDING/RETRYABLE AND next_attempt_at IS NULL` 的行；启动恢复职责是发现并报告，NULL 行更不该漏）；③ 进程级口径沿用 T-21 接受。
+- **flake 披露接受**：identity_concurrent 一次性 PG 并发竞态，单测复跑过、最终 0 failed，如实披露符合治理纪律。
+- **状态变更**：MT-P3-04 `TODO(未批准)` → ✅ **FIXED**；P0-RISK-001 跨重启持久化子项解除 BLOCKED（UMA 部分仍卡）。**G1 账务门代码侧 100% 清除**：剩 B5 凭据（completeness 真实验证）+ C 线 UMA（生产结算源）两项外部输入。
+- **T-22-R1 小补丁待出**：NULL 口径 + 1 条测试。`LIVE=NO-GO` 不变。
+
+### 47. T-22-R1 指令 — 未完成 settlement 扫描 NULL 口径（2026-12-10）
+
+> 指令：`docs/PHASE3_ROUND12_T22R1_NULL_SCOPE_2026-12-10.md`。单查询级补丁。
+> **生产依据（审计方实锤）**：`commit_settlement` 初建 INSERT（`settlement_repo.rs:343`）`status='PENDING'` 且不含 `next_attempt_at` 列 → **「PENDING + NULL」是生产写入的真实初始态**，当前扫描谓词（`:816` IS NOT NULL）漏掉的正是最新入库、尚未排期的 settlement。
+> **改动**：谓词改 `(next_attempt_at IS NULL OR next_attempt_at <= now())` + 1 条用例（含「不自动重试」对照断言）。允许文件严格 2 个，禁改 mark_retryable 写入逻辑与 0002 索引。
+
+### 48. T-22-R1 独立复审 — 闭合（2026-12-10）
+
+> 报告：`docs/PHASE3_ROUND12_T22R1_REVIEW_2026-12-10.md`。被审 HEAD `97a964d`（恰好 2 文件）。✅ **APPROVE — T-22 说明点 2 整改完成，MT-P3-04 FIXED 扫尾干净**。
+- 审计方亲跑：新用例 `t22_r1_null_next_attempt_settlement_is_reported` 1 passed（0.30s，断言三连：扫描报告 + 样本含该行 + **status 仍 PENDING / attempt_count=0 不自动重试**）；startup_gate **29 项全绿**（28+1）；有 env 全量 **575 passed / 0 failed**；无 env 58 failed 全显式（方案 A，0 SKIP）。
+- 范围合规：用例放 startup_gate 测试模块而非独立文件——文件数仍 2、改动仅在测试模块，符合意图，接受。flake 披露（resolution_producer PG 并发竞态）与 T-22 同源既有问题，接受。
+- **Round 12 收口**：T-16→T-17→T-18→T-19→T-20→T-21→T-22→T-22-R1 任务链全部 APPROVE 零退回；历史 P0 **8/12**；G1 账务门代码侧 100% 清除；剩 B5 凭据 / D2 拍板 / UMA 专项 / RISK-002·003[Intraday] 授权 / T17-FC-001 治理债。`LIVE=NO-GO` 不变。
+
+### 40. T-20 — 湿度概率化启用（Human 裁定 std=0.19，2026-12-10）
+
+> **背景**：T-17 湿度分支 fail-closed（std 待裁定）。阶段 1 估算：预报端 std=0.0935（NOAA 07-29 存档 182h）/ 实况端 std=0.1925（KNYC 近 7 天 170 条，api.weather.gov 观测仅保留 7 天）。**Human 裁定 `HUMIDITY_STD_PCT = 0.19`**（取实况端值，更宽，防高估模型置信度 → 过度交易）。
+> **阶段 2 待办**：每日预报快照积累 30 天 as-of 样本后重校准；30 天回溯可由 CDS/ERA5（注册流程已给 Human）补齐。
+
+**改动（审计方直接落，3 处）**：
+
+| # | 文件 | 内容 |
+|---|---|---|
+| 1 | `forecast_utils.py:24-26` | 新增 `HUMIDITY_STD_PCT = 0.19`（注释含裁定日期与阶段 1 依据） |
+| 2 | `forecast_utils.py:35-41` | `_parse_threshold` 新增 humidity 分支（`%`/`percent`/`rh` 后缀可选，>1.0 视为百分数，clamp 0~1） |
+| 3 | `forecast_utils.py:172-193` | 湿度分支：**修复读取路径 bug**——湿度在 `ForecastPeriod` 顶层（NOAA/彩云源 `humidity=round(h/100,4)` 0~1），T-17 旧代码读 `p.temperature.humidity` 是错误假设（Temperature 无此字段，旧代码因恒 None 从未暴露）；现读顶层 + `probability_above(mean, 0.19, threshold)` |
+
+**测试**：`test_p0_fixes.py` 旧断言「humidity 本轮 None」改为 4 条新断言（概率化命中 `probability_above(0.80,0.19,0.70)`≈0.7007、∈[0,1]、无%符号解析、无阈值 None）；fixture humidity 80.0→0.80（对齐真实源口径）。
+**回归**：test_p0_fixes 44✅ / buyno_pricing 34✅ / aggregator 16✅ / multi_source✅ / nowcast 12✅ / historical 14✅ / market_discovery 76✅。
+**发现顺带修**：T-17 旧湿度分支的 `p.temperature.humidity` 读取路径 bug（死代码级缺陷，因恒 None 未暴露）——本轮修正。
+**状态**：湿度分支从 fail-closed → **启用**；`LIVE=NO-GO` 不变。
+
+- **2026-12-12 T-23**：W1 三项 Human 裁定（F-10 敞口口径=资金占用、D-02 日亏=已实现口径 UTC、D-09 告警升格）落盘；T15-REV-001 按方案 A 闭合（H=75cb77b/H2=7645f7a）；DEC-0013 PROPOSED→APPROVED（3 立册+2 引用+10 挂起）。独立复审 APPROVE（docs/PHASE3_ROUND12_T23_REVIEW_2026-12-12.md，1 处 P3 提示）。代码改动 0，LIVE=NO-GO 不变。下一步：RPC+conditionId 样本→C 线 UMA POC-1。
+
+- **2026-12-13 POC-1 样本 A / R1**：Alchemy key 截断修复（25→26，POST eth_blockNumber 通，块 98959949）； 默认 0；两命中窗口以 10 块收窄复核 MATCH（Prep 66150845 / tx 0xf431777b… / logIndex 122；Res 81662288 / tx 0x0b34b752… / logIndex 1843）+ 交易回执 MATCH；Gamma 脚本 ERROR（本机 DNS/网络栈），Human 直查  MATCH 5/5（questionID 与 Preparation topic[3] 逐字节一致）。**工程约束：Alchemy Free tier  单次上限 10 块**（200k 窗口需约 20k 请求不可行），POC-3/生产范围扫描须升端点或换源。复审裁定 **A（接受收窄）**，附 P3 一条（报告补「定点复核≠窗口完整性证明」声明）。代码改动仅 POC 脚本； 不变；无 VERIFIED/CLOSED。
+
+- **2026-12-13 POC-1 样本 A / R1**：Alchemy key 截断修复（25→26，POST eth_blockNumber 通，块 98959949）；POC_ALLOW_PUBLIC_FALLBACK 默认 0；两命中窗口以 10 块收窄复核 MATCH（Prep 66150845 / tx 0xf431777b… / logIndex 122；Res 81662288 / tx 0x0b34b752… / logIndex 1843）+ 交易回执 MATCH；Gamma 脚本 ERROR（本机 DNS/网络栈），Human 直查 closed=true&condition_ids= MATCH 5/5（questionID 与 Preparation topic[3] 逐字节一致）。工程约束：Alchemy Free tier eth_getLogs 单次上限 10 块（200k 窗口需约 20k 请求不可行），POC-3/生产范围扫描须升端点或换源。复审裁定 A（接受收窄），附 P3 一条（报告补「定点复核≠窗口完整性证明」声明）。代码改动仅 POC 脚本；LIVE=NO-GO 不变；无 VERIFIED/CLOSED。
+
+- **2026-12-13 POC-1 样本 B / a758cb1**：全程 Alchemy（fallback_allowed=false）；S=66830200，P=66830131（startDate 前 69 块，14 次 10 块请求 stage1 命中），C=66960333，R=66960333（1 次请求命中，与 closedTime 块完全重合）；payouts [0,1]、denom 1、winner [1]（NO 赢）；questionID 0x156526fa… 与 Preparation topic[3] 一致；重拉一致 true；Gamma 脚本 ERROR（本机 DNS），待 Human 直查补证；无凭据、A/A_r1 未动。**方法学二次验证**：Preparation 锚点 = startDate 前约 2~3 分钟（A 159s / B 138s）；Resolution 锚点 = closedTime 块精确命中（A、B 均 R=C）；P→R 130,202 块对应 3.29 天 → 实测约 1.87s/块，坐实「禁用 2s/块估算、必须二分定位」。复审 APPROVE（Gamma 补证待 Human）。
+
+- **2026-12-13 POC-1 样本 B / Gamma 补证**：Human 侧直查 closed=true&condition_ids= MATCH 5/5（closed=True / outcomePrices=["0","1"] / resolved / negRisk=False / questionID 0x156526fa… 与 Preparation topic[3] 逐字节一致），归档 docs/PHASE3_ROUND12_POC1_B_GAMMA_CITATION_2026-12-13.md（复审方引用，非实施者自证）。至此 POC-1 A/B 双样本双侧证据全部闭环；C 样本不跑；POC-1 收口，下一步 POC-2 待 Human 确认 outcome 映射覆盖的市场类型。
+
+- **2026-12-13 POC-2 组映射 / 020a107**：NYC 2025-08-19 最高温 7 区间组，4 条组级不变量独立复算全 PASS（完备 7/7、唯一 yes_count=1、区间 -inf/70..81+/+inf 连续无缝隙、一致性 human_table 7/7）。关键独立证据：7 条 Resolution 的 log blockTimestamp 与各自 closedTime **秒级精确重合**；7 条 topics[3] 末位 ef3000~ef3006 与 negRiskMarketID 后缀一一对应（组完备性自证）；payout_denominator 经 eth_call payoutDenominator 实测（非默认填 1），data 首字 0x02 为 outcomeSlotCount 未与分母混淆。Preparation 实际偏移 S-458（stage1 S-200 未命中），非指令建议值。**复审 APPROVE**，附 P2-1 一条（须补「组映射 PASS ≠ 温度源口径已验证」语义边界句，否则不予定稿）+ P3 四条（分母 view call 未落盘 / stage1 空结果未落盘 / 06_group_map 与 group_map 字节重复 + 11_gamma_map 命名易误读 / 286 请求中 222 未分项）。**自查纠正方法学常数**：POC-1 B 记录「1.87s/块」不成立，按原始时间戳重算为 2.184（B）/ 2.127（POC-2），正确取 ~2.13；「禁常数估算、必须二分」结论不变且被加强。待 Human 下令第二批样本（建议 1°F 步长 event）。LIVE=NO-GO 不变；无 VERIFIED/CLOSED。
+
+- **2026-12-13 POC-2-R1 / fe02411**：仅 Gamma 脚本侧补证尝试记录，新增链上请求 0；3 文件（`12_gamma_script_raw.json` / `13_gamma_script_map.json` / 报告 §1+§6.2），`10_gamma_group.json` 原 ERROR 正文未覆盖，POC-1 样本 0 变动，无 `.env`。questionID 三值：`expected == onchain` **7/7 True**（脚本首次自动比对 `topics[3]`，P3-5 的一半已闭合），`observed = null` → 三值一致记 `false`。脚本侧 Gamma 仍 `ERROR`（multi 与 7 条 single 全 TimeoutError）。**复审 APPROVE（作为尝试记录）**，附 P3：`question_id_match = false` 应为 `null` / `UNVERIFIED`——`false` 表意是「已发现不一致」，会被下游告警读成真实错报。**重要诊断推翻**：R1 报「本机 DNS/网络栈不可达」不成立——同一台机由命令行（Invoke-RestMethod）对 gamma-api 多次查询均成功（POC-1 A/B 补证、样本普查），而 Python aiohttp 失败；症状由 POC-2 的 `ClientConnectorError(WinError 121/1231)` 漂移为 R1 的 `TimeoutError`，符合「命令行工具走系统代理、aiohttp 默认 `trust_env` 未生效」的典型特征。**须单独立项定位，优先级高于 POC-3**：生产服务同为 Python 进程，若拿不到 Gamma 即无数据源，属生产前提级隐患，不可归档为「网络问题」了事。
+
+- **2026-12-13 POC-2-R1 成功 / 6c5644d**：脚本侧 Gamma **PASS**（count=7，逐条 `closed=true` 单查 7/7；`questionID` 三值 7/7；链上 payouts ↔ Gamma `outcomePrices` 7/7 MATCH；新增链上请求 0）。根因为**本机 DNS 被劫持**：`gamma-api.polymarket.com` 解析至 `103.200.31.172` / `face:b00c…`（伪造段），`1.1.1.1` / `8.8.8.8` / `9.9.9.9` 全部返回同一伪造地址 → **换公共 DNS 无效**，改走本机代理后恢复。**升级为部署硬约束**：生产环境须海外节点或固定代理出口，并对代理可用性单独告警，否则链路静默降级为「Gamma ERROR」而系统看似正常。**复审方自身错误（P3-6）**：指令样本表标 `negRisk=false` 有误，实测 `negRisk=true`——依据 `negRiskMarketID` 与 index 0 `questionID` 逐字节相同、且 `questionID = negRiskMarketID + i` 仅 negRisk 组成立；错误来源为沿用 POC-1 单市场的 `false`，属跨样本值传播。实施方按实测记录并显式标注差异、未回填，处置正确。**API 行为（P3-7）**：`condition_ids` 多值返回 **HTTP 200 + `[]`**（静默失败，非错误码）→ 必须逐条单查，且生产须以 `count == 预期条数` 判成功，禁止以 200 判成功。字段格式差异：`closedTime` 为 `"2025-08-19 17:58:27+00"`（空格），`umaEndDate` 为 `"…T17:58:27Z"`（ISO T），同一时刻不同格式。POC-2 至此四项闭环（链上 4 不变量 + Gamma 脚本侧），仅余 P2-1 语义边界句待补即可定稿。
+
+- **2026-12-13 E1 双端点可复现性 / 511349d**：12/12 样本 PASS（Resolution 9 + Preparation 3），114 请求申报。复审方用 **canonical JSON + SHA-256 独立重算**（不采信实施方 keccak 与自报指纹）：18 条日志两端点内容完全一致、18 个指纹两两互不相同（C3/C5 同块不同题指纹正确区分），`field_compare` 覆盖含 `data`（payouts）共 8 项——「不能只比 tx/block/logIndex」的加固已落实。**意外收获**：`A-Prep=66,150,845`（低于已证归档点 75M 约 884 万块≈218 天）drpc 仍可查，未触发任何 `unverified` 分支 → 已证点只是下界，非边界；报告 §5 保留「事前分层≠实际剪枝」措辞正确。**复审方错误再修正**：我此前「A、B 都早于 75,000,000」有误，A=81,622,288 在之后；实施方已在报告 §5 正确标注。**P3 三项（不阻断）**：① 请求数申报 114，产物可核每端点 38 `getLogs` + 12 `getBlockByNumber` = 50（合计 100），差额 14 无归因，方向为多报、非虚增证据，`requests_by_category` 仍未闭合（POC-2 P3-4 整改延续）；② 两端点日志均含 `blockTimestamp`，该字段非 `eth_getLogs` 标准项，需确认 drpc 原生支持还是脚本归一化补齐，若为后者须在报告声明归一化字段清单；③ `endpoint` 仅为自述标签，单请求未记 host，独立性靠 `latency_ms` 差异间接支持，建议后续记录 host 以便回放。**结论**：E1 供 POC-3 §3 直接引用不重跑；POC-3 可自 E2 起跑；副端点无 SLA（同日 publicnode 即封禁 `eth_getLogs`），不得升格为生产依赖。
+
+- **2026-12-13 POC-2 定稿补丁 / 82b367e**：任务 A~E 全部按令完成并经独立核验——语义边界句落 §5:300 与 §10:384（逐字一致）+ §1:14 增「可定稿」；`group_map.json` 三值改造（`question_id_expected` / `question_id_observed` 取 `topics[3]` / `question_id_match` **7/7 true**，旧字段已移除，18 个原有字段零丢失）；`06_group_map.json` 重复件已删、`11_gamma_map.json` → `11_gamma_notrun.json` 并加 `note`；`09_payoutDenominator.json` 落盘（selector `0xdd34de67` 真值、7 条 raw 均 `…0001`、分母全 1）；§1:23 补请求口径 `286 = 64 + 222`（222 如实标注未留逐条台账）。**未回归**：`10_gamma_group.json` 的 `status` 仍为 `ERROR`——失败证据被完整保留、未被"修正"，此为正面记录。本次链上请求仅 7 次 `eth_call`，未发 `eth_getLogs`、未重跑 `run_poc2`。**复审裁定：POC-2「温度阈值区间类组映射」具备定稿条件，建议 Human 签发定稿**（范围仅限同一 negRisk event 内以阈值区间划分的互斥子市场组；不含温度源口径 / 跨 event / 1°F 细粒度 / `settlement_id`）。遗留 P3-2（stage1 0 命中仅有计数级证据）不阻断，建议不单独补，而是在 POC-3 建立 `requests_by_category` 后把「为负结果留证」固化为流程。
+
+- **2026-12-13 E1 追补复审 / ea2485a**：发现一枚**未申报**提交 `ea2485a poc(e1): P3 澄清`（位于 511349d 与 82b367e 之间，已推送但回执未列）。补审结论 APPROVE——纯澄清型，仅改报告 + `00_endpoint_probe.json`，未触碰 `01_*` / `02_*` 与任何日志证据，数据面未被污染。**复审方撤回 P3-1**：`00_endpoint_probe.json` 新增 `requests_by_category` 后复核确认，`headers` 为字典且 C-Prep 跨 7 个不同块 → 每端点 header = 11 + 7 = **18**，加 health 1 与 getLogs 38 = **57**，两端点 **114**；我此前按「每样本 1 个 header」计成 12，得出「可核 100、差额 14 无归因」属**复审方计数错误**，实施方申报无误。P3-3 闭合（端点级 host 已补）。P3-2 降级为**断言级**：报告称 `blockTimestamp` 为两端点原生字段，但 `02_raw` 未更新、无独立可回放证据，沙箱无法直接复测 drpc——不阻断，建议 POC-3 首次 `eth_getLogs` 时把一条 drpc 裸响应原样落盘即闭环。**流程整改（记入）**：交付回执须列全本轮所有 commit，含「顺手整改」型小提交，否则复审范围会与推送状态脱节。
+
+- **2026-12-13 POC-3 / 2f2ee73 + 9b59e20**：E2 / E3 / 任务 F 全项经**独立复算**成立（复审方先用两条标准向量自检仓库 keccak 实现，再据其验算）：E2 五点指纹全等且 t0 指纹复算命中（`0x5bf8c0bd…`）、10 次分母全 1、真实推进 0→168 块、边界声明逐字落地；E3 正向 23 次观测重算与记录**零不符**、10 组组内全等且跨组互异（9×2 + 1×5 = 23 完全对账）、负向 5 个扰动**各只改动一个分量**且 6 个 id 两两不同；二次结算检测器 9/9 `single_resolution`。请求 84 全项无残差（30+44+10），按端点 74/10。**E1 P3-2 实证闭合**：`9b59e20` 落 drpc 裸 HTTP body，复审方直接解析确认 `blockTimestamp=0x69685284` 原生存在，且该值 = `2026-01-15T02:35:48Z` 与样本 A 的 `closedTime` 完全一致——本会话质量最高的一条证据（可被第三方独立解析的原始字节，而非声明）。**P2 两项（不阻断技术结论）**：① 未申报提交**同日第二次**（`ea2485a` / `9b59e20`），建议回执固定附 `git log <首个未审 commit>..HEAD`；② `2f2ee73` 单独不可审——报告 §1 已写 `86` 且 §9 引用 `07_*`，但该 commit 树中无此两文件，属「报告先行、证据后补」的悬空引用，建议交付单元与 commit 一一对应并加 `git cat-file -e` 校验。**P3 三项**：E2 `actual Δ` 过冲偏大（`128→168` 约 85 s 一次判定，与「10 s 轮询」描述不符，建议落 `head_polls` 序列自证）；`06_multi_resolution` 的 `logs` 为空数组（`count=1` 未存日志）；`05_negative_tests` 缺 `case` 标签。**`settlement_id` 规范具备定稿条件但须先补一段范围界定**：它是 **per-log 身份**而非 per-condition 结算身份，改判会产生两个 id，下游若以 conditionId 作幂等键会**静默覆盖**改判——须同时维护 `resolution_count` 并告警。
+
+- **2026-12-13 POC-3 最终补丁 / 9fd7023**：任务 A/B/C 全项按令完成——§5.3 适用范围（per-log 身份，含「设计期断言非实测结论」）:77、§5.4 幂等键选型 + 三项持久化 + 两条告警条件 :84、§5.5 覆盖边界（链/合约/签名/不覆盖/未证）:103、规范状态 `DRAFT` 待签发 :111；`06_multi_resolution` 的 `logs` 由 9 个空数组补为 9 条实日志（`backfill.mode: read-only, no re-query`，取自 E1 raw）；`05_negative_tests` 五个 label 齐全且 `only_one_component_changed: true`；零链上请求；poc1/poc2/e1 零变动。**P3-1 由 `head_polls=[1,1,2,6,19]` 闭合**（`Δ=128` 轮询 19 次≈190 s，证明是轮询非长 sleep，过冲 +40 得解释）。**重大流程事件：已推送且已复审的历史被改写**——reflog 显示 `reset --hard 82b367e` → `a71107f` → `amend 24ac138`，且 `git merge-base --is-ancestor` 证实 `2f2ee73` / `9b59e20` **已不是** `origin/feature/trading-database` 的祖先（远端被 force-push，origin HEAD=9fd7023）。影响：复审文书引用的哈希在远端不可达，破坏「哈希↔内容」对应关系；严重性高于此前两次漏报（漏报是覆盖不全，本次是对象被替换）。**复审方仍沿用原结论，但依据是自行逐项比对内容等价**（指纹/分母/23 条 settlement_id/负向 5 id/9 个 count 全等；`24ac138` 的 +384/−53 全为追加性元数据），**未采信 commit message 的「含复审整改」字样**。**新增纪律（须写入协作规范）**：已推送且已复审的提交禁止 rebase/squash/amend/reset；需整合一律用叠加提交；若必须改写，回执须给旧→新哈希映射 + 逐文件差异 + 测量值等价证明，经复审方独立验证后方可沿用。`settlement_id` 规范 v1 具备签发条件（附四项限定：仅 Polygon mainnet / 仅 CTF ConditionResolution / per-log 身份 / 不裁定赢家）。
