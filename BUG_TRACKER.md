@@ -595,6 +595,8 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 | **OBS-FILL-04** | P1 候选 | 费用口径 | 成交 fee 固定 0、`feeRateBps` 未使用（`service.rs:668`、`market_events.rs:165-166`）→ 结算 PnL 可能系统性偏差；证据不足前不得宣称 PnL 精确 | ⬜ **TODO（候选；费用来源待验证）** | R6-F2 |
 
 > **2026-12-14 复核（审计方，改判 01/02 状态）**：原 `⬜ TODO` 描述「无任何耐久来源 / 依赖内存 pending 集合」已不准确。实测结论：**机制齐备、生产零接线**。证据链——① `append_fill`（`fill_wal.rs:503`）与 `project()`（`fill_projection.rs:120`）全仓调用点**仅存在于 `#[cfg(test)]`**（`server.rs:954` 起）与模块单测；② `market_events.rs` / `executor.rs` / `grpc/service.rs` 对 `wal` / `append_fill` / `FillFact` 零生产引用；③ `reconcile_token_completeness` 已由 `startup_gate.rs:383/390` 实调用（原「全仓零调用」已不成立）。
+>
+> ⚠️ **本节判断已被证伪（同日 20:34，审计方错误，留痕不删）**：上述「生产零接线」**不成立**。实测 `git show ebdf5ab:.../grpc/service.rs` 第 **1299** 行即 `wal.append_fill(&fact)`；`startup_gate.rs:540` 即生产 `repo.project(&facts)`。**错因**：核验时用 `grep … | head -8`，`bin/server.rs` 与 `fast/fill_wal.rs` 的 8 条命中占满截断窗口（路径字典序 `bin/` < `fast/` < `grpc/`），`grpc/service.rs` 与 `fast/startup_gate.rs` 的命中被截掉，我却据此下了「全仓零调用」的**全称结论**。**教训：全称判断禁止基于任何截断输出（`head` / `tail` / 分页）**；`project()` 与 `append_fill` 两处核验犯了同一个错。正确状态见本表 01/02 行（`4e98a0a` 已更正为 `FIXED_PENDING_REVIEW`）。
 > ⇒ **01 = 接线缺失**（有机制、无生产写入方），**02 = 依赖 01**（重建路径已通，但 WAL 恒空）。**两项均未验证，不得据此判 `FIXED` / `VERIFIED` / `CLOSED`**；`§7.4` 第一条门槛仍为未通过。
 > **修复方向（供 R6-F1 实施参考，不构成授权）**：在成交摄取路径（`market_events` 成交处理 → `FillFact` 构造 → `wal.append_fill`）接线，再驱动 `project()`；接线后必须做 `kill -9` 崩溃恢复实证 + 三次重启不重复入账。
 
