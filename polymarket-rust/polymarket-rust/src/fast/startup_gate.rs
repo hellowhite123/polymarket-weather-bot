@@ -19,7 +19,9 @@ use std::sync::Arc;
 
 use chrono::Utc;
 
-use crate::fast::fill_identity::{quantize, FEE_SCALE, PRICE_SCALE, SIZE_SCALE};
+use crate::fast::fill_identity::{
+    quantize, FEE_RATE_SCALE, FEE_SCALE, PRICE_SCALE, SIZE_SCALE,
+};
 use crate::fast::fill_projection::{
     FillProjectionRepo, ProjectedFill, ProjectionError, ProjectionReport,
 };
@@ -501,15 +503,22 @@ impl FillReconciliation {
     }
 }
 
-/// 对指定账户做 WAL↔PG 双向核对（覆盖 9+2 共 11 个字段；`fee_rate_bps` 按 P3-1 留痕不参与比对）。
+/// 对指定账户做 WAL↔PG 双向核对（覆盖 **12 个**字段：9 原字段 + `limit_price` + `filled_at` + `fee_rate_bps`）。
 ///
 /// - WAL 有、PG 无 → `missing_in_pg`（告警，不静默；启动恢复随后投影补齐）
 /// - PG 有、WAL 无 → `extra_in_pg`（硬失败，不得删除）
 /// - 同身份关键字段不一致 → `field_mismatches`（硬失败，不得覆盖）
 ///
-/// P2-1 补充字段理由：
+/// P2-1 / P2-2 补充字段理由：
 /// - `filled_at` 错位会导致成交归错 UTC 日，直接影响 `§8.1` 日亏 `$20` 口径与日切 PnL；
-/// - `limit_price` 不符则事后无法审计是否按限价成交。
+/// - `limit_price` 不符则事后无法审计是否按限价成交；
+/// - `fee_rate_bps` 列由 `0003` 补入、投影已写入，纳入比对以确保费率基数可审计。
+///
+/// `fee_rate_bps` 标度与 `None` / `NULL` 四象限规则：
+/// - `FEE_SCALE`（=6）对应 `fills.fee`（`NUMERIC(20,6)`），`FEE_RATE_SCALE`（=4）对应
+///   `fills.fee_rate_bps`（`NUMERIC(10,4)`），两者单位同为 bps，仅小数标度不同，**无换算系数**。
+/// - `(None, None)` 通过（合法未提供）；`(Some(v), Some(pg_v))` 且 `quantize(v as f64, FEE_RATE_SCALE, "fee_rate_bps") == pg_v` 通过；
+///   `(Some(_), None)` / `(None, Some(_))` / 值不等 → 记 `fee_rate_bps` 不符。
 ///
 /// `filled_at` 精度与容差选择：
 /// - 禁止直接字符串比较；统一到 **UTC 秒级精度**（`i64` epoch seconds，PG 侧由
@@ -599,6 +608,20 @@ pub async fn reconcile_fill_completeness(
         match quantize(fact.fee, FEE_SCALE, "fee") {
             Ok(v) if v == row.fee => {}
             _ => fields.push("fee"),
+        }
+        // P2-2：fee_rate_bps 比较使用 fill_identity::FEE_RATE_SCALE（=4，对应 NUMERIC(10,4)）；
+        // FEE_SCALE（=6）对应 fills.fee（NUMERIC(20,6)），FEE_RATE_SCALE（=4）对应 fills.fee_rate_bps（NUMERIC(10,4)），
+        // 两者单位同为 bps，仅小数标度不同，无换算系数。
+        // 四象限：(None, None) 通过；(Some(v), Some(pg_v)) 且量化后相等通过；(Some, None) / (None, Some) / 值不等 → 不符。
+        match (fact.fee_rate_bps, row.fee_rate_bps.as_deref()) {
+            (None, None) => {}
+            (Some(v), Some(pg_v)) => {
+                match quantize(v as f64, FEE_RATE_SCALE, "fee_rate_bps") {
+                    Ok(q) if q == pg_v => {}
+                    _ => fields.push("fee_rate_bps"),
+                }
+            }
+            (Some(_), None) | (None, Some(_)) => fields.push("fee_rate_bps"),
         }
         // P2-1：filled_at 禁止字符串比较，统一到 UTC 秒级精度（i64 epoch 秒）比对。
         match i64::try_from(fact.filled_at) {
@@ -1748,6 +1771,129 @@ mod tests {
         assert!(
             rec.field_mismatches.is_empty(),
             "同秒内微秒级偏移在秒级容差内不得误报: {:?}",
+            rec.field_mismatches
+        );
+        assert!(!rec.has_hard_failure());
+
+        let (status, _) = recover_fill_projection(&projection, &report, account).await;
+        assert_eq!(status, StepStatus::Ok, "{status:?}");
+    }
+
+    /// P2-2 用例 1：`fee_rate_bps` 值不符（含值不等、Some vs NULL、None vs Some）→ `field_mismatches` 含 `fee_rate_bps`，状态 `Failed`，PG 原值不被覆盖。
+    #[tokio::test]
+    async fn t22_fill_completeness_detects_fee_rate_bps_mismatch() {
+        let (settlement, projection) = t22_setup().await;
+        let account = "acct-t22-fee-rate-mismatch";
+        let token = "tok-t22-fee-rate-mismatch";
+        let mut f1 = t22_fact(account, token, "tr-t22-fr-1", 0.5);
+        f1.fee_rate_bps = Some(10);
+        let report = t22_wal_report(vec![f1.clone()], 1);
+        projection.project(&[f1.clone()]).await.unwrap();
+
+        let client = settlement.pool().get().await.unwrap();
+        // (a) 值不等：WAL Some(10) vs PG 25.0000
+        client
+            .execute(
+                "UPDATE fills SET fee_rate_bps = 25
+                  WHERE platform='polymarket' AND account_id=$1 AND trade_id=$2",
+                &[&account, &"tr-t22-fr-1"],
+            )
+            .await
+            .unwrap();
+
+        let rec = reconcile_fill_completeness(&projection, &report, account)
+            .await
+            .unwrap();
+        assert!(
+            rec.field_mismatches
+                .iter()
+                .any(|m| m.contains("tr-t22-fr-1") && m.contains("fee_rate_bps")),
+            "mismatches={:?}",
+            rec.field_mismatches
+        );
+        assert!(rec.has_hard_failure());
+
+        let (status, _) = recover_fill_projection(&projection, &report, account).await;
+        assert!(matches!(status, StepStatus::Failed(_)), "{status:?}");
+        let rows = projection.load_account_fills(account).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].fee_rate_bps.as_deref(),
+            Some("25.0000"),
+            "PG 原值不得被覆盖"
+        );
+
+        // (b) Some(10) vs PG NULL → 不符
+        client
+            .execute(
+                "UPDATE fills SET fee_rate_bps = NULL
+                  WHERE platform='polymarket' AND account_id=$1 AND trade_id=$2",
+                &[&account, &"tr-t22-fr-1"],
+            )
+            .await
+            .unwrap();
+        let rec_null = reconcile_fill_completeness(&projection, &report, account)
+            .await
+            .unwrap();
+        assert!(
+            rec_null
+                .field_mismatches
+                .iter()
+                .any(|m| m.contains("tr-t22-fr-1") && m.contains("fee_rate_bps")),
+            "Some vs NULL 必须检出: {:?}",
+            rec_null.field_mismatches
+        );
+        let (status_null, _) = recover_fill_projection(&projection, &report, account).await;
+        assert!(matches!(status_null, StepStatus::Failed(_)), "{status_null:?}");
+        let rows_null = projection.load_account_fills(account).await.unwrap();
+        assert_eq!(rows_null[0].fee_rate_bps, None, "PG NULL 原值不得被覆盖");
+
+        // (c) WAL None vs PG Some(25.0000) → 不符
+        client
+            .execute(
+                "UPDATE fills SET fee_rate_bps = 25
+                  WHERE platform='polymarket' AND account_id=$1 AND trade_id=$2",
+                &[&account, &"tr-t22-fr-1"],
+            )
+            .await
+            .unwrap();
+        let mut f_none = f1;
+        f_none.fee_rate_bps = None;
+        let report_none = t22_wal_report(vec![f_none], 1);
+        let rec_none_some = reconcile_fill_completeness(&projection, &report_none, account)
+            .await
+            .unwrap();
+        assert!(
+            rec_none_some
+                .field_mismatches
+                .iter()
+                .any(|m| m.contains("tr-t22-fr-1") && m.contains("fee_rate_bps")),
+            "None vs Some 必须检出: {:?}",
+            rec_none_some.field_mismatches
+        );
+    }
+
+    /// P2-2 用例 2：`fee_rate_bps` 为 `None` / PG `NULL` 对称 → 不误报，状态 `Ok`。
+    #[tokio::test]
+    async fn t22_fill_completeness_accepts_symmetric_none_null_fee_rate_bps() {
+        let (_settlement, projection) = t22_setup().await;
+        let account = "acct-t22-fee-rate-none";
+        let token = "tok-t22-fee-rate-none";
+        let mut f1 = t22_fact(account, token, "tr-t22-fr-none", 0.5);
+        f1.fee_rate_bps = None;
+        let report = t22_wal_report(vec![f1.clone()], 1);
+        projection.project(&[f1]).await.unwrap();
+
+        let rows = projection.load_account_fills(account).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].fee_rate_bps, None);
+
+        let rec = reconcile_fill_completeness(&projection, &report, account)
+            .await
+            .unwrap();
+        assert!(
+            rec.field_mismatches.is_empty(),
+            "None/NULL 对称不得误报: {:?}",
             rec.field_mismatches
         );
         assert!(!rec.has_hard_failure());

@@ -91,9 +91,8 @@ impl std::fmt::Display for ProjectionError {
 
 /// 已投影到 PG 的单笔 fill（WAL↔PG 完整性检查用）。
 ///
-/// 覆盖 11 个可比对字段（9 个原字段 + `limit_price` / `filled_at`）；
-/// `fee_rate_bps` 在 0001 基础表无列（0003 虽补列但未入 `load_account_fills` 基础建模契约），
-/// 按 P3-1 留痕不参与比对。
+/// `fee_rate_bps` 列由 `0003` 补入、投影已写入；完整性检查已纳入，
+/// 覆盖字段为 **12 个**（9 原字段 + `limit_price` + `filled_at` + `fee_rate_bps`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectedFill {
     pub trade_id: String,
@@ -106,6 +105,8 @@ pub struct ProjectedFill {
     pub filled_price: String,
     pub size: String,
     pub fee: String,
+    /// 原始费率（bps，`NUMERIC(10,4)::text`）；`None` 表示 PG 为 `NULL`。
+    pub fee_rate_bps: Option<String>,
     /// UTC epoch 秒（由 PG `TIMESTAMPTZ` 截断到秒级，`FLOOR(EXTRACT(EPOCH FROM filled_at))::bigint`）。
     pub filled_at: i64,
 }
@@ -441,10 +442,11 @@ impl FillProjectionRepo {
         Ok(())
     }
 
-    /// T-22 扩展（P2-1）：读取某账户在 PG `fills` 的全部逐笔投影，供 WAL↔PG 双向完整性检查。
+    /// T-22 扩展（P2-1 / P2-2）：读取某账户在 PG `fills` 的全部逐笔投影，供 WAL↔PG 双向完整性检查。
     ///
     /// 只读；不修改、不删除、不补建。`direction` 来自 `orders`，用于检查方向一致性。
     /// `limit_price` 保留 `Option<String>`（PG 为 NULL 而 WAL 有值必须判不符，不得当作未设置跳过）。
+    /// `fee_rate_bps` 保留 `Option<String>`（`None` / `NULL` 对称合法，单边缺失或值不等判不符）。
     /// `filled_at` 统一到 **UTC 秒级精度**（`FLOOR(EXTRACT(EPOCH FROM f.filled_at))::bigint`），
     /// 禁止直接字符串比较。
     pub async fn load_account_fills(
@@ -468,6 +470,7 @@ impl FillProjectionRepo {
                         f.filled_price::text AS filled_price,
                         f.size::text AS size,
                         f.fee::text AS fee,
+                        f.fee_rate_bps::text AS fee_rate_bps,
                         FLOOR(EXTRACT(EPOCH FROM f.filled_at))::bigint AS filled_at
                    FROM fills f
                    JOIN orders o ON o.order_id = f.order_id
@@ -491,6 +494,7 @@ impl FillProjectionRepo {
                 filled_price: row.get("filled_price"),
                 size: row.get("size"),
                 fee: row.get("fee"),
+                fee_rate_bps: row.get("fee_rate_bps"),
                 filled_at: row.get("filled_at"),
             })
             .collect())

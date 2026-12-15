@@ -76,12 +76,12 @@ production 任一步失败即 `Err`（`server.rs:86-126`），调用方 `trading
 
 ## 3. 补缺实现
 
-- `fill_projection.rs`：新增 `ProjectedFill` 与 `load_account_fills`（`:444`），只读加载账户 PG `fills`（含 `orders.direction`，以及 P2-1 补齐的 `limit_price::text` 与 `FLOOR(EXTRACT(EPOCH FROM filled_at))::bigint`）。
-- `startup_gate.rs`：新增 `FillReconciliation`、`reconcile_fill_completeness`（`:520`），比较 WAL facts 与 PG rows（**完整性检查覆盖 9+2 共 11 个字段**；`fee_rate_bps` 因 PG 无列不参与比对）：
+- `fill_projection.rs`：新增 `ProjectedFill` 与 `load_account_fills`（`:452`），只读加载账户 PG `fills`（含 `orders.direction`，以及 P2-1 / P2-2 补齐的 `limit_price::text`、`fee_rate_bps::text` 与 `FLOOR(EXTRACT(EPOCH FROM filled_at))::bigint`）。
+- `startup_gate.rs`：新增 `FillReconciliation`、`reconcile_fill_completeness`（`:531`），比较 WAL facts 与 PG rows（`fee_rate_bps` 列由 `0003` 补入、投影已写入；完整性检查已纳入，覆盖字段为 **12 个**（9 原字段 + `limit_price` + `filled_at` + `fee_rate_bps`）；`slippage` / `slippage_pct` 在 PG 有列但投影恒 0、WAL 无对应字段，不参与比对）：
   - WAL 有、PG 无 → `missing_in_pg`，记录 `tracing::warn!` 后由幂等投影补齐；
   - PG 有、WAL 无 → `extra_in_pg`，`Failed` / Halt，不删除；
-  - 同身份金额/方向/费用/限价/时间等不符 → `field_mismatches`，`Failed` / Halt，不覆盖。
-- `recover_fill_projection`（`:629`）在投影前做 pre-check、投影后做 post-check（按组做全量幂等 `project()`，复杂度 `O(账户事实数)`）；空 WAL 但 PG 有行也会被检出。
+  - 同身份金额/方向/费用/限价/费率/时间等不符 → `field_mismatches`，`Failed` / Halt，不覆盖。
+- `recover_fill_projection`（`:654`）在投影前做 pre-check、投影后做 post-check（按组做全量幂等 `project()`，复杂度 `O(账户事实数)`）；空 WAL 但 PG 有行也会被检出。
 - 未修改 `db/migrations/0001_init.up.sql`，未新增迁移，未改 proto。
 
 ### 3.1 P2-1 复审整改：补齐 `limit_price` / `filled_at` 完整性比对
@@ -100,10 +100,16 @@ production 任一步失败即 `Err`（`server.rs:86-126`），调用方 `trading
   2. `t22_fill_completeness_detects_limit_price_mismatch_and_null`：PG `limit_price` 改为 `0.75` 或置 `NULL` → `field_mismatches` 均含 `"limit_price"`，`recover_fill_projection` 返回 `StepStatus::Failed`，PG 原值 `Some("0.750000")` / `None` 保留未覆盖（`ok`）。
   3. `t22_fill_completeness_tolerates_subsecond_filled_at_within_same_second`（容差边界）：PG `filled_at` 在同秒内偏移 `+999999 microseconds`（相邻精度位）→ `field_mismatches` 为空，不误报，`recover_fill_projection` 返回 `StepStatus::Ok`（`ok`）。
 
-### 3.2 P3-1 留痕：`fee_rate_bps` 不参与完整性比对（建模限制）
+### 3.2 P2-2 复审整改：`fee_rate_bps` 纳入完整性比对 + 12 字段口径与真实建模限制
 
-- **结论**：**完整性检查覆盖 9+2 字段；`fee_rate_bps` 因 PG 无列不参与比对**。
-- **说明**：基础建模表（`0001_init.up.sql` 的 `fills` / `0007_fill_ingest_state.up.sql` 的 `fill_ingest_state`）无 `fee_rate_bps` 基础列（`0003` 虽追加了可空观测列，但不在 `load_account_fills` 基础对账契约内），而 WAL `FillFact` 含 `fee_rate_bps: Option<u64>`。为防止后人误以为“全部字段都比过了”，在此与 `BUG_TRACKER.md` `OBS-FILL-01/02` 行显式留痕：WAL↔PG 完整性检查精确覆盖 11 个字段（原 9 字段 `side`、`direction`、`token_id`、`client_order_id`、`exchange_order_id`、`filled_price`、`size`、`fee`、`trade_id` 键 + P2-1 新增 2 字段 `limit_price`、`filled_at`），`fee_rate_bps` 不参与比对。
+- **结论**：`fee_rate_bps` 列由 `0003` 补入、投影已写入；完整性检查已纳入，覆盖字段为 **12 个**（9 原字段 `trade_id`、`token_id`、`side`、`direction`、`client_order_id`、`exchange_order_id`、`filled_price`、`size`、`fee` + `limit_price` + `filled_at` + `fee_rate_bps`）。
+- **标度与四象限规则**：
+  - `FEE_SCALE`（=6）对应 `fills.fee`（`NUMERIC(20,6)`），`FEE_RATE_SCALE`（=4）对应 `fills.fee_rate_bps`（`NUMERIC(10,4)`），两者单位同为 bps，仅小数标度不同，**无换算系数**；比对时调用 `quantize(v as f64, FEE_RATE_SCALE, "fee_rate_bps")` 与 PG `f.fee_rate_bps::text` 比较。
+  - `None` / `NULL` 四象限：`(None, NULL)` 通过（合法未提供）；`(Some(v), Some(pg_v))` 且量化后相等通过；`(Some(_), NULL)` / `(None, Some(_))` / 值不等 → 记 `fee_rate_bps` 不符。
+- **P2-2 新增两条单测实测结果（`startup_gate.rs`）**：
+  1. `t22_fill_completeness_detects_fee_rate_bps_mismatch`：覆盖值不等（`Some(10)` vs PG `25.0000`）、`Some(10)` vs PG `NULL`、`None` vs PG `Some("25.0000")` → `field_mismatches` 均含 `"fee_rate_bps"`，`recover_fill_projection` 返回 `StepStatus::Failed`，PG 原值保留未覆盖（`ok`）。
+  2. `t22_fill_completeness_accepts_symmetric_none_null_fee_rate_bps`：WAL `fee_rate_bps: None` 与 PG `NULL` 对称 → `field_mismatches` 为空，不误报，`recover_fill_projection` 返回 `StepStatus::Ok`（`ok`）。
+- **真实建模限制说明**：`slippage` / `slippage_pct` 在 PG 有列但投影恒 0、WAL 无对应字段，**不参与比对**（此类才是真正的建模限制，与 `fee_rate_bps` 性质不同）。
 
 ## 4. 崩溃恢复实证
 
@@ -162,12 +168,12 @@ production 任一步失败即 `Err`（`server.rs:86-126`），调用方 `trading
 
 ```text
 cargo test
-→ 579 passed; 0 failed; 1 ignored（549 lib + 0 init_wallet + 11 server + 18 p0_production_validation + 1 doc-test）
+→ 581 passed; 0 failed; 1 ignored（551 lib + 0 init_wallet + 11 server + 18 p0_production_validation + 1 doc-test）
 ```
 
 - 忽略项：`grpc::service::tests::test_b2_durable_restart_recovery_deferred`（DEFERRED per DCR-001 方案 A；非本轮引入）。
-- 定向基线：`fast::fill` 58/58、`fast::startup_gate` 33/33（含 `4e98a0a` 的 `t22_fill_completeness_detects_missing_extra_and_mismatch` 及 P2-1 新增 3 条用例）。
-- 日志：`docs/samples/fill/07_cargo_test.log`（`4e98a0a` 原入档日志，576 passed）、`docs/samples/fill/08_p2_1_cargo_test.log`（本轮 P2-1 补齐后全量日志，579 passed / 0 failed / 1 ignored）。
+- 定向基线：`fast::fill` 58/58、`fast::startup_gate` 35/35（含 `4e98a0a` 的 `t22_fill_completeness_detects_missing_extra_and_mismatch`、P2-1 新增 3 条用例及 P2-2 新增 2 条 `fee_rate_bps` 用例）。
+- 日志：`docs/samples/fill/07_cargo_test.log`（`4e98a0a` 原入档日志，576 passed）、`docs/samples/fill/08_p2_1_cargo_test.log`（`02c5305` P2-1 日志，579 passed）、`docs/samples/fill/09_p2_2_cargo_test.log`（本轮 P2-2 补齐后全量日志，581 passed / 0 failed / 1 ignored）。
 
 ## 7. 边界与未验证
 
