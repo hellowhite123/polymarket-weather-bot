@@ -2067,3 +2067,68 @@ python -m pytest -q
 5. **OPEN 待实施**（P0-BUYNO/GAMMA/FORECAST/RISK-002/RISK-003[Intraday]）：逐项授权，不批量放行。
 
 > 待 Human 确认三线框架 + 修正后优先级；当前不产生任何授权，`MT-P3-04` 仍未批准。
+
+---
+
+### 7.15 2026-12-09 ~ 12-14 推进补录（2026-12-14 依 Git 历史回填）
+
+> **依据与边界**：`git log --since="2026-12-08" --stat`、`git show <commit>`、`git status`、`git diff --stat`。本节仅按真实提交回溯补录进度，**不改变任何 Finding 的 VERIFIED / CLOSED 判定**；复审结论以 `BUG_TRACKER.md` 对应章节为准；`LIVE = NO-GO` 不变。
+> **无提交日**：12-09、12-11 全库无提交。实际推进集中在 12-10、12-12、12-13、12-14。
+> **回填时 Git 状态**：分支 `feature/trading-database`，HEAD `02c5305`，ahead `origin/feature/trading-database` **1**（`02c5305` 未推送）；工作区 4 文件未提交（详见 7.15.6）。
+> **2026-12-15 复查更新**：`02c5305` 与后续 P2-2 整改提交 `43bfce2` 已如实入库，HEAD = `43bfce2`，ahead **2**（两者均未推送）；工作区仅剩本节（`MASTER_TASKS.md`）未提交。
+
+#### 7.15.1 Round 11/12 任务链收口 — T-20 / T-21 / T-22 / T-22-R1（2026-12-10）
+
+> 依据 commits `9669f7e`、`8e640ad`、`9d9126d`、`b631f1c`、`d6c84b3`、`97a964d`；复审结论见 `BUG_TRACKER.md` §40 / §43 / §44 / §45 / §46 / §47 / §48。
+
+- [x] **T-20 湿度概率化启用**（`9669f7e`，Human 裁定 `HUMIDITY_STD_PCT=0.19`）：`forecast_utils.py` 湿度阈值支持 `%` / `percent` / `rh` / 无符号，读取 `ForecastPeriod.humidity`（0~1）走 `probability_above`；**顺带修复** T-17 误读 `temperature.humidity` 的路径 bug。test_p0_fixes 44/0、13 个 test_*.py 全绿；FIXED_PENDING_REVIEW；零 `.rs`。
+- [x] **T-21 completeness reconciliation 接线 + 进程级测试**（`8e640ad` / `9d9126d`）：新增 `ExchangeTradesProvider` 注入点（生产默认 `Unavailable`，B5 凭据到位后替换）；WAL facts 按 `(account_id, token_id)` 分组调 `reconcile_token_completeness`；`wal_step` 三态——全部 Complete→`Ok`、Gap/Unknown→production Halt（paper/test `Failed` 继续）；6 条进程级启动测试；RUST-SKIP-001 采用方案 A（缺 `TRADING_DATABASE_URL` 直接 panic，删全部静默 SKIP）。复审判 P0-02[R10] **VERIFIED**，历史 P0 清至 8/12（§44）。
+- [x] **T-22 启动恢复三项接线 + 0007 水位表**（`b631f1c` / `d6c84b3`）：`fill_projection` 按 WAL 水位幂等补投影并单调推进（冲突 fail-closed）；`runtime_pnl` 从 `accounting_effects` 重建当日 UTC PnL 喂 `DailyLossLimit`（ACCOUNTED 缺 effect→Halt）；`settlement` 只扫描并报告到期 PENDING/RETRYABLE、启动路径不重试；新增 `0007_fill_ingest_state` 水位表（0001~0006 零改动）；6 场景真实 PG 测试（缺 env 显式 panic）。复审判 MT-P3-04 **FIXED**，G1 账务门代码侧 100% 清除（§46）。
+- [x] **T-22-R1 NULL 口径**（`97a964d`）：`due_unfinished_settlements` 改为 `(next_attempt_at IS NULL OR next_attempt_at <= now())`；PENDING/RETRYABLE + NULL 为 `commit_settlement` 初建真实态，启动扫描必须报告；新增对照断言（报告但不自动重试）。复审闭合（§48）。
+- **时序说明**：7.14（12-08）所记「`MT-P3-04` 仍未批准」为当时状态；12-10 已由 Human 批准授权并实施完成。
+
+#### 7.15.2 T17-FC-001 修复 + T-23 裁定 — DEC-0013 立册（2026-12-12）
+
+> 依据 commits `4587e1f`、`75cb77b`、`7645f7a`。
+
+- [x] **T17-FC-001 缺数据禁止 0.5 中性回退（fail-closed）**（`4587e1f`）：`main.py` / `pipeline.py` 的 `_generate_mock_markets`、`_multi`、`observations`、`climatology` 缺数据返回 `None`，不再静默 `0.5`；新增对齐过滤（缺数据组在 `evaluate_batch` 前剔除、不产信号）；`test_p0_fixes.py` 补回归断言。代码级 **FIXED**，待独立复审；BUG_TRACKER §34/§37/§39/§48 旧记「本轮不修 / 治理债」为当时状态，已在该文件尾部补记同步。
+- [x] **T-23 Human 三项裁定落盘 + DEC-0013 正式立册**（`75cb77b`，`7645f7a` 校正 review HEAD）：F-10 敞口口径 / D-06 挂起原因 / D-02 日亏口径 / D-09 六盲区 / D-10+IG-01/05/09 写回 ACCEPTANCE；`DECISIONS.md` 立册 DEC-0013（3 立册 + 2 引用补丁 + 10 挂起），D-03/D-08 引用补丁标生效。纯文档、零代码/迁移/RiskConfig/proto。
+
+#### 7.15.3 链上取证四线闭环 — POC-1 / POC-2 / E1 / POC-3（2026-12-13）
+
+> 依据 commits `c16253d`、`195b7e1`、`a758cb1`（POC-1）；`020a107`、`fe02411`、`6c5644d`、`82b367e`、`a0faf3a`（POC-2）；`511349d`、`ea2485a`（E1）；`24ac138`、`9fd7023`、`d84b713`、`f15e3cb`、`4815874`、`5d48a3c`（POC-3）。全部为只读取证 + 文档，零业务代码、零 `.env`、零 VERIFIED/CLOSED 晋升。
+
+- [x] **POC-1 UMA/CTF 已结算事件解码（样本 A/B）**：样本 A 用公共 archive fallback（`c16253d`），R1 修 Alchemy key 截断（25→26）、10 块窗口收窄复核 MATCH（`195b7e1`）；样本 B 全程 Alchemy、10 块扩窗，Preparation/Resolution 身份与 payouts [0,1]、winner [1]（NO 赢）实测（`a758cb1`）。Gamma 脚本侧因本机 DNS 被劫持持续 ERROR，Human 侧 `closed=true` 直查 MATCH 5/5 作引用证据，未用链上反推。工程约束：Alchemy Free tier `eth_getLogs` 单次上限 10 块。
+- [x] **POC-2 NYC 温度区间组 outcome 映射**：7 子市场按各自 `closedTime` 二分 + 10 块窗口命中 Resolution，4 条组级不变量全 PASS（`020a107`）；Gamma 脚本侧经本地代理逐条单查成功、questionID 三值 7/7、链上 payouts ↔ Gamma `outcomePrices` 7/7 MATCH（`6c5644d`）；定稿补丁补语义边界句、三值改造（`question_id_match` 7/7 true）、`payoutDenominator` 7 次实测全 1（`82b367e`）。方法学 PASS / APPROVED（`a0faf3a`）。**审计方错误留痕**：指令样本表 `negRisk=false` 有误、实测 `true`（P3-6 跨样本误传播）。
+- [x] **E1 双端点可复现性**：Resolution 9/9 + Preparation 3/3 = **12/12 PASS**，114 请求（主 57 + 副 57）；统一 10 块切片、全字段 keccak 指纹 + 逐字段比对（`511349d`）；P3 澄清请求分类、`blockTimestamp` 原生、补 host（`ea2485a`）。**审计方错误留痕**：P3-1「请求数差额 14 无归因」系复核计数错误，已撤回。
+- [x] **POC-3 结算身份稳定性**：E2 跨确认深度 330/342、5 指纹全等、5 分母=1；E3 23 次观测/10 组全等、5 扰动两两不同、multi 9/9 single_resolution（`24ac138`）；settlement_id 规范范围界定 + 多结算留证（`9fd7023`）；签发 `chain_settlement_event_id`（cse_id）与 DEC-0012 三层分层（`d84b713`）；恢复 04 至入档版本、scope 更正移 04b 侧车（`f15e3cb`）；**DEC-0014 正式 APPROVED**（`4815874`）；样本只读口径收口（`5d48a3c`）。POC-3 整体不判 VERIFIED/CLOSED。
+
+#### 7.15.4 流程纪律与审计归档（2026-12-13）
+
+> 依据 commits `0662916`、`d7db78e`、`9d470c4`、`f5f8921`、`44fb168`、`ec50062`、`45e90fb`。
+
+- [x] **提交历史纪律入册**（`0662916`，同步 `AGENTS.md` + `docs/CODE_REVIEW_STANDARD.md`）：禁止对已推送且已复审的 commit 做 rebase/squash/amend/reset；整合一律叠加提交；误改须给「旧→新哈希映射 + 逐文件差异 + 测量值等价证明」，经复审方独立验证后方可沿用原结论。
+- [x] **28 份审计文档归档 + 索引**：Round 11（13 份，`d7db78e`）、Round 12（14 份，`9d470c4`）、12-06 工业级复审（`f5f8921`）入 `audits/`；`docs/AUDIT_INDEX.md`（`44fb168`）承载 28 份状态图例 + 5 处已知瑕疵，不产生 VERIFIED/CLOSED。12-14 `b547b97` 补登 BUG_TRACKER 编号顺序异常 3 处（导航层，正文未改）。
+- [x] **von-neumann v0 spec 冻结并移出**（`ec50062` / `45e90fb`）：两城 paper 纵切 spec（NYC KLGA + Shanghai ZSPD、日最高温、METAR 60-90 天 + walk-forward + paper 30 笔/4 周 + live）冻结；文件已移出仓库至 `D:\WorkBuddyData\VON_NEUMANN`（内容逐字节一致，blob `fd4e6ac`），**未启动实现**。
+
+#### 7.15.5 Fill 耐久事实源与城市注册表（2026-12-14 ~ 12-15）
+
+> 依据 commits `a096d7f`、`ebdf5ab`、`b547b97`、`4e98a0a`、`f61d36d`、`02c5305`、`43bfce2`。
+
+- [x] **N1-1 城市白名单与数据源路由注册表**（`a096d7f`）：新增 `strategy_engine/city_registry.py` + `config/cities.json`（15 城：US 7 + 中国 3 `enabled=true`，Tier-2 5 城 `enabled=false`）；API `load_cities` / `enabled_cities` / `sources_for` / `enabled_location_names_normalized`；**未改 pipeline/scanner**，N1-2/N1-3 后续接入。
+- [x] **WAL↔PG 完整性检查 + 24 笔崩溃恢复实证**（`4e98a0a`）：新增 `reconcile_fill_completeness`（WAL 有/PG 无告警后幂等补齐；PG 有/WAL 无 Halt 不删；字段不符 Halt 不覆盖）；24 笔（BUY_YES/BUY_NO、同订单不同 trade_id partial）`kill -9` 后 3 次重启，笔数/金额/PnL 不双计；三失效路径实测；cargo test 576 passed；OBS-FILL-01/02 更正为 FIXED_PENDING_REVIEW。未改 0001/proto、零链上请求。
+- [x] **P2-1 复审整改**（`02c5305`）：补 `limit_price` / `filled_at` 完整性比对（9+2=11 字段）；`filled_at` 统一 UTC 秒级、同秒 ±999999µs 容差不误报；P3-1/P3-4/P3-5 留痕；579 passed。
+- [x] **P2-2 复审整改：`fee_rate_bps` 纳入比对（11→12 字段）**（`43bfce2`）：`load_account_fills` 增 `f.fee_rate_bps::text`、`ProjectedFill` 增 `Option<String>`；比对用 `FEE_RATE_SCALE`(=4) 对齐 `NUMERIC(10,4)`（与 `FEE_SCALE`=6 对应 `fills.fee` 无换算系数）；`None`/`NULL` 四象限（对称通过、单边缺失或值不等 Halt 不覆盖）；新增 2 条单测，`cargo test` 581 passed / 0 failed / 1 ignored；更正「fee_rate_bps 因 PG 无列不比对」误判，三处措辞改 12 字段口径（`slippage`/`slippage_pct` 才是真建模限制）。禁区零命中（无 0001/迁移/proto/`service.rs`）。
+- [x] **OBS-FILL 误判更正**（`f61d36d`）：撤回 12-14「生产零接线」判断——`grpc/service.rs:1299` 的 `append_fill`、`startup_gate.rs:540` 的 `project` 均为生产调用；错因 `grep | head -8` 截断输出导致全称结论（路径字典序 `bin/` < `fast/` < `grpc/`）。原判断留痕不删，AUDIT_INDEX §5 增第 7 条。
+- [x] **台账入库**（`ebdf5ab`）：OBS-FILL-01/02 复核改判 + Round 10-12 审计注记累积；MASTER_TASKS 补 §7.12.22 / §7.14。纯台账/任务表，零代码、零样本。
+
+#### 7.15.6 未完成项 — 当前断点与下一步（截至 2026-12-15）
+
+- [ ] **N1-2 / N1-3 城市路由接入**：`strategy_engine/city_registry.py` 已就位（`a096d7f`），但 pipeline/scanner 未改。下一步：按 N1 后续指令把 `sources_for` / `enabled_location_names_normalized` 接入市场发现与策略管线。
+- [ ] **von-neumann v0 实现未启动**：spec 已冻结于 `D:\WorkBuddyData\VON_NEUMANN`，未进入本仓库。下一步：待 Human 定 paper 观察期验收标准后启动两城纵切。
+- [ ] **`02c5305` / `43bfce2` 未推送**：本地 ahead origin 2。下一步：Human Review 后推送（`git push`）。
+- [ ] **POC-3 §7.4 第一条仍不打勾（交易所对账未验证）**：`reconcile_token_completeness` 生产 provider 仍为 `UnavailableExchangeTradesProvider`（`startup_gate.rs` / `server.rs:252`），需 B5 L2 凭据。下一步：B5 到位后补 `ExchangeTradesProvider` 生产实现并实测；在此之前 WAL↔PG 侧（12 字段）已实证。
+- [ ] **同 `trade_id` 多 fill 风险待验收**：若真实 `/data/trades` 存在「同一 `trade_id` 对多笔 fill」，`(account_id, trade_id)` 唯一键会丢数据；本轮未动键模型。下一步：B5 凭据到位后用真实分页样本验证，不得提前声称已验证。
+- [ ] **`missing_in_pg` WARN 告警归类待 Human 裁定（D-09）**：现仅 `tracing::warn!`，不进 `signal` / `order` / `risk_halt` / `daily_summary` 四类飞书通道。下一步：Human 在「归入 `risk_halt` 即时通知」与「并入 `daily_summary` 计数」间裁定后接线。
+
+> 本节为回填记录，不产生新的工程授权；未完成项须按 `MASTER_TASKS.md` 正常 Task 流程取得授权后实施。
