@@ -2113,7 +2113,7 @@ python -m pytest -q
 
 #### 7.15.5 Fill 耐久事实源与城市注册表（2026-12-14 ~ 12-15）
 
-> 依据 commits `a096d7f`、`ebdf5ab`、`b547b97`、`4e98a0a`、`f61d36d`、`02c5305`、`43bfce2`。
+> 依据 commits `a096d7f`、`ebdf5ab`、`b547b97`、`4e98a0a`、`f61d36d`、`02c5305`、`43bfce2`、`18656c9`。
 
 - [x] **N1-1 城市白名单与数据源路由注册表**（`a096d7f`）：新增 `strategy_engine/city_registry.py` + `config/cities.json`（15 城：US 7 + 中国 3 `enabled=true`，Tier-2 5 城 `enabled=false`）；API `load_cities` / `enabled_cities` / `sources_for` / `enabled_location_names_normalized`；**未改 pipeline/scanner**，N1-2/N1-3 后续接入。
 - [x] **WAL↔PG 完整性检查 + 24 笔崩溃恢复实证**（`4e98a0a`）：新增 `reconcile_fill_completeness`（WAL 有/PG 无告警后幂等补齐；PG 有/WAL 无 Halt 不删；字段不符 Halt 不覆盖）；24 笔（BUY_YES/BUY_NO、同订单不同 trade_id partial）`kill -9` 后 3 次重启，笔数/金额/PnL 不双计；三失效路径实测；cargo test 576 passed；OBS-FILL-01/02 更正为 FIXED_PENDING_REVIEW。未改 0001/proto、零链上请求。
@@ -2122,11 +2122,11 @@ python -m pytest -q
 - [x] **OBS-FILL 误判更正**（`f61d36d`）：撤回 12-14「生产零接线」判断——`grpc/service.rs:1299` 的 `append_fill`、`startup_gate.rs:540` 的 `project` 均为生产调用；错因 `grep | head -8` 截断输出导致全称结论（路径字典序 `bin/` < `fast/` < `grpc/`）。原判断留痕不删，AUDIT_INDEX §5 增第 7 条。
 - [x] **台账入库**（`ebdf5ab`）：OBS-FILL-01/02 复核改判 + Round 10-12 审计注记累积；MASTER_TASKS 补 §7.12.22 / §7.14。纯台账/任务表，零代码、零样本。
 
-#### 7.15.6 未完成项 — 当前断点与下一步（截至 2026-12-15）
+#### 7.15.6 未完成项 — 当前断点与下一步（截至 2026-12-18）
 
 - [ ] **N1-2 / N1-3 城市路由接入**：`strategy_engine/city_registry.py` 已就位（`a096d7f`），但 pipeline/scanner 未改。下一步：按 N1 后续指令把 `sources_for` / `enabled_location_names_normalized` 接入市场发现与策略管线。
 - [ ] **von-neumann v0 实现未启动**：spec 已冻结于 `D:\WorkBuddyData\VON_NEUMANN`，未进入本仓库。下一步：待 Human 定 paper 观察期验收标准后启动两城纵切。
-- [ ] **`02c5305` / `43bfce2` 未推送**：本地 ahead origin 2。下一步：Human Review 后推送（`git push`）。
+- [ ] **`02c5305` / `43bfce2` / `18656c9` 及本轮文档提交未推送**：推送前以 `git log origin/feature/trading-database..HEAD` 核对完整清单（AGENTS.md 回执纪律）。下一步：Human Review 后推送（`git push`）。
 - [ ] **POC-3 §7.4 第一条仍不打勾（交易所对账未验证）**：`reconcile_token_completeness` 生产 provider 仍为 `UnavailableExchangeTradesProvider`（`startup_gate.rs` / `server.rs:252`），需 B5 L2 凭据。下一步：B5 到位后补 `ExchangeTradesProvider` 生产实现并实测；在此之前 WAL↔PG 侧（12 字段）已实证。
 - [ ] **同 `trade_id` 多 fill 风险待验收**：若真实 `/data/trades` 存在「同一 `trade_id` 对多笔 fill」，`(account_id, trade_id)` 唯一键会丢数据；本轮未动键模型。下一步：B5 凭据到位后用真实分页样本验证，不得提前声称已验证。
 - [ ] **`missing_in_pg` WARN 告警归类待 Human 裁定（D-09）**：现仅 `tracing::warn!`，不进 `signal` / `order` / `risk_halt` / `daily_summary` 四类飞书通道。下一步：Human 在「归入 `risk_halt` 即时通知」与「并入 `daily_summary` 计数」间裁定后接线。
