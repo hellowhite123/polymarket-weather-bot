@@ -54,6 +54,23 @@ impl std::fmt::Display for OrderStateStatus {
     }
 }
 
+impl OrderStateStatus {
+    /// NEX-004：订单终态统一判定（Filled / Cancelled / Rejected / Expired）。
+    ///
+    /// 终态订单禁止被 `mark_submitted` / `mark_live` / `update_fill` 回退更新。
+    /// 注意：此处仅是「订单终态」；trade 层的 CONFIRMED / FAILED 属 NEX-003，
+    /// 不在本枚举内新增状态。
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            OrderStateStatus::Filled
+                | OrderStateStatus::Cancelled
+                | OrderStateStatus::Rejected
+                | OrderStateStatus::Expired
+        )
+    }
+}
+
 /// 单笔订单的完整状态（R2-P0-05）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderState {
@@ -113,23 +130,57 @@ impl OrderState {
     }
 
     /// 记录提交（获得 exchange_order_id）。
-    pub fn mark_submitted(&mut self, exchange_order_id: String) {
+    ///
+    /// NEX-004：终态拒绝回退（warn 审计，状态/数值/exchange_order_id/updated_at 均不变），
+    /// 返回是否生效。
+    pub fn mark_submitted(&mut self, exchange_order_id: String) -> bool {
+        if self.status.is_terminal() {
+            tracing::warn!(
+                client_order_id = %self.client_order_id,
+                status = %self.status,
+                "终态订单拒绝 mark_submitted 回退更新"
+            );
+            return false;
+        }
         self.exchange_order_id = Some(exchange_order_id);
         self.status = OrderStateStatus::Submitted;
         self.updated_at = now_secs();
+        true
     }
 
     /// 记录 live（挂单，未成交）。
-    pub fn mark_live(&mut self) {
+    ///
+    /// NEX-004：终态拒绝回退（warn 审计，状态/数值/updated_at 均不变），返回是否生效。
+    pub fn mark_live(&mut self) -> bool {
+        if self.status.is_terminal() {
+            tracing::warn!(
+                client_order_id = %self.client_order_id,
+                status = %self.status,
+                "终态订单拒绝 mark_live 回退更新"
+            );
+            return false;
+        }
         self.status = OrderStateStatus::Live;
         self.updated_at = now_secs();
+        true
     }
 
     /// 更新成交数量（partial fill 时 filled < requested）。
     ///
     /// 绝对覆盖语义：调用方须传入「累计成交量」。用于下单路径 A——
     /// 下单响应的 making/taking 给出的是整单累计成交。
-    pub fn update_fill(&mut self, filled_size: f64) {
+    ///
+    /// NEX-004：终态拒绝回退（warn 审计，状态/数值/updated_at 均不变），返回是否生效。
+    pub fn update_fill(&mut self, filled_size: f64) -> bool {
+        if self.status.is_terminal() {
+            tracing::warn!(
+                client_order_id = %self.client_order_id,
+                status = %self.status,
+                filled_size,
+                "终态订单拒绝 update_fill 回退更新"
+            );
+            return false;
+        }
         self.filled_size = filled_size.max(0.0).min(self.requested_size);
         self.remaining_size = (self.requested_size - self.filled_size).max(0.0);
         self.status = if self.filled_size >= self.requested_size {
@@ -140,6 +191,7 @@ impl OrderState {
             OrderStateStatus::Live
         };
         self.updated_at = now_secs();
+        true
     }
 
     /// 增量累加成交（P1-026）。
@@ -147,12 +199,12 @@ impl OrderState {
     /// 用于成交事件路径 B（`on_market_trade`）——每笔 trade 只有「单笔增量」，
     /// 直接调 `update_fill(trade.size)` 会绝对覆盖、丢掉跨笔 partial fill 的累计。
     /// 本方法把增量加到现有 `filled_size` 上，再复用 `update_fill` 的 clamp 与状态机。
-    /// 非法增量（NaN / ≤0）直接忽略。
-    pub fn apply_fill(&mut self, delta_size: f64) {
+    /// 非法增量（NaN / ≤0）直接忽略并返回 `false`；终态由 `update_fill` 拒绝并返回 `false`。
+    pub fn apply_fill(&mut self, delta_size: f64) -> bool {
         if !delta_size.is_finite() || delta_size <= 0.0 {
-            return;
+            return false;
         }
-        self.update_fill(self.filled_size + delta_size);
+        self.update_fill(self.filled_size + delta_size)
     }
 
     /// 标记已取消。
@@ -221,7 +273,8 @@ impl OrderStore {
     /// `upsert`，后写覆盖先写，造成 lost update。
     ///
     /// 本方法在单次写锁内完成「定位 + 增量 + 写回」，并发 fill 串行化。
-    /// 返回更新后的 `OrderState`（命中时）；未命中或非法增量（NaN / ≤0）返回 `None`。
+    /// 返回更新后的 `OrderState`（仅在实际生效时）；未命中、非法增量（NaN / ≤0）
+    /// 或订单已处终态被拒绝（NEX-004）均返回 `None`，不返回旧快照冒充生效。
     pub fn apply_fill_by_exchange_order_id(
         &self,
         exchange_order_id: &str,
@@ -231,23 +284,40 @@ impl OrderStore {
             return None;
         }
         let mut orders = self.orders.write().unwrap();
-        let mut updated: Option<OrderState> = None;
         for state in orders.values_mut() {
             if state.exchange_order_id.as_deref() == Some(exchange_order_id) {
-                state.apply_fill(delta_size);
-                updated = Some(state.clone());
-                break;
+                return if state.apply_fill(delta_size) {
+                    Some(state.clone())
+                } else {
+                    None
+                };
             }
         }
-        updated
+        None
     }
 
-    /// 写入/更新状态。
-    pub fn upsert(&self, state: OrderState) {
-        self.orders
-            .write()
-            .unwrap()
-            .insert(state.client_order_id.clone(), state);
+    /// 写入/更新状态，返回是否写入生效。
+    ///
+    /// NEX-004 终态防回退：在**同一写锁内**若库内条目已处终态，拒绝用非终态旧快照
+    /// 覆盖并 warn（堵住 `grpc place_order` 的 `get → 本地修改 → upsert` 跨锁 TOCTOU：
+    /// 并发 `mark_cancelled`/成交先落终态后，旧快照写回造成状态倒退）。
+    /// 其余场景（新增、非终态→非终态、终态→终态）保持原有覆盖语义并返回 `true`。
+    pub fn upsert(&self, state: OrderState) -> bool {
+        let mut orders = self.orders.write().unwrap();
+        if let Some(existing) = orders.get(&state.client_order_id) {
+            let existing_status = existing.status;
+            if existing_status.is_terminal() && !state.status.is_terminal() {
+                tracing::warn!(
+                    client_order_id = %state.client_order_id,
+                    existing_status = %existing_status,
+                    incoming_status = %state.status,
+                    "拒绝用非终态旧快照覆盖终态订单"
+                );
+                return false;
+            }
+        }
+        orders.insert(state.client_order_id.clone(), state);
+        true
     }
 
     /// 新建 RECEIVED 状态并返回（用于 place_order 幂等占位）。
@@ -551,7 +621,9 @@ impl OrderStore {
         if state.status != OrderStateStatus::Received || state.exchange_order_id.is_some() {
             return None;
         }
-        state.mark_submitted(exchange_order_id.to_string());
+        if !state.mark_submitted(exchange_order_id.to_string()) {
+            return None;
+        }
         Some(state.clone())
     }
 }
@@ -1073,6 +1145,224 @@ mod tests {
         assert_eq!(
             store.get("b").map(|s| s.status),
             Some(OrderStateStatus::Received)
+        );
+    }
+
+    // ── NEX-004：订单终态防回退守卫 ──
+
+    /// 构造已进入指定终态的订单（带 exchange_order_id，updated_at 固定为 1 便于比对）。
+    fn terminal_order(status: OrderStateStatus) -> OrderState {
+        let mut s = OrderState::new(
+            format!("c-{}", status),
+            "tok".to_string(),
+            "BUY".to_string(),
+            100.0,
+        );
+        assert!(s.mark_submitted("ex-orig".to_string()));
+        match status {
+            OrderStateStatus::Filled => {
+                assert!(s.update_fill(100.0));
+            }
+            OrderStateStatus::Cancelled => s.mark_cancelled(),
+            OrderStateStatus::Rejected => s.mark_rejected(),
+            OrderStateStatus::Expired => s.mark_expired(),
+            other => panic!("非终态不应传入: {}", other),
+        }
+        assert_eq!(s.status, status);
+        s.updated_at = 1;
+        s
+    }
+
+    #[test]
+    fn test_is_terminal_classification() {
+        for st in [
+            OrderStateStatus::Filled,
+            OrderStateStatus::Cancelled,
+            OrderStateStatus::Rejected,
+            OrderStateStatus::Expired,
+        ] {
+            assert!(st.is_terminal(), "{st} 应为终态");
+        }
+        for st in [
+            OrderStateStatus::Received,
+            OrderStateStatus::Submitted,
+            OrderStateStatus::Live,
+            OrderStateStatus::PartialFilled,
+        ] {
+            assert!(!st.is_terminal(), "{st} 不应为终态");
+        }
+    }
+
+    /// NEX-004：四终态 × mark_submitted / mark_live / update_fill / apply_fill 全部拒绝，
+    /// 返回 false 且 status / filled / remaining / exchange_order_id / updated_at 不变。
+    #[test]
+    fn test_terminal_states_reject_mutations() {
+        for status in [
+            OrderStateStatus::Filled,
+            OrderStateStatus::Cancelled,
+            OrderStateStatus::Rejected,
+            OrderStateStatus::Expired,
+        ] {
+            let mut s = terminal_order(status);
+            let before = s.clone();
+
+            assert!(
+                !s.mark_submitted("ex-new".to_string()),
+                "{status} 应拒绝 mark_submitted"
+            );
+            assert!(!s.mark_live(), "{status} 应拒绝 mark_live");
+            assert!(!s.update_fill(50.0), "{status} 应拒绝 update_fill");
+            assert!(!s.apply_fill(10.0), "{status} 应拒绝 apply_fill");
+
+            assert_eq!(s.status, before.status, "{status}: status 不得回退");
+            assert_eq!(s.filled_size, before.filled_size, "{status}: filled_size 不变");
+            assert_eq!(
+                s.remaining_size, before.remaining_size,
+                "{status}: remaining_size 不变"
+            );
+            assert_eq!(
+                s.exchange_order_id, before.exchange_order_id,
+                "{status}: exchange_order_id 不变"
+            );
+            assert_eq!(s.updated_at, 1, "{status}: updated_at 不变");
+        }
+    }
+
+    /// NEX-004：正常路径 Received→Submitted→Live→PartialFilled→Filled 全部返回 true，
+    /// 非法增量的 apply_fill 返回 false。
+    #[test]
+    fn test_normal_lifecycle_returns_true() {
+        let mut s = OrderState::new(
+            "c-normal".to_string(),
+            "tok".to_string(),
+            "BUY".to_string(),
+            100.0,
+        );
+        assert_eq!(s.status, OrderStateStatus::Received);
+        assert!(s.mark_submitted("ex-1".to_string()));
+        assert_eq!(s.status, OrderStateStatus::Submitted);
+        assert!(s.mark_live());
+        assert_eq!(s.status, OrderStateStatus::Live);
+        assert!(s.update_fill(50.0));
+        assert_eq!(s.status, OrderStateStatus::PartialFilled);
+        assert!(s.apply_fill(10.0));
+        assert_eq!(s.filled_size, 60.0);
+        assert!(s.update_fill(100.0));
+        assert_eq!(s.status, OrderStateStatus::Filled);
+        assert_eq!(s.remaining_size, 0.0);
+
+        // 非法增量（NaN / ≤0）不生效，返回 false
+        let mut fresh = OrderState::new(
+            "c-fresh".to_string(),
+            "tok".to_string(),
+            "BUY".to_string(),
+            100.0,
+        );
+        assert!(!fresh.apply_fill(0.0));
+        assert!(!fresh.apply_fill(-5.0));
+        assert!(!fresh.apply_fill(f64::NAN));
+        assert_eq!(fresh.status, OrderStateStatus::Received);
+        assert_eq!(fresh.filled_size, 0.0);
+    }
+
+    /// NEX-004：Cancelled 后 apply_fill 无效果，apply_fill_by_exchange_order_id 返回 None；
+    /// 生效时则返回 Some(新快照)。
+    #[test]
+    fn test_cancelled_apply_fill_noop_and_none() {
+        let store = OrderStore::new();
+        let mut st = store.create(
+            "c1".to_string(),
+            "tok".to_string(),
+            "BUY".to_string(),
+            100.0,
+        );
+        assert!(st.mark_submitted("ex-c1".to_string()));
+        assert!(store.upsert(st));
+
+        // 生效路径：返回 Some(新快照)
+        let updated = store
+            .apply_fill_by_exchange_order_id("ex-c1", 10.0)
+            .expect("非终态 fill 应生效并返回新快照");
+        assert_eq!(updated.filled_size, 10.0);
+        assert_eq!(updated.status, OrderStateStatus::PartialFilled);
+
+        let cancelled = store.mark_cancelled("c1").expect("取消应生效");
+        assert_eq!(cancelled.status, OrderStateStatus::Cancelled);
+
+        // 终态拒绝：返回 None，而非旧快照
+        assert!(store
+            .apply_fill_by_exchange_order_id("ex-c1", 10.0)
+            .is_none());
+
+        let after = store.get("c1").unwrap();
+        assert_eq!(after.status, OrderStateStatus::Cancelled);
+        assert_eq!(after.filled_size, 10.0, "Cancelled 后 filled_size 不变");
+        assert_eq!(after.remaining_size, 90.0);
+        assert_eq!(after.updated_at, cancelled.updated_at);
+    }
+
+    /// NEX-004：get 拿到旧非终态快照后，并发 mark_cancelled/成交先落终态，
+    /// 旧快照 upsert 必须被拒绝（TOCTOU 防回退），正常 upsert 语义不变。
+    #[test]
+    fn test_upsert_rejects_stale_snapshot_over_terminal() {
+        let store = OrderStore::new();
+
+        // 场景 1：旧 Submitted 快照 vs 已 Cancelled
+        let mut st = store.create(
+            "c-toctou".to_string(),
+            "tok".to_string(),
+            "BUY".to_string(),
+            10.0,
+        );
+        assert!(st.mark_submitted("ex-toctou".to_string()));
+        assert!(store.upsert(st)); // 正常 upsert 仍返回 true
+        let stale = store.get("c-toctou").unwrap(); // 旧快照（Submitted）
+        assert_eq!(stale.status, OrderStateStatus::Submitted);
+
+        let cancelled = store
+            .mark_cancelled("c-toctou")
+            .expect("并发取消先落终态");
+        assert_eq!(cancelled.status, OrderStateStatus::Cancelled);
+
+        // 旧快照写回被拒绝，不倒退
+        assert!(!store.upsert(stale));
+        let after = store.get("c-toctou").unwrap();
+        assert_eq!(after.status, OrderStateStatus::Cancelled);
+        assert_eq!(after.updated_at, cancelled.updated_at);
+
+        // 场景 2：旧 Submitted 快照 vs 已 Filled
+        let mut st = store.create(
+            "c-filled".to_string(),
+            "tok".to_string(),
+            "BUY".to_string(),
+            10.0,
+        );
+        assert!(st.mark_submitted("ex-filled".to_string()));
+        assert!(store.upsert(st));
+        let stale = store.get("c-filled").unwrap();
+        assert!(store
+            .apply_fill_by_exchange_order_id("ex-filled", 10.0)
+            .is_some());
+        assert!(!store.upsert(stale));
+        let after = store.get("c-filled").unwrap();
+        assert_eq!(after.status, OrderStateStatus::Filled);
+        assert_eq!(after.filled_size, 10.0);
+
+        // 场景 3：非终态→非终态仍可正常覆盖
+        let mut st = store.create(
+            "c-normal".to_string(),
+            "tok".to_string(),
+            "BUY".to_string(),
+            10.0,
+        );
+        assert!(st.mark_submitted("ex-normal".to_string()));
+        assert!(store.upsert(st));
+        let mut live = store.get("c-normal").unwrap();
+        assert!(live.mark_live());
+        assert!(store.upsert(live));
+        assert_eq!(
+            store.get("c-normal").map(|s| s.status),
+            Some(OrderStateStatus::Live)
         );
     }
 }
