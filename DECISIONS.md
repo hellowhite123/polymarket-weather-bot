@@ -205,3 +205,22 @@ ctf      = 0x4D97DCd97eC945f40cF65F87097ACe5EA0476045
 改判链路：证据追加第 2 条 `cse_id` → 状态层同键比对 winner 不一致 → Conflict + Halt + 留证 → 人工冲正 → 账本层不产生第二笔。
 
 - **边界**：本决策为身份规范，不改变 DEC-0013 的边界，不改变 LIVE = NO-GO，不解除 P0-02[R10] / P0-03[R10] / T12-08 任何门禁，不构成任何实盘授权。
+
+---
+
+## 五、
+
+### DEC-0015 — NEX-P0 适配决策与分级授权边界（APPROVED — 2026-12-18 Human 正式入册）
+
+- **Decision**：将 `docs/PLAN_NEX_P0_adaptation.md` 的 NEX-001～004 及 D1～D4 正式入册，任务真源登记于 `MASTER_TASKS.md` §7.15.7；P0 目标硬截止为 **2026-12-29**。既有四项裁决保留：
+  1. **D1 / NEX-003 双轨模型**：MATCHED 仅做风险敞口与可用库存占位，CONFIRMED 才进入真实账本与已实现 PnL，FAILED 幂等自动冲销并联动撤销关联在途挂单；去重升级为 `(trade_id, status)` 复合键与单向状态跃迁。
+  2. **D2 / NEX-002 allowance 预检**：启动时同时执行链上 `eth_call` 与 CLOB `GET /balance-allowance` 只读双通道检查，任一失败或不达标均 Fail-Closed；授权与缓存刷新只由人工独立运维流程执行，交易引擎不得自动代发 `approve` 或代调缓存刷新。
+  3. **D3 / NEX-001 探测深度**：整体方案仍为 Step 1 静态元数据比对 + Step 2 极端限价 Post-Only 挂撤单；**每一次 Step 2 都必须另行逐次显式授权**，本决策不构成任何挂单或撤单授权。
+  4. **D4 / 范围**：P0 四项以 12-29 为目标；NEX-001B 属签名适配与交易语义变更，须经单独质询、立项和授权，且遵守计划所载 12-29 前不得合入主干的边界。
+- **当前授权**：2026-12-18 Human 仅批准执行 **NEX-001 Step 1** 的公共只读 HTTP GET、本地静态代码比对及 `scripts/` / `docs/` 证据落盘。NEX-001 Step 2、NEX-001B、NEX-002、NEX-003、NEX-004 均为已登记 TODO，**不因正式入册而自动取得实施授权**。
+- **补充实施授权（2026-12-18，Human 确认范围）**：批准在独立 worktree `.slim/worktrees/nex-p0-repair`、本地分支 `omos/nex-p0-repair` 中按 **NEX-004 → NEX-002 → NEX-003** 实施文档既定修复及测试。NEX-001B 仍须先质询并单独立项；Step 2 仍未授权；不执行合并或推送，既有 N1 未提交改动不得覆盖。实施结果仍须完整 diff、验证证据与 Human Review，不直接构成 VERIFIED / CLOSED。
+- **Reason**：NEX 外部变更存在明确硬截止，需要把已定决策纳入唯一任务/决策真源；同时将“计划批准”与“工程实施/资金操作授权”分离，避免入册被解释为批量放行。
+- **Rejected**：把 P0 入册视为四项全部开工；把 Step 1 只读授权扩展到 Step 2；由主交易引擎自动 approve；未经单独质询启动 NEX-001B；以网络失败或静态预判冒充实测通过。
+- **Approved**：D1～D4 为 2026-12-16 Human 裁决；2026-12-18 Human 批准正式入册及上述窄授权。
+- **NEX-002/003 实施细化（2026-12-18，Human“按推荐继续”）**：NEX-002 使用 `NEX_PREFLIGHT_TOKEN_IDS` 提供逐 token 的 V2 `CONDITIONAL-V2` 缓存检查，Production 缺失或无法验证即 Halt；NEX-003 的 FAILED 仅自动撤销 `trade.order_id` 对应且仍活动的本方订单，远端确认后才改本地状态，失败即 Halt，禁止 `cancel_all` 扩大范围；额外允许修改 `fast/state_sync.rs` 以读取并透传真实 trade.status，禁止恢复时伪造 MATCHED。所有外部撤单仅以 mock 测试，不在本环境执行真实资金操作。
+- **边界**：`LIVE = NO-GO` 不变；不产生任何 `VERIFIED` / `CLOSED`，不解除既有资金、风控、迁移、复审或推送门禁。

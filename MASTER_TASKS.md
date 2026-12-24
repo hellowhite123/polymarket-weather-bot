@@ -2128,9 +2128,34 @@ python -m pytest -q
 - [ ] **N1-4 mock 端到端联调（已补立项，TODO — 明确延后实施）**：Goal / Allowed / Forbidden / Required Tests / Acceptance 以 `docs/PLAN_N1_city_whitelist_routing.md` §N1-4 为准；允许文件仅 `verify_city_pipeline_e2e.py`，须覆盖白名单内城市产出 `AggregatedOrder`、非白名单城市被过滤、Tier-2 城市不产生采集任务且不接盘。**本轮只登记，不创建脚本、不实施；后续须单独授权启动。**
 - [ ] **N1-5 剩余测试与城市配置文档（已补立项，TODO — 明确延后实施）**：Goal / Allowed / Forbidden / Required Tests / Acceptance 以 `docs/PLAN_N1_city_whitelist_routing.md` §N1-5 及验收门禁为准；剩余范围为城市配置说明（加城、启用 Tier-2、数据源与凭证对照）及计划内尚未覆盖的测试。现有 `test_city_registry.py` / `test_market_discovery.py` 随 N1-2/N1-3 审查，不重复记为 N1-5 已完成。**本轮只登记，不补文档或测试、不实施；后续须单独授权启动。**
 - [ ] **von-neumann v0 实现未启动**：spec 已冻结于 `D:\WorkBuddyData\VON_NEUMANN`，未进入本仓库。下一步：待 Human 定 paper 观察期验收标准后启动两城纵切。
-- [ ] **`02c5305` / `43bfce2` / `18656c9` 及本轮文档提交未推送**：推送前以 `git log origin/feature/trading-database..HEAD` 核对完整清单（AGENTS.md 回执纪律）。下一步：Human Review 后推送（`git push`）。
+- [ ] **`02c5305` / `43bfce2` / `18656c9` / `1cb4269` / `9df6418` 及本轮 NEX 文档/回填/杂项提交未推送**：推送前以 `git log origin/feature/trading-database..HEAD` 核对完整清单（AGENTS.md 回执纪律）。下一步：Human Review 后推送（`git push`）。
 - [ ] **POC-3 §7.4 第一条仍不打勾（交易所对账未验证）**：`reconcile_token_completeness` 生产 provider 仍为 `UnavailableExchangeTradesProvider`（`startup_gate.rs` / `server.rs:252`），需 B5 L2 凭据。下一步：B5 到位后补 `ExchangeTradesProvider` 生产实现并实测；在此之前 WAL↔PG 侧（12 字段）已实证。
 - [ ] **同 `trade_id` 多 fill 风险待验收**：若真实 `/data/trades` 存在「同一 `trade_id` 对多笔 fill」，`(account_id, trade_id)` 唯一键会丢数据；本轮未动键模型。下一步：B5 凭据到位后用真实分页样本验证，不得提前声称已验证。
 - [ ] **`missing_in_pg` WARN 告警归类待 Human 裁定（D-09）**：现仅 `tracing::warn!`，不进 `signal` / `order` / `risk_halt` / `daily_summary` 四类飞书通道。下一步：Human 在「归入 `risk_halt` 即时通知」与「并入 `daily_summary` 计数」间裁定后接线。
+- [ ] **TST-002（测试基础设施，OPEN/TODO，未授权实施）**：全新空集群并行运行 Rust PG 测试时，多模块同时应用 `0006_settlement_identity.up.sql` 触发 `CREATE ROLE app_role` 竞态（`23505 duplicate key ... pg_authid_rolname_index`），导致全量 `cargo test` 首跑假红、同集群复跑通过；详见 `BUG_TRACKER.md` §49 / `TST-002`。下一步：单独立项后在测试侧用跨模块共享迁移锁/串行初始化修复；`0006` 已合入且 `CHECKSUMS.txt` 固定，按 `db/migrations/README.md` 不得直接修改。
 
 > 本节为回填记录，不产生新的工程授权；未完成项须按 `MASTER_TASKS.md` 正常 Task 流程取得授权后实施。
+
+#### 7.15.7 NEX-P0 正式入册与本轮窄授权（2026-12-18）
+
+> **真源与决策**：完整范围、Allowed / Forbidden / Required Tests / Acceptance 见 `docs/PLAN_NEX_P0_adaptation.md`；D1～D4 及授权边界正式立册为 `DECISIONS.md` **DEC-0015**。硬截止 **2026-12-29**；`LIVE = NO-GO` 不变。正式入册不等于四项全部开工。
+
+- **NEX-001-S1 — V2/V3 静态元数据只读比对：FIXED_PENDING_REVIEW（Step 1 实测完成，待 Human Review）**
+  - **2026-12-18 执行结果**：经 Human 提供的 `http://127.0.0.1:7897` 显式代理完成公共只读探测。`tag_id=84` 最新 100 条天气市场全部 `version=v2` 且均为 12-17 新建；3 个真实样本的生产 `/book` 均 HTTP 200，实测 tick 0.01/0.001、min size 5、`version=v2`。官方文档直连确认 ExchangeV3 `0xe333…00Aa`、domain `"3"`、11 字段 struct、PositionManager/pUSD 地址，并确认 `clob-v2` 测试域名已退役、生产入口为 `https://clob.polymarket.com`。本地 verifyingContract / Exchange domain version / Order 类型与字段集均不兼容；生产地址取用点实际 8 处。3 样本 `positionIds=clobTokenIds`，但不得外推为全局保证。证据：`docs/NEX_001_STEP1_READ_ONLY_2026-12-18.md`。**Step 1 待复审；NEX-001 整体不关闭，Step 2 未授权、未执行。**另发现独立 bug 候选：Gamma `tag=weather` / `tag_slug=weather` 返回非天气盘，本地 `gamma_client.py` 使用 `tag`；已登记 `BUG_TRACKER.md` §49 / P1-GAMMA-002（候选），未改代码，待单独立项。
+  - **Goal**：寻找 2026-12-01 后新建天气市场样本，经公共只读 GET `/book` 获取实际元数据，并与本地 exchange 地址、domain version、签名 Order 字段和 token id 形态逐字段比对，界定 NEX-001B 范围。
+  - **Allowed**：公共只读 HTTP GET；本地只读代码检查；如需沉淀证据，仅 `scripts/` 与 `docs/`。本轮报告目标为 `docs/NEX_001_STEP1_READ_ONLY_2026-12-18.md`。
+  - **Forbidden**：严禁 NEX-001 Step 2、挂单、撤单、approve、签名发送及任何资金操作；严禁修改 `polymarket-rust/src/`、proto、RiskConfig、迁移和既有 N1 工作区代码；严禁把计划中的外部声明写成本轮亲测事实。
+  - **Required Tests**：若新增探测脚本，样本拉取失败必须明确非零报错退出、不得静默成功；记录精确 URL / HTTP 状态 / UTC 时间。无新增脚本时保留只读命令与原始响应摘要。
+  - **Acceptance**：报告包含样本来历、`/book` 元数据表、本地逐字段比对表、已实测与未验证结论的明确分界；网络阻塞不得判 PASS。Step 1 完成不关闭 NEX-001 整体任务。
+- **NEX-001-S2 — 极端限价 Post-Only 挂撤单：TODO（未授权）**：Goal / Allowed / Forbidden / Required Tests / Acceptance 见计划 §NEX-001 Step 2；每次执行前必须由 Human 复述并确认目标市场、价格、数量和预期撤单行为。
+- **NEX-001B — V2/V3 签名适配：TODO（未授权，延后）**：属交易语义变更；须单独质询与立项，遵守 DEC-0015 及计划 D4 的合入边界。
+- **NEX-002 — allowance 双通道启动预检：IN_PROGRESS（2026-12-18 Human 补充授权；隔离 worktree，排在 NEX-004 后）**：Goal / Allowed / Forbidden / Required Tests / Acceptance 见计划 §NEX-002；严禁主交易引擎自动 approve 或代调缓存刷新。Production 必须配置 `NEX_PREFLIGHT_TOKEN_IDS` 逐 token 执行 `CONDITIONAL-V2` 缓存检查，缺失/未知即 Halt。
+  - **当前断点**：仅完成官方文档/SDK 只读契约核查，确认 path-only L2 签名、`balance + allowances` 响应、逐 token `CONDITIONAL-V2` 及双通道 fail-closed；**未写 NEX-002 业务代码**。ERC-1155 缓存 map 的授权数值阈值尚未取得官方明确证明，后台研究已停止。
+  - **下一步**：先固化不猜测阈值的实现契约（未证实即 Production Halt），再实现自包含 `preflight_allowance.rs` + mock 启动门禁；真实 CLOB/RPC 凭据行为未验证。
+- **NEX-003 — MATCHED / CONFIRMED / FAILED 双轨状态机：IN_PROGRESS（2026-12-18 Human 补充授权；隔离 worktree，排在 NEX-002 后）**：Goal / Allowed / Forbidden / Required Tests / Acceptance 见计划 §NEX-003；涉及账务、风控、WAL/PG 与 migration，按 oracle 设计门禁实施。Human 已批准 FAILED 仅撤 `trade.order_id` 活动本单（失败 Halt，禁止 `cancel_all`）及 `fast/state_sync.rs` 读取真实 status；真实撤单仅 mock，不在本环境执行。
+  - **当前断点**：只完成现状调用链、WAL/PG/恢复风险与 oracle 设计评审；已确定独立生命周期 WAL + 新 PG 表、pending/confirmed 分离及 FAILED 仅撤本单的安全路线。核心 writer 已按收工指令停止，**market_events/fill_wal/fill_records/risk_engine 等文件均零改动**。
+  - **下一步**：下次先实现并单测 4 个核心模块，再审接口后接 service/state_sync、migration 与 startup recovery；必须保留旧 WAL 字节兼容、唯一键和结算 PnL 口径，补崩溃恢复与全量门禁。
+- **NEX-004 — 订单终态防回退守卫：FIXED_PENDING_REVIEW（隔离 worktree 实现完成；全量门禁已复跑，待 Human Review）**：Goal / Allowed / Forbidden / Required Tests / Acceptance 见计划 §NEX-004；按 oracle Gate 2 同时覆盖 OrderStore::upsert 原子防回退与 apply_fill 返回值语义。
+  - **当前断点**：改动仅 `.slim/worktrees/nex-p0-repair` 的 `fast/order_state.rs`（310 insertions / 20 deletions），覆盖四终态守卫、apply_fill 生效返回值及 upsert TOCTOU；focused `cargo test --lib fast::order_state` = **31 passed / 0 failed**；主 checkout 无此代码改动；worktree 未提交、未合入、未推送。2026-12-24 20:55 由 `1cb4269` fast-forward 至 `9df6418` 对齐 N1 基线，diff 310/20 未变。
+  - **全量门禁**：证据目录 `C:\Users\32389\AppData\Local\Temp\opencode\nex004_gate_20261224_203027\` 与 `C:\Users\32389\AppData\Local\Temp\opencode\nex004_align_20261224_205514\`；`cargo check --offline --target x86_64-pc-windows-msvc` exit 0；`cargo test --offline --target x86_64-pc-windows-msvc` 首跑 exit 101（TST-002 竞态，lib 555 passed / 1 failed / 1 ignored），同集群复跑 exit 0 = **586 passed / 0 failed / 1 ignored**；对齐 `9df6418` 后 Python `pytest --ignore=db/tests` = **163 passed / 0 failed**（`pytest_count.log`；`05_pytest.log` 的 138 为 `1cb4269` 旧基线，不作 163 口径）。
+  - **下一步**：Human Review 逐行复审（含复跑证据），TST-002 单独立项修复；2026-12-24 Human 接受复跑证据用于继续审查，但 NEX-004 仍为 `FIXED_PENDING_REVIEW`，Human Review 判定前不得标 VERIFIED/CLOSED 或合入主分支。

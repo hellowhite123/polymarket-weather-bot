@@ -20,7 +20,7 @@
 | P0 硬阻塞（新登记） | **P0-RISK-004** Settlement Poller Pre-settlement Bypasses PnL Risk Accounting | ✅ **VERIFIED（仅代码级预结算旁路，2026-12-08 独立判定）**；**生产结算源仍未接通（依赖 C 线 UMA + B 线 C2/C3），该部分仍 BLOCKED**（见二-F、报告 `PHASE3_ROUND11_VERIFIED4_REVIEW_2026-12-08.md`） |
 | **P0/P1 候选（本轮新登记·未施工）** | **OBS-FILL-01 ~ OBS-FILL-06** Fill 事实源缺失 / 冷启动无法重建逐笔 Fill / 结算错误传播缺失 / D1 事务边界 / 启动 Ready 门禁 / 成交分页与费用与方向来源 | 🟠 **CANDIDATE — 设计方向已批准（Round 06），本轮仅审查登记、未施工、未验证；最终级别以影响分析与独立验证为准**（见二-H） |
 | P1 开放 | P1-RISK-UNIT-001（＝B3）风险单位不一致 | 🟠 不能关闭（R6-G1，须 proto 变更授权） |
-| P1 开放（新增） | **P1-RISK-015** 撤单后迟到成交 → 预留二次释放 + 终态倒退 | 🟠 OPEN（R6-G3） |
+| P1 开放（新增） | **P1-RISK-015** 撤单后迟到成交 → 预留二次释放 + 终态倒退 | 🟠 **PARTIAL**（2026-12-18：终态倒退子项在 NEX-004 隔离 worktree `FIXED_PENDING_REVIEW`；预留二次释放仍 OPEN，见 §49） |
 | P1 开放（新增） | **P1-CONSIST-016** 已成交 in-doubt 永久锁死 TradingGate + 指纹时间戳过严 + cursor 未编码 | 🟠 OPEN（R6-G3） |
 | P1 开放 | P1-010（＝B4）响应路径非原子 R-M-W | 🟠 开放 |
 | P1 延期 | P1-009（＝B2）跨重启 in-doubt 空转 | ⏸️ PARTIAL（DCR-001 方案 A 已批准延期） |
@@ -2056,3 +2056,20 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 - **2026-12-14 Fill 耐久实证（状态同步，依 commits `4e98a0a` / `f61d36d` / `02c5305`）**：`OBS-FILL-01` / `OBS-FILL-02` 已由 CANDIDATE 改判 🟡 FIXED_PENDING_REVIEW（WAL↔PG 12 字段完整性 + 24 笔 kill -9 / 3 次重启实证；交易所对账 provider 仍为桩、未验证）。`f61d36d` 撤回「生产零接线」误判（错因 `grep | head -8` 截断）。**未完成**：P2-2（`fee_rate_bps` 纳入比对，11→12 字段）代码 + 2 条单测工作区已写完但**未提交**，日志 `docs/samples/fill/09_p2_2_cargo_test.log` 被 `.gitignore *.log` 忽略；状态升级须待提交 + 独立复审后另行裁定，不得据工作区改动提前改级。
 
 - **2026-12-18 状态同步（依 commit `43bfce2`）**：P2-2（`fee_rate_bps` 纳入比对，11→12 字段）已提交入库，全量 `cargo test` 581 passed / 0 failed / 1 ignored，样本日志 `docs/samples/fill/09_p2_2_cargo_test.log` 已随提交入档；`OBS-FILL-01` / `OBS-FILL-02` 维持 🟡 `FIXED_PENDING_REVIEW`（WAL↔PG 12 字段通过；交易所对账 provider 仍为桩，未验证）。上一条 2026-12-14 记录中「P2-2 未提交」为当时状态，保留留痕不回改；当前状态以本条及 §3 候选表为准。
+
+### 49. NEX-P0 排查与订单终态修复断点（2026-12-18）
+
+> 实施位于 `.slim/worktrees/nex-p0-repair`（base `9df6418`，2026-12-24 20:55 由 `1cb4269` fast-forward 对齐含 N1 测试的基线），未提交、未合并、未推送；主 checkout 无 NEX 业务代码改动。任务授权与完整证据见 `MASTER_TASKS.md` §7.15.7、`docs/NEX_001_STEP1_READ_ONLY_2026-12-18.md`。以下均不产生 `VERIFIED` / `CLOSED`，`LIVE = NO-GO` 不变。
+
+- **P1-RISK-015 / NEX-004 — 🟡 PARTIAL / FIXED_PENDING_REVIEW（仅终态倒退子项）**：
+  - **根因**：`OrderState::mark_submitted/mark_live/update_fill` 无四终态守卫；`OrderStore::upsert` 跨锁读改写可用非终态旧快照覆盖已终态条目，且 `apply_fill_by_exchange_order_id` 会返回旧快照，造成状态回退与“更新已生效”误判。
+  - **2026-12-24 更新**：worktree `fast/order_state.rs` 改动 310 insertions / 20 deletions；focused `cargo test --lib fast::order_state` = **31 passed / 0 failed**；全量门禁证据目录 `C:\Users\32389\AppData\Local\Temp\opencode\nex004_gate_20261224_203027\`：`cargo check --offline --target x86_64-pc-windows-msvc` exit 0（46.7s，warning only）；全量 `cargo test --offline --target x86_64-pc-windows-msvc` 首跑 exit 101：全新空集群多模块并行应用 `0006` 触发 `CREATE ROLE app_role` 竞态，`fast::condition_resolution::tests::candidate_does_not_create_finality` 报 `23505 duplicate key ... pg_authid_rolname_index`，lib 555 passed / 1 failed / 1 ignored；非 NEX-004 代码缺陷，已单独登记 `TST-002`；同集群同命令复跑 exit 0 = **586 passed / 0 failed / 1 ignored**（lib 556 + init_wallet 0 + server 11 + p0_production_validation 18 + doctest 1）；对齐 `9df6418` 后 Python `pytest --ignore=db/tests` = **163 passed / 0 failed**（日志 `C:\Users\32389\AppData\Local\Temp\opencode\nex004_align_20261224_205514\pytest_count.log`；对齐前 `05_pytest.log` 的 138 为 `1cb4269` 基线，不作 163 口径）。2026-12-24 Human 接受复跑证据用于继续审查；NEX-004 仍为 `FIXED_PENDING_REVIEW`，待 Human Review，不得标 VERIFIED/CLOSED；撤单后迟到成交的**预留二次释放仍 OPEN**，归 NEX-003 后续 pending/reserved 守恒接线。
+- **NEX-003 双轨生命周期 — 🔴 IN_PROGRESS（仅设计，业务代码零改动）**：现状 `TradeEvent.status` 从 `/data/trades` 透传后未被 `on_market_trade` 消费，`market_events` 又以 `trade_id` 单键去重，导致后续 CONFIRMED/FAILED 可被静默吞掉并按任意 status 直接入账。已识别旧 WAL checksum、PG `fills.status`、恢复 pending、StateSync 对账与 FAILED 撤单边界；核心 writer 已停止，未改 market_events/fill_wal/fill_records/risk_engine。下一步按 MASTER_TASKS 断点实施，不提前记 FIXED。
+- **P1-GAMMA-002（候选）— 🟠 OPEN：天气标签参数失效**：2026-12-18 真实 Gamma 请求中 `tag=weather` 与 `tag_slug=weather` 均 HTTP 200 但返回足球盘，`tag_id=84` 才返回天气盘；本地 `market_discovery/gamma_client.py:133-139` 正发送 `"tag": self.tag`。根因是请求过滤参数与当前 Gamma 契约不匹配，存在市场扫描拉错类别的风险；未改代码，待单独立项修复并补响应类别断言，禁止仅凭 HTTP 200 判查询正确。
+- **P1-AUTH-QUERY-001（候选）— 🟠 OPEN / 生产影响未验证**：本地 `state_sync.rs` / `market_events.rs` 将 `?query` 拼入 L2 HMAC `request_path`；官方 v2 SDK 对 `/balance-allowance`、`/data/trades` 均只签路径、query 单独传输。根因是历史签名口径与官方 SDK 不一致；NEX-002 未复用该模式，但既有 `/data/trades` / `/data/orders` 是否被服务端兼容尚未实测，未改既有认证代码，需另案只读验证后裁定。
+
+- **TST-002（候选，测试基础设施）— 🟠 OPEN / TODO（2026-12-24 新登记，未修复、未授权）**：新空集群并行应用 0006 迁移触发 CREATE ROLE app_role 竞态，导致 Rust 全量测试首跑假红
+  - **现象**：隔离 PG 16.16 新集群 `127.0.0.1:55433`、`TRADING_DATABASE_URL=postgres://postgres@127.0.0.1:55433/postgres`，首跑 exit 101（lib 557 run = 555 passed / 1 failed / 1 ignored），`condition_resolution.rs:342` unwrap 报 `SqlState(E23505) duplicate key ... pg_authid_rolname_index` / `Key (rolname)=(app_role) already exists` / `CREATE ROLE app_role NOLOGIN`；复跑 exit 0，586 passed / 0 failed / 1 ignored；与 NEX-004 `order_state.rs` 无关。
+  - **根因**：`db/migrations/0006_settlement_identity.up.sql:111-117` 非原子 check-then-create 建 cluster 全局 role；`fast/condition_resolution.rs:316-345` 使用模块内 `static SETUP`；`fast/resolution_producer.rs:274-284` 的 `schema_pool()` 不共享该锁；`fast/pg_test_support.rs:28-54` 的 `ensure_schema()` 仅进程内 `OnceCell` 仍未跨模块互斥。全新空集群无 role 时概率高，已有 role 复跑不触发。
+  - **影响/边界**：仅测试初始化竞态，不影响生产运行时代码；`db/migrations/README.md` 禁止修改已合入 migration，`CHECKSUMS.txt` 固定 0006，不得改 0006；最小修复方向为测试侧跨模块共享迁移锁或串行初始化，待单独立项授权。
+  - **证据**：`C:\Users\32389\AppData\Local\Temp\opencode\nex004_gate_20261224_203027\` 中 `04_cargo_test.log`（失败 L697-711）、`04_cargo_test.exit`（101）、`06_cargo_test_rerun.log`、`06_cargo_test_rerun.exit`（0）、`03_cargo_check.exit`（0）、`SUMMARY.md`、`env.txt`。
