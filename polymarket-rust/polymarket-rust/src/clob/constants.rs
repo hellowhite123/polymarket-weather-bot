@@ -29,6 +29,18 @@ pub struct ContractConfig {
     pub conditional_tokens: &'static str,
 }
 
+/// Polymarket Protocol V2 / NEX-002 合约地址（Polygon 主网；不改旧 MATIC_CONTRACTS / get_exchange_address）
+/// pUSD 抵押品（CollateralToken）
+pub const PUSD_ADDRESS: &str = "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB";
+/// CTF Exchange V2（Standard）
+pub const CTF_EXCHANGE_V2_ADDRESS: &str = "0xE111180000d2663C0091e4f400237545B87B996B";
+/// Neg Risk Exchange V2
+pub const NEG_RISK_EXCHANGE_V2_ADDRESS: &str = "0xe2222d279d744050d28e00520010520000310F59";
+/// ExchangeV3（Polymarket Protocol V2 统一路由）
+pub const EXCHANGE_V3_ADDRESS: &str = "0xe3333700cA9d93003F00f0F71f8515005F6c00Aa";
+/// PositionManager（ERC-1155 持仓账本）
+pub const POSITION_MANAGER_ADDRESS: &str = "0x006F54F7f9A22e0000CC2AB60031000000ae9fEF";
+
 /// Polygon (chainId=137) 合约地址
 pub const MATIC_CONTRACTS: ContractConfig = ContractConfig {
     exchange: "0x4bFb41d5B3570DeFd03C39a9A4D8dE6Bd8B8982E",

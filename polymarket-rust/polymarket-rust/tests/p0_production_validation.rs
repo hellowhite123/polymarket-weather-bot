@@ -18,3 +18,5 @@ mod trading_gate;
 mod fast_executor_init;
 #[path = "p0_production_validation/state_sync_startup.rs"]
 mod state_sync_startup;
+#[path = "p0_production_validation/preflight_allowance.rs"]
+mod preflight_allowance;

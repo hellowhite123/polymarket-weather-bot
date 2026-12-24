@@ -35,6 +35,8 @@ pub const GET_TRADES: &str = "/data/trades";
 
 // ===== 余额 =====
 pub const GET_BALANCE_ALLOWANCE: &str = "/balance-allowance";
+/// 仅用于人工修复指引文本；引擎不得调用该端点（D2 定稿）。
+pub const UPDATE_BALANCE_ALLOWANCE: &str = "/balance-allowance/update";
 
 // ===== 价格历史 =====
 pub const GET_PRICES_HISTORY: &str = "/prices-history";

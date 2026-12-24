@@ -25,6 +25,9 @@ use polymarket_rust::fast::fill_projection::FillProjectionRepo;
 use polymarket_rust::fast::fill_records::FillLedger;
 use polymarket_rust::fast::fill_wal::{FillWal, WalReplayReport};
 use polymarket_rust::fast::market_events::MarketEventPoller;
+use polymarket_rust::fast::preflight_allowance::{
+    enforce_allowance_preflight, AllowancePreflightConfig, ConditionalCachePolicy,
+};
 use polymarket_rust::fast::risk_engine::{BreachLevel, RiskConfig, RiskEngine};
 use polymarket_rust::fast::settlement_repo::SettlementRepo;
 use polymarket_rust::fast::startup_gate::{
@@ -388,6 +391,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 解锁钱包用于 StateSync L2 请求签名
     let wallet = wallet_mgr.unlock(&address, &password)?;
+
+    // NEX-002：production 启动前 allowance 双通道预检（fail-closed）。
+    // 非 production（Paper/Test）跳过并明确告警；production 不得静默跳过。
+    if deployment_env.is_production() {
+        let preflight_cfg = AllowancePreflightConfig {
+            chain_id,
+            clob_host: clob_host.clone(),
+            signature_type: clob_config.signature_type as u8,
+            funder_address: clob_config.funder_address.clone(),
+            wallet_address: address.clone(),
+            polygon_rpc_url: env::var("POLYGON_RPC_URL").ok(),
+            token_ids_raw: env::var("NEX_PREFLIGHT_TOKEN_IDS").ok(),
+            // Production 只能使用 Unverified（官方未明确 CONDITIONAL-V2 缓存阈值，不猜阈值）。
+            conditional_policy: ConditionalCachePolicy::Unverified,
+        };
+        match enforce_allowance_preflight(
+            &preflight_cfg,
+            &wallet,
+            &api_creds,
+            fe.clob_client().http_client(),
+            &trading_gate,
+        )
+        .await
+        {
+            Ok(report) => {
+                tracing::info!(
+                    "allowance 预检通过: owner={}, signature_type={}, spenders_checked={}, token_ids_checked={}",
+                    report.owner,
+                    report.signature_type,
+                    report.spenders_checked,
+                    report.token_ids_checked
+                );
+            }
+            Err(e) => {
+                // enforce_allowance_preflight 已在内部调用 trading_gate.halt("allowance_preflight: ...")，此处不重复 halt。
+                tracing::error!("allowance 预检失败（FAIL-CLOSED）: {e}");
+                return Err(format!("allowance 预检失败: {e}").into());
+            }
+        }
+    } else {
+        tracing::warn!(
+            "非 production 环境（{:?}）跳过 allowance 启动预检（NEX-002）；production 不可跳过",
+            deployment_env
+        );
+    }
 
     // 保存 FastExecutor
     service.set_fast_executor(Arc::new(fe));

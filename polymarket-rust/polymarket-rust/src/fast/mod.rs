@@ -39,6 +39,7 @@ pub mod nonce_manager;
 pub mod order_state;
 #[cfg(test)]
 pub mod pg_test_support;
+pub mod preflight_allowance;
 pub mod presign;
 pub mod resolution_producer;
 pub mod risk_engine;
