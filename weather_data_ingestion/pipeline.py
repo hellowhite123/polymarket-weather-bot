@@ -43,6 +43,11 @@ from .sources import BaseWeatherSource, CaiyunDataSource, ECMWFDataSource, JMADa
 
 logger = logging.getLogger(__name__)
 
+# 声明性兜底标识：不产生独立采集任务。其能力由 ECMWF/JMA 内部的 Open-Meteo
+# 回退路径承载（见 ecmwf_source._fetch_via_open_data / jma_source._fetch_via_fallback），
+# 按 N1 计划「不新造源类」执行。
+_DECLARATIVE_FALLBACK_SOURCES = frozenset({"open_meteo"})
+
 
 class IngestionPipeline:
     """
@@ -106,6 +111,44 @@ class IngestionPipeline:
             sources.append(JMADataSource(**common_kwargs))
         return sources
 
+    def _sources_for_city(self, location: Location) -> List[BaseWeatherSource]:
+        """按城市注册表路由该城市应采集的数据源（N1-2）。
+
+        - 从 ``sources_for(city)`` 取路由表；未知城市返回空 -> 不产生跨域必败任务。
+        - 仅返回「该城市路由表内」且「配置已启用」的源，杜绝北京打 NOAA / 纽约打彩云。
+        - ``open_meteo`` 为声明性兜底，不新建任务（复用 ECMWF/JMA 回退路径）。
+        - 注册表整体不可用（文件缺失/格式错误）时降级为「全启用源」旧行为，
+          避免配置缺失导致整条管线静默停产。
+        """
+        try:
+            from strategy_engine.city_registry import sources_for
+            routed_names = sources_for(location.name)
+        except (ImportError, OSError, ValueError) as exc:
+            logger.warning(
+                "[%s] 城市注册表不可用（%s），降级为全启用源", location.name, exc
+            )
+            return list(self._sources)
+
+        selected: List[BaseWeatherSource] = []
+        for name in routed_names:
+            if name in _DECLARATIVE_FALLBACK_SOURCES:
+                continue
+            for source in self._sources:
+                if source.SOURCE_NAME == name:
+                    selected.append(source)
+                    break
+            else:
+                logger.debug(
+                    "[%s] 路由源 %r 未在启用源中构建（配置未开启），跳过",
+                    location.name, name,
+                )
+        if not selected:
+            logger.debug(
+                "[%s] 路由后无可用采集源（路由表=%s），本城不产生任务",
+                location.name, routed_names,
+            )
+        return selected
+
     # ------------------------------------------------------------------
     # 核心运行
     # ------------------------------------------------------------------
@@ -127,16 +170,19 @@ class IngestionPipeline:
         """
         await self._init()
         locations = locations or self.config.locations
-        logger.info(
-            "管线启动: %d 个城市 × %d 个数据源 = %d 个采集任务",
-            len(locations), len(self._sources), len(locations) * len(self._sources),
-        )
 
-        # 构建所有 城市×数据源 任务
+        # 构建采集任务：按城市地域路由选源（N1-2），替代「全源 × 全城」笛卡尔积
         tasks = []
-        for source in self._sources:
-            for loc in locations:
+        routed_count = 0
+        for loc in locations:
+            for source in self._sources_for_city(loc):
                 tasks.append(self._fetch_and_clean(source, loc))
+                routed_count += 1
+
+        logger.info(
+            "管线启动: %d 个城市, 地域路由 %d 个采集任务（启用源 %d 个）",
+            len(locations), routed_count, len(self._sources),
+        )
 
         # 并发执行
         results = await asyncio.gather(*tasks, return_exceptions=True)

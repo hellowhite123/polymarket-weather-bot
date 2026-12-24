@@ -17,7 +17,7 @@ import logging
 from typing import Awaitable, Callable, List, Optional
 
 from .gamma_client import GammaClient
-from .models import MarketInfo
+from .models import MarketInfo, normalize_location
 from .registry import MarketRegistry, DEFAULT_REGISTRY_PATH
 
 logger = logging.getLogger(__name__)
@@ -36,6 +36,7 @@ class MarketScanner:
         registry_path: 注册表存储路径。
         client: 自定义 GammaClient（注入 mock/真实模式）。
         graceful_delay: 扫描失败后的退避等待（秒），避免失败时忙轮询。
+        whitelist: 城市白名单（归一化集合）；None = 从城市注册表 enabled 城市读取（N1-3）。
     """
 
     def __init__(
@@ -44,23 +45,66 @@ class MarketScanner:
         registry_path: str = DEFAULT_REGISTRY_PATH,
         client: Optional[GammaClient] = None,
         graceful_delay: float = 5.0,
+        whitelist: Optional[set] = None,
     ):
         self.interval = interval_seconds
         self.registry = MarketRegistry(registry_path)
         self.client = client or GammaClient()
         self.graceful_delay = graceful_delay
+        self._whitelist_override = whitelist
         self._running = False
         self._stop_event: Optional[asyncio.Event] = None
         self.scan_count = 0
         self.total_new_markets = 0
+
+    @staticmethod
+    def _load_whitelist() -> set:
+        """从城市注册表读取 enabled 城市的归一化名集合（N1-3）。
+
+        读取失败（文件缺失/格式错误/模块不可用）时返回空集合，
+        由 scan_once 按 fail-safe 放行全部，避免配置缺失导致全静默。
+        """
+        try:
+            from strategy_engine.city_registry import enabled_location_names_normalized
+            return set(enabled_location_names_normalized())
+        except (ImportError, OSError, ValueError) as exc:
+            logger.warning("城市白名单加载失败: %s", exc)
+            return set()
+
+    def _whitelist(self) -> set:
+        return (
+            set(self._whitelist_override)
+            if self._whitelist_override is not None
+            else self._load_whitelist()
+        )
+
+    def _filter_by_whitelist(self, markets: List[MarketInfo]) -> List[MarketInfo]:
+        """按城市白名单过滤（N1-3）：在 registry 去重前调用。
+
+        - 白名单为空：fail-safe 记 warning 并放行全部；
+        - 非白名单城市：记 debug（跳过非白名单城市: X），不进 registry、不触发回调。
+        """
+        whitelist = self._whitelist()
+        if not whitelist:
+            logger.warning("城市白名单为空，fail-safe 放行全部 %d 个天气盘", len(markets))
+            return list(markets)
+        kept: List[MarketInfo] = []
+        for market in markets:
+            norm = normalize_location(market.location or "")
+            if norm in whitelist:
+                kept.append(market)
+            else:
+                logger.debug("跳过非白名单城市: %s（归一化=%s）", market.location or "", norm)
+        return kept
 
     # ----------------------------------------------------------------
     # 单次扫描
     # ----------------------------------------------------------------
 
     async def scan_once(self) -> List[MarketInfo]:
-        """执行一次完整扫描：拉取 -> 去重 -> 返回新盘列表。"""
+        """执行一次完整扫描：拉取 -> 白名单过滤 -> 去重 -> 返回新盘列表。"""
         scanned = await self.client.fetch_weather_markets()
+        scanned = self._filter_by_whitelist(scanned)
         new_markets = self.registry.diff(scanned)
         self.scan_count += 1
         self.total_new_markets += len(new_markets)

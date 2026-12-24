@@ -5,6 +5,7 @@
   2. GammaClient mock: 数据生成 / 逐轮新增
   3. MarketRegistry: 增量去重 / first_seen / 持久化
   4. MarketScanner: 单次扫描发现新盘 / 二次扫描无新盘 / 常驻循环节流
+  4b. N1-3 白名单: 内/外城市 / 空白名单 fail-safe / 默认取自注册表 / 注册城市提取
 """
 
 from __future__ import annotations
@@ -354,6 +355,7 @@ async def _run_scanner_twice():
         client = GammaClient(force_mock=True, mock_seed=7)
         scanner = MarketScanner(
             interval_seconds=600, registry_path=path, client=client,
+            whitelist=set(),  # N1-3: 空集合 fail-safe 放行全部，保持本用例原有语义
         )
         new1 = await scanner.scan_once()
         new2 = await scanner.scan_once()
@@ -376,6 +378,7 @@ def test_scanner():
             client = GammaClient(force_mock=True, mock_seed=1)
             scanner = MarketScanner(
                 interval_seconds=0.05, registry_path=path, client=client,
+                whitelist=set(),  # N1-3: 空集合 fail-safe 放行全部，保持本用例原有语义
             )
             seen = []
 
@@ -392,6 +395,88 @@ def test_scanner():
     check("常驻循环运行多轮", scanner2.scan_count >= 2, f"scan={scanner2.scan_count}")
     check("回调触发新盘", len(seen) >= 6, f"seen={len(seen)}")
     check("stop 后循环退出", not scanner2.is_running)
+
+
+# ----------------------------------------------------------------
+# 4b. N1-3 城市白名单过滤
+# ----------------------------------------------------------------
+
+class _StaticClient:
+    """固定返回给定天气盘的测试替身，避免依赖 mock 随机轮次。"""
+
+    def __init__(self, markets):
+        self._markets = list(markets)
+
+    async def fetch_weather_markets(self):
+        return list(self._markets)
+
+
+def _mk_market(city: str, cid: str) -> MarketInfo:
+    """显式指定 location，隔离 extract_location 与本用例要测的过滤逻辑。"""
+    return MarketInfo(
+        condition_id=cid, yes_token_id=f"{cid}-yes", no_token_id=f"{cid}-no",
+        question=f"Will it rain in {city} on 08-11?",
+        end_date_utc=9999999999.0, location=city,
+    )
+
+
+_WHITELIST_MARKETS = [
+    _mk_market("Beijing", "in-cn"),
+    _mk_market("New York", "in-us"),
+    _mk_market("Berlin", "out-eu"),
+    _mk_market("Houston", "out-us"),
+]
+
+
+def _scan_with(whitelist):
+    with tempfile.TemporaryDirectory() as tmp:
+        scanner = MarketScanner(
+            registry_path=os.path.join(tmp, "registry.json"),
+            client=_StaticClient(_WHITELIST_MARKETS),
+            whitelist=whitelist,
+        )
+        new = asyncio.run(scanner.scan_once())
+        return new, scanner.registry
+
+
+def test_whitelist_keeps_only_allowed_cities():
+    print("\n== 4b. 白名单内/外城市 ==")
+    new, registry = _scan_with({"beijing", "newyork"})
+    # scan_once 返回值即后续回调的输入：白名单外盘不得触发回调
+    assert {m.condition_id for m in new} == {"in-cn", "in-us"}
+    assert {m.location for m in new} == {"Beijing", "New York"}
+    assert registry.count() == 2
+    assert "out-eu" not in registry._markets
+    assert "out-us" not in registry._markets
+    check("白名单内 2 城放行、外 2 城过滤", registry.count() == 2)
+
+
+def test_whitelist_empty_failsafe_allows_all():
+    print("\n== 4b. 空白名单 fail-safe ==")
+    new, registry = _scan_with(set())
+    assert {m.condition_id for m in new} == {"in-cn", "in-us", "out-eu", "out-us"}
+    assert registry.count() == 4
+    check("空白名单放行全部 4 个盘", len(new) == 4)
+
+
+def test_whitelist_default_from_city_registry():
+    print("\n== 4b. 默认白名单来自注册表 ==")
+    new, registry = _scan_with(None)
+    ids = {m.condition_id for m in new}
+    assert "in-cn" in ids and "in-us" in ids  # Beijing / New York = enabled
+    assert "out-eu" not in ids                 # Berlin 未注册
+    assert "out-us" not in ids                 # Houston 未注册 enabled
+    assert registry.count() == 2
+    check("默认白名单按 enabled 城市过滤", registry.count() == 2)
+
+
+def test_extract_location_registry_cities():
+    print("\n== 4b. extract_location 覆盖注册城市 ==")
+    for city in ("Shanghai", "Beijing", "Shenzhen", "Seoul", "Tokyo",
+                 "Singapore", "London", "Hong Kong", "San Francisco"):
+        got = extract_location(f"Will it rain in {city} on 08-11?")
+        assert got == city, f"{city} -> {got}"
+    check("注册表中国/亚太/长名城市可被提取", True)
 
 
 # ----------------------------------------------------------------
@@ -571,6 +656,10 @@ def main():
     test_p0_gamma_001()
     test_registry()
     test_scanner()
+    test_whitelist_keeps_only_allowed_cities()
+    test_whitelist_empty_failsafe_allows_all()
+    test_whitelist_default_from_city_registry()
+    test_extract_location_registry_cities()
     test_cli()
     test_market_snapshot()
     test_pipeline_registry()

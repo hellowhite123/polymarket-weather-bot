@@ -263,9 +263,14 @@ class MarketInfo:
         return isinstance(other, MarketInfo) and self.condition_id == other.condition_id
 
 
-def extract_location(question: str) -> str:
-    """从问题文本粗略提取城市名（英文大写词 / 已知城市库匹配）。"""
-    # 常见气象城市库（Polymarket 天气盘覆盖的主要城市）
+def _known_cities() -> List[str]:
+    """已知城市库：历史 25 美国城 + 注册表 15 城（N1-3）。
+
+    注册表（config/cities.json）为单一权威源；动态并入其全部城市名，
+    保证中国/亚太城市（Shanghai/Beijing/Seoul/Tokyo/Hong Kong 等）能被
+    extract_location 命中，否则白名单归一化管理匹配不到（返回 Unknown）。
+    注册表不可用或读取失败时退回静态库，不影响市场发现主流程。
+    """
     known = [
         "New York", "Chicago", "Miami", "Houston", "Denver", "Seattle",
         "Boston", "Phoenix", "Minneapolis", "Atlanta", "Dallas", "San Francisco",
@@ -273,8 +278,22 @@ def extract_location(question: str) -> str:
         "Detroit", "Kansas City", "Nashville", "Memphis", "New Orleans",
         "Salt Lake City", "San Diego", "Austin",
     ]
-    for city in known:
-        if city.lower() in question.lower():
+    try:
+        from strategy_engine.city_registry import all_city_names
+        for name in all_city_names():
+            if name not in known:
+                known.append(name)
+    except (ImportError, OSError, ValueError):
+        pass
+    # 长名优先匹配，避免 "New York" 被 "York" 之类前缀截断（当前库无此冲突，防御性）
+    return sorted(known, key=len, reverse=True)
+
+
+def extract_location(question: str) -> str:
+    """从问题文本粗略提取城市名（英文大写词 / 已知城市库匹配）。"""
+    lowered = question.lower()
+    for city in _known_cities():
+        if city.lower() in lowered:
             return city
     # 兜底: 取第一个大写单词
     for word in question.split():

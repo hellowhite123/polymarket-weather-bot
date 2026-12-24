@@ -67,6 +67,40 @@ class Location:
         return f"{self.name}({self.lat:.4f},{self.lon:.4f})"
 
 
+# 注册表不可用时的兜底（N1-1 前的历史默认），保证 load_config() 永不因配置缺失而崩。
+_FALLBACK_LOCATIONS = (
+    Location(name="New York", lat=40.7128, lon=-74.0060, timezone="America/New_York"),
+    Location(name="Beijing", lat=39.9042, lon=116.4074, timezone="Asia/Shanghai"),
+)
+
+
+def default_enabled_locations() -> List[Location]:
+    """默认目标城市 = 城市注册表 enabled 城市（N1-2，单一权威源）。
+
+    - 注册表读取失败（文件缺失 / 格式错误）时记 warning 并回退历史默认，
+      保证 ``load_config()`` 在裸环境仍可用；
+    - Tier-2（enabled=false）不进入默认采集集。
+    """
+    import logging
+
+    try:
+        from strategy_engine.city_registry import enabled_cities
+        cities = enabled_cities()
+        if cities:
+            return [
+                Location(name=c.name, lat=c.lat, lon=c.lon, timezone=c.timezone)
+                for c in cities
+            ]
+        logging.getLogger(__name__).warning(
+            "城市注册表无 enabled 城市，回退历史默认城市集"
+        )
+    except (ImportError, OSError, ValueError) as exc:
+        logging.getLogger(__name__).warning(
+            "城市注册表不可用（%s），回退历史默认城市集", exc
+        )
+    return list(_FALLBACK_LOCATIONS)
+
+
 @dataclass
 class PipelineConfig:
     """数据接入管线的运行配置。"""
@@ -93,11 +127,7 @@ class PipelineConfig:
 
     def __post_init__(self) -> None:
         if not self.locations:
-            # 默认目标城市：纽约（Polymarket 天气市场最活跃城市）+ 北京
-            self.locations = [
-                Location(name="New York", lat=40.7128, lon=-74.0060, timezone="America/New_York"),
-                Location(name="Beijing", lat=39.9042, lon=116.4074, timezone="Asia/Shanghai"),
-            ]
+            self.locations = default_enabled_locations()
 
     @property
     def active_sources(self) -> List[str]:
