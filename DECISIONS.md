@@ -224,3 +224,4 @@ ctf      = 0x4D97DCd97eC945f40cF65F87097ACe5EA0476045
 - **Approved**：D1～D4 为 2026-12-16 Human 裁决；2026-12-18 Human 批准正式入册及上述窄授权。
 - **NEX-002/003 实施细化（2026-12-18，Human“按推荐继续”）**：NEX-002 使用 `NEX_PREFLIGHT_TOKEN_IDS` 提供逐 token 的 V2 `CONDITIONAL-V2` 缓存检查，Production 缺失或无法验证即 Halt；NEX-003 的 FAILED 仅自动撤销 `trade.order_id` 对应且仍活动的本方订单，远端确认后才改本地状态，失败即 Halt，禁止 `cancel_all` 扩大范围；额外允许修改 `fast/state_sync.rs` 以读取并透传真实 trade.status，禁止恢复时伪造 MATCHED。所有外部撤单仅以 mock 测试，不在本环境执行真实资金操作。
 - **边界**：`LIVE = NO-GO` 不变；不产生任何 `VERIFIED` / `CLOSED`，不解除既有资金、风控、迁移、复审或推送门禁。
+- **NEX-004 合入/状态补充（2026-12-24，Human 确认，优先于 2026-12-18 初始边界）**：Human 接受 WorkBuddy 独立 review（APPROVE WITH COMMENTS，无阻塞）并授权仅将 NEX-004（`fast/order_state.rs`）以 worktree 提交 `3b1131a` 合入本地 `feature/trading-database`（ff-only，线性历史）；仍不 push，不合入 NEX-002/003，不改变 `LIVE = NO-GO`；NEX-004 终态倒退子项记 VERIFIED（Verified By：WorkBuddy 独立 review + Human 接受，2026-12-24），不标 CLOSED；P1-RISK-015 因预留二次释放仍 OPEN 保持 PARTIAL。
