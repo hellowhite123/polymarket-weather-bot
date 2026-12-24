@@ -52,3 +52,9 @@ Thumbs.db
 # ── 临时 diff / 误建命令产物 ──
 *.diff
 /how --stat *
+
+# BEGIN oh-my-opencode-slim worktrees
+.slim/worktrees/
+.slim/worktrees.json
+# END oh-my-opencode-slim worktrees
+.slim/deepwork/
