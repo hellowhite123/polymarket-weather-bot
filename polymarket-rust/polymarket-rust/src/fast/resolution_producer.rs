@@ -210,7 +210,7 @@ pub async fn ingest_once<S: ResolutionSource>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fast::pg_test_support::{dsn, migrations_dir};
+    use crate::fast::pg_test_support::{acquire_migration_lock, dsn, migrations_dir};
 
     const CID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -255,8 +255,8 @@ mod tests {
     async fn schema_pool() -> Option<(Pool, String)> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-        let _guard = SETUP.lock().await;
+        // 0006 含 CREATE ROLE；统一使用测试侧共享迁移锁（只包 setup）。
+        let _migration_guard = acquire_migration_lock().await;
         let base = dsn()?;
         let schema = format!("t11_prod_{}", SEQ.fetch_add(1, Ordering::Relaxed));
         let (client, conn) = tokio_postgres::connect(&base, tokio_postgres::NoTls)

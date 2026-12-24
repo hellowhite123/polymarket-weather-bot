@@ -24,10 +24,34 @@ pub(crate) fn migrations_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../db/migrations")
 }
 
-/// 初始化一次：重置 public schema 并应用 0001~0004。
+/// 测试迁移全局锁：串行化所有会重放含 0006 migration 的测试 setup。
+///
+/// 0006 中的 `IF NOT EXISTS ... CREATE ROLE app_role` 非原子，且 role 属于
+/// cluster 全局；多个测试模块并行在各自 schema 上重放 0006 会在同一集群上
+/// 竞争创建 `app_role`（`duplicate key` / catalog `tuple concurrently updated`）。
+/// 因此所有会重放 0001~0006 的测试 setup 路径都必须先获取本锁。
+///
+/// 约定：
+/// - 只包 setup（建 schema / 重放 migration），不要把测试主体放进临界区；
+/// - 不得持锁调用 `ensure_schema()` 或重复调用 `acquire_migration_lock()`
+///   （`tokio::sync::Mutex` 不可重入，会导致死锁）；
+/// - 必须绑定为命名变量（如 `let _migration_guard = acquire_migration_lock().await;`），
+///   不能写 `let _ = ...`，否则 guard 立即释放、锁形同虚设。
+static MIGRATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// 获取跨模块共享的测试迁移锁；返回的 guard 在 drop 时释放。
+pub(crate) async fn acquire_migration_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    MIGRATION_LOCK.lock().await
+}
+
+/// 初始化一次：重置 public schema 并应用 0001~0007。
+///
+/// `OnceCell` 只串行化同一进程内对 public schema 的初始化；独立 schema 的
+/// 测试 setup 仍会与之并发，因此在初始化闭包内先持有共享迁移锁。
 pub async fn ensure_schema(pool: &Pool) {
     static INIT: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
     INIT.get_or_init(|| async {
+        let _migration_guard = acquire_migration_lock().await;
         let client = pool.get().await.expect("get pg client for schema init");
         client
             .batch_execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
@@ -66,6 +90,9 @@ mod t11_schema_tests {
         let Some(dsn) = dsn() else {
             panic!("T-11 0006 迁移测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
         };
+        // 本测试在隔离 schema 上重放 0006（含 CREATE ROLE app_role），
+        // 与 ensure_schema 及其他模块的独立 schema setup 共用同一把迁移锁。
+        let _migration_guard = acquire_migration_lock().await;
         let repo = crate::fast::settlement_repo::SettlementRepo::from_conn_str(&dsn, 1)
             .expect("build repo pool");
         let client = repo.pool().get().await.unwrap();
@@ -170,5 +197,25 @@ mod t11_schema_tests {
             .batch_execute("SET search_path TO public; DROP SCHEMA IF EXISTS t11_test CASCADE;")
             .await
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod migration_lock_tests {
+    use super::*;
+
+    /// 确定性验证：同一时刻只允许一个持有者；drop 后可以重新获取。
+    #[tokio::test]
+    async fn migration_lock_is_mutually_exclusive() {
+        let guard = acquire_migration_lock().await;
+        assert!(
+            MIGRATION_LOCK.try_lock().is_err(),
+            "持有迁移锁期间不得再次获取"
+        );
+        drop(guard);
+        assert!(
+            MIGRATION_LOCK.try_lock().is_ok(),
+            "释放迁移锁后应可重新获取"
+        );
     }
 }

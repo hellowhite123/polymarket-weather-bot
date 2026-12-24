@@ -1696,7 +1696,7 @@ fn to_ts(secs: u64) -> Result<DateTime<Utc>, SettlementRepoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fast::pg_test_support::{dsn, ensure_schema};
+    use crate::fast::pg_test_support::{acquire_migration_lock, dsn, ensure_schema};
 
     async fn test_repo() -> Option<SettlementRepo> {
         // T-21 / RUST-SKIP-001：缺失 PG 时 panic，不返回 None 静默跳过。
@@ -3010,8 +3010,8 @@ mod tests {
     async fn identity_fixture() -> Option<(tokio_postgres::Client, SettlementRepo, String)> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-        let _guard = SETUP.lock().await;
+        // 0006 含 CREATE ROLE；统一使用测试侧共享迁移锁（只包 setup）。
+        let _migration_guard = acquire_migration_lock().await;
 
         let base = dsn()?;
         let schema = format!("t11_id_{}", SEQ.fetch_add(1, Ordering::Relaxed));

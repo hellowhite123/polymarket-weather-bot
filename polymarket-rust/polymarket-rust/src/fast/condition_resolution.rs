@@ -285,7 +285,7 @@ pub async fn finalize(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fast::pg_test_support::{dsn, migrations_dir};
+    use crate::fast::pg_test_support::{acquire_migration_lock, dsn, migrations_dir};
 
     fn ev(cid: &str, wid: &str, tx_hash: &str) -> ResolutionEvidence {
         ResolutionEvidence {
@@ -313,9 +313,9 @@ mod tests {
     async fn schema_client() -> Option<(tokio_postgres::Client, String)> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        // 0006 含 CREATE ROLE；并行迁移会触发 catalog "tuple concurrently updated"。
-        static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-        let _setup = SETUP.lock().await;
+        // 0006 含 CREATE ROLE；跨模块并行重放会触发角色创建竞态，
+        // 统一使用测试侧共享迁移锁（只包 setup，guard 随本函数返回释放）。
+        let _migration_guard = acquire_migration_lock().await;
         let schema = format!("t11_cr_{}", SEQ.fetch_add(1, Ordering::Relaxed));
         let dsn = dsn()?;
         let (client, connection) = tokio_postgres::connect(&dsn, tokio_postgres::NoTls)
