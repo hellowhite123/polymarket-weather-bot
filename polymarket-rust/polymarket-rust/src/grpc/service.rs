@@ -26,7 +26,7 @@ use crate::fast::order_state::OrderStore;
 use crate::fast::risk_engine::{BreachLevel, RiskEngine, TradeRiskOutcome};
 use crate::fast::settlement_repo::{
     CommitOutcome, SettlementCommitRequest, SettlementRepo, SettlementRepoError, SettlementStatus,
-    TradeFailedReversalAudit,
+    TradeFailedReversalAudit, TradeFailedReversalBackfill,
 };
 use crate::fast::state_sync::{InDoubtOrder, InDoubtResolution, RecoveryAction, RecoveryPlan};
 use crate::fast::trade_lifecycle::{parse_trade_status, TradeStatus};
@@ -1476,6 +1476,7 @@ impl ExecutionServiceImpl {
             action,
             freed_size,
             freed_notional,
+            source: "live",
         };
         let Some(repo) = self.settlement_repo.as_ref() else {
             tracing::warn!(
@@ -1489,6 +1490,50 @@ impl ExecutionServiceImpl {
         if let Err(e) = repo.record_trade_failed_reversal(&audit).await {
             let detail = format!(
                 "FAILED 审计写入失败 trade_id={} order_id={} outcome={outcome}: {e}",
+                trade.trade_id, trade.order_id
+            );
+            tracing::error!("on_market_trade: {detail}（FAIL-CLOSED）");
+            let durability = self.halt_persisted(&detail).await;
+            if matches!(durability, HaltDurability::MemoryOnly(_)) {
+                tracing::error!(
+                    "on_market_trade: durable Halt 未落库（{:?}）；进入进程级致命关闭流程（DEC-0007）",
+                    durability
+                );
+                self.trigger_fatal(&trade.trade_id, &detail);
+            }
+            return false;
+        }
+        true
+    }
+
+    /// NEX-003 D6-B follow-up：FAILED `Duplicate` 重投时不发告警，但幂等补写缺失审计。
+    ///
+    /// 覆盖“WAL/ledger/风控/撤单已成功、审计行未落库即崩溃”或“审计失败后重投”的窗口：
+    /// 审计行缺失 → 写 1 行 `source='duplicate_backfill'`；已存在 → no-op。
+    /// 补写 DB 失败按既有 fail-closed 模式 Halt（MemoryOnly 时触发 fatal），返回 `false`。
+    async fn backfill_failed_reversal_audit_on_duplicate(
+        &self,
+        account_id: &str,
+        trade: &TradeEvent,
+    ) -> bool {
+        let Some(repo) = self.settlement_repo.as_ref() else {
+            return true;
+        };
+        let audit = TradeFailedReversalBackfill {
+            account_id,
+            trade_id: &trade.trade_id,
+            order_id: &trade.order_id,
+            token_id: &trade.token_id,
+            side: &trade.side,
+            size: trade.size,
+            outcome: "duplicate_backfill",
+            status: "failed",
+            action: "audit_missing_backfilled",
+            source: "duplicate_backfill",
+        };
+        if let Err(e) = repo.backfill_trade_failed_reversal(&audit).await {
+            let detail = format!(
+                "FAILED 重复事件审计补写失败 trade_id={} order_id={}: {e}",
                 trade.trade_id, trade.order_id
             );
             tracing::error!("on_market_trade: {detail}（FAIL-CLOSED）");
@@ -2069,20 +2114,14 @@ impl ExecutionServiceImpl {
                     Ok(FailOutcome::Duplicate) => {
                         if let Some(re) = self.risk_engine.as_ref() {
                             match re.on_trade_failed(&trade.trade_id, &trade.token_id) {
-                                Ok(TradeRiskOutcome::Duplicate) => {
-                                    tracing::debug!(
-                                        "on_market_trade: FAILED 重复 trade_id={} 已处理，跳过",
-                                        trade.trade_id
-                                    );
-                                    TradeProcessOutcome::Duplicate
-                                }
+                                Ok(TradeRiskOutcome::Duplicate) => {}
                                 Ok(other) => {
                                     let detail = format!(
                                         "FAILED 重复事件风控结果不一致 trade_id={} order_id={}: ledger=Duplicate risk={other:?}",
                                         trade.trade_id, trade.order_id
                                     );
                                     self.halt_trade_fail_closed(&detail).await;
-                                    TradeProcessOutcome::FailedClosed
+                                    return TradeProcessOutcome::FailedClosed;
                                 }
                                 Err(e) => {
                                     let detail = format!(
@@ -2090,16 +2129,23 @@ impl ExecutionServiceImpl {
                                         trade.trade_id, trade.order_id
                                     );
                                     self.halt_trade_fail_closed(&detail).await;
-                                    TradeProcessOutcome::FailedClosed
+                                    return TradeProcessOutcome::FailedClosed;
                                 }
                             }
-                        } else {
-                            tracing::debug!(
-                                "on_market_trade: FAILED 重复 trade_id={} 已处理，跳过",
-                                trade.trade_id
-                            );
-                            TradeProcessOutcome::Duplicate
                         }
+                        tracing::debug!(
+                            "on_market_trade: FAILED 重复 trade_id={} 已处理，跳过告警/账务",
+                            trade.trade_id
+                        );
+                        // NEX-003 D6-B follow-up：重投不重复告警，但若上次审计未落库则幂等补写；
+                        // 补写失败 fail-closed（不返回 Duplicate）。
+                        if !self
+                            .backfill_failed_reversal_audit_on_duplicate(&account_id, trade)
+                            .await
+                        {
+                            return TradeProcessOutcome::FailedClosed;
+                        }
+                        TradeProcessOutcome::Duplicate
                     }
                     Err(e) => {
                         let detail = format!(
@@ -7861,6 +7907,123 @@ mod tests {
         assert!(
             event.reason.contains("FAILED 审计写入失败"),
             "fatal reason 应可追溯审计失败: {}",
+            event.reason
+        );
+    }
+
+    /// NEX-003 D6-B follow-up：审计行因崩溃/失败缺失后，重复 FAILED 重投不重复告警，
+    /// 但幂等补写恰好 1 行（`source='duplicate_backfill'`）；再次重投不重复写。
+    #[tokio::test]
+    async fn test_failed_duplicate_after_audit_removed_backfills_exactly_one_row() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let repo = repo_for_tests().expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
+
+        let account = "acct-nex003-audit-heal";
+        let trade_id = "tr-nex003-audit-heal";
+        let order_id = "ex-nex003-audit-heal";
+        let token = "tok-nex003-audit-heal";
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.wallet_address = account.into();
+        service.set_settlement_repo(repo.clone());
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig::default())));
+        service.trading_gate.set_state(TradingGateState::Ready);
+
+        let matched = lifecycle_trade(trade_id, order_id, token, "BUY", 0.5, 4.0, "MATCHED");
+        service.on_market_trade(&matched).await;
+        let failed = lifecycle_trade(trade_id, order_id, token, "BUY", 0.5, 4.0, "FAILED");
+        service.on_market_trade(&failed).await;
+        let rows = failed_audit_rows(&repo, trade_id).await;
+        assert_eq!(rows.len(), 1);
+        let payload: serde_json::Value =
+            serde_json::from_str(&rows[0].get::<_, String>("payload")).unwrap();
+        assert_eq!(payload["source"].as_str(), Some("live"));
+
+        // 模拟“ledger/risk/cancel 成功但审计未落库即崩溃”
+        let client = repo.pool().get().await.unwrap();
+        client
+            .execute(
+                "DELETE FROM system_events
+                  WHERE component = 'fill_lifecycle'
+                    AND event_type = 'trade_failed_reversal'
+                    AND payload->>'account_id' = $1
+                    AND payload->>'trade_id' = $2",
+                &[&account, &trade_id],
+            )
+            .await
+            .unwrap();
+        assert!(failed_audit_rows(&repo, trade_id).await.is_empty());
+
+        // 重投命中 Duplicate：不 Halt，幂等补写 1 行（不重复告警）
+        service.on_market_trade(&failed).await;
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+        assert!(!service.fatal_pending());
+        assert!(service.fill_ledger().has_failed(trade_id));
+        let rows = failed_audit_rows(&repo, trade_id).await;
+        assert_eq!(rows.len(), 1, "缺失审计必须恢复且恰好 1 行");
+        let payload: serde_json::Value =
+            serde_json::from_str(&rows[0].get::<_, String>("payload")).unwrap();
+        assert_eq!(payload["account_id"].as_str(), Some(account));
+        assert_eq!(payload["trade_id"].as_str(), Some(trade_id));
+        assert_eq!(payload["order_id"].as_str(), Some(order_id));
+        assert_eq!(payload["token_id"].as_str(), Some(token));
+        assert_eq!(payload["side"].as_str(), Some("BUY"));
+        assert_eq!(payload["size"].as_f64(), Some(4.0));
+        assert_eq!(payload["status"].as_str(), Some("failed"));
+        assert_eq!(payload["outcome"].as_str(), Some("duplicate_backfill"));
+        assert_eq!(payload["action"].as_str(), Some("audit_missing_backfilled"));
+        assert_eq!(payload["source"].as_str(), Some("duplicate_backfill"));
+        assert!(payload["freed_size"].is_null());
+        assert!(payload["freed_notional"].is_null());
+
+        // 第三次重投：审计行已存在 → no-op，仍只有 1 行且不 Halt
+        service.on_market_trade(&failed).await;
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+        assert!(!service.fatal_pending());
+        assert_eq!(failed_audit_rows(&repo, trade_id).await.len(), 1);
+    }
+
+    /// NEX-003 D6-B follow-up：重复 FAILED 补写审计失败同样 fail-closed（Halt + fatal）。
+    #[tokio::test]
+    async fn test_failed_duplicate_backfill_write_failure_halts_and_triggers_fatal() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let repo = Arc::new(
+            SettlementRepo::from_conn_str(
+                "host=127.0.0.1 port=1 user=postgres dbname=postgres connect_timeout=1",
+                1,
+            )
+            .unwrap(),
+        );
+        let trade_id = "tr-nex003-audit-heal-down";
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.wallet_address = "acct-nex003-audit-heal-down".into();
+        service.set_settlement_repo(repo);
+        service.trading_gate.set_state(TradingGateState::Ready);
+        // 模拟 ledger 已首见 FAILED 但审计未落库（无风险引擎 → Duplicate 分支直接走补写）
+        assert!(matches!(
+            service.fill_ledger().fail(trade_id),
+            Ok(crate::fast::fill_records::FailOutcome::FirstSeen)
+        ));
+
+        let failed = lifecycle_trade(
+            trade_id,
+            "ex-nex003-audit-heal-down",
+            "tok-nex003-audit-heal-down",
+            "BUY",
+            0.5,
+            2.0,
+            "FAILED",
+        );
+        service.on_market_trade(&failed).await;
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        assert!(service.fatal_pending());
+        let event = service.fatal_shutdown().snapshot().expect("fatal 事件");
+        assert_eq!(event.trade_id, trade_id);
+        assert!(
+            event.reason.contains("FAILED 重复事件审计补写失败"),
+            "fatal reason 应可追溯补写失败: {}",
             event.reason
         );
     }

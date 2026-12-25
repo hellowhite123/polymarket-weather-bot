@@ -19,10 +19,11 @@ use crate::fast::fill_identity::{
     PRICE_SCALE, SIZE_SCALE,
 };
 use crate::fast::fill_records::compute_pnl;
-use crate::fast::fill_wal::{sha256_hex, FillFact};
+use crate::fast::fill_wal::{sha256_hex, FillFact, LifecycleWalReplayReport};
 use crate::fast::settlement_identity::{
     derive_settlement_id, normalize_condition_id, normalize_winning_asset_id,
 };
+use crate::fast::trade_lifecycle::TradeStatus;
 
 pub const PLATFORM: &str = "polymarket";
 
@@ -95,6 +96,26 @@ pub struct TradeFailedReversalAudit<'a> {
     pub action: &'a str,
     pub freed_size: f64,
     pub freed_notional: f64,
+    /// 来源标记：`live`（实时路径）/ `duplicate_backfill`（重复 FAILED 补写）/ `replay`（启动回放）。
+    pub source: &'a str,
+}
+
+/// NEX-003 D6-B follow-up：重复 FAILED 重投发现审计行缺失时的幂等补写载荷。
+///
+/// 事件本身携带完整成交字段，但原始冲销额（`freed_size` / `freed_notional`）已不可知，
+/// 补写时写 JSON `null`（不伪造 0）；`source='duplicate_backfill'` 明确区分。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TradeFailedReversalBackfill<'a> {
+    pub account_id: &'a str,
+    pub trade_id: &'a str,
+    pub order_id: &'a str,
+    pub token_id: &'a str,
+    pub side: &'a str,
+    pub size: f64,
+    pub outcome: &'a str,
+    pub status: &'a str,
+    pub action: &'a str,
+    pub source: &'a str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -749,52 +770,181 @@ impl SettlementRepo {
     /// NEX-003 D4-A / D6-B：FAILED 冲销的 durable 审计（`system_events`）。
     ///
     /// `outcome` 取值：`released`（冲销 pending）/ `first_seen`（首见 FAILED 无 pending）。
-    /// 只在账本/风控/撤单全部成功后由 service 调用；重复 FAILED 不得写第二行。
+    /// 只在账本/风控/撤单全部成功后由 service 调用（`source='live'`）。
+    /// 幂等：按生命周期身份 `(account_id, trade_id)` 存在性检查，已存在时不写第二行。
     pub async fn record_trade_failed_reversal(
         &self,
         audit: &TradeFailedReversalAudit<'_>,
     ) -> Result<(), SettlementRepoError> {
-        let client = self
+        let _ = self
+            .insert_trade_failed_reversal_if_missing(
+                audit.account_id,
+                audit.trade_id,
+                Some(audit.order_id),
+                Some(audit.token_id),
+                Some(audit.side),
+                Some(audit.size),
+                Some(audit.outcome),
+                audit.status,
+                Some(audit.action),
+                Some(audit.freed_size),
+                Some(audit.freed_notional),
+                audit.source,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// NEX-003 D6-B follow-up：重复 FAILED 重投时补写缺失审计（`source='duplicate_backfill'`）。
+    ///
+    /// 返回 `Ok(true)` 表示本次补写了 1 行，`Ok(false)` 表示审计行已存在（幂等 no-op）。
+    pub async fn backfill_trade_failed_reversal(
+        &self,
+        audit: &TradeFailedReversalBackfill<'_>,
+    ) -> Result<bool, SettlementRepoError> {
+        self.insert_trade_failed_reversal_if_missing(
+            audit.account_id,
+            audit.trade_id,
+            Some(audit.order_id),
+            Some(audit.token_id),
+            Some(audit.side),
+            Some(audit.size),
+            Some(audit.outcome),
+            audit.status,
+            Some(audit.action),
+            None,
+            None,
+            audit.source,
+        )
+        .await
+    }
+
+    /// NEX-003 D6-B follow-up：启动时从 lifecycle WAL 的 FAILED 终态回放补齐缺失审计。
+    ///
+    /// 仅写 lifecycle fact 实际提供的字段（`account_id` / `trade_id` / `status='failed'`）
+    /// 与 `source='replay'`；`order_id` 等未知字段写 JSON `null`（不伪造值）。
+    /// 返回本次新补写的行数；重复调用幂等（已存在行不重复写）。DB 失败返回 `Err`，
+    /// 调用方必须 Halt / fail-closed，不得静默继续。
+    pub async fn backfill_failed_reversal_audits_from_lifecycle(
+        &self,
+        lifecycle: &LifecycleWalReplayReport,
+    ) -> Result<usize, SettlementRepoError> {
+        let mut failed: Vec<(&str, &str)> = lifecycle
+            .latest_statuses
+            .iter()
+            .filter(|(_, status)| **status == TradeStatus::Failed)
+            .map(|((account_id, trade_id), _)| (account_id.as_str(), trade_id.as_str()))
+            .collect();
+        failed.sort_unstable();
+        let mut inserted = 0usize;
+        for (account_id, trade_id) in failed {
+            if self
+                .insert_trade_failed_reversal_if_missing(
+                    account_id,
+                    trade_id,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    "failed",
+                    None,
+                    None,
+                    None,
+                    "replay",
+                )
+                .await?
+            {
+                inserted += 1;
+            }
+        }
+        Ok(inserted)
+    }
+
+    /// 幂等写入单行 FAILED 审计。
+    ///
+    /// 通过事务级 advisory lock（按 `account_id + trade_id` 串行化）+ `WHERE NOT EXISTS`
+    /// 保证并发/重复/回放均不会产生第二行；`None` 字段写 JSON `null`（不伪造值）。
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_trade_failed_reversal_if_missing(
+        &self,
+        account_id: &str,
+        trade_id: &str,
+        order_id: Option<&str>,
+        token_id: Option<&str>,
+        side: Option<&str>,
+        size: Option<f64>,
+        outcome: Option<&str>,
+        status: &str,
+        action: Option<&str>,
+        freed_size: Option<f64>,
+        freed_notional: Option<f64>,
+        source: &str,
+    ) -> Result<bool, SettlementRepoError> {
+        let mut client = self
             .pool
             .get()
             .await
             .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
-        client
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+        let lock_key = format!("fill_lifecycle:trade_failed_reversal:{account_id}:{trade_id}");
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+            &[&lock_key],
+        )
+        .await
+        .map_err(|e| SettlementRepoError::Db(format!("trade_failed_reversal 审计锁失败: {e}")))?;
+        let inserted = tx
             .execute(
                 "INSERT INTO system_events (component, event_type, severity, payload)
-                 VALUES ('fill_lifecycle', 'trade_failed_reversal', 'warning',
-                         jsonb_build_object(
-                             'account_id', $1::text,
-                             'trade_id', $2::text,
-                             'order_id', $3::text,
-                             'token_id', $4::text,
-                             'side', $5::text,
-                             'size', $6::float8,
-                             'outcome', $7::text,
-                             'status', $8::text,
-                             'action', $9::text,
-                             'freed_size', $10::float8,
-                             'freed_notional', $11::float8
-                         ))",
+                 SELECT 'fill_lifecycle', 'trade_failed_reversal', 'warning',
+                        jsonb_build_object(
+                            'account_id', $1::text,
+                            'trade_id', $2::text,
+                            'order_id', $3::text,
+                            'token_id', $4::text,
+                            'side', $5::text,
+                            'size', $6::float8,
+                            'outcome', $7::text,
+                            'status', $8::text,
+                            'action', $9::text,
+                            'freed_size', $10::float8,
+                            'freed_notional', $11::float8,
+                            'source', $12::text
+                        )
+                  WHERE NOT EXISTS (
+                      SELECT 1 FROM system_events
+                       WHERE component = 'fill_lifecycle'
+                         AND event_type = 'trade_failed_reversal'
+                         AND payload->>'account_id' = $1::text
+                         AND payload->>'trade_id' = $2::text
+                  )",
                 &[
-                    &audit.account_id,
-                    &audit.trade_id,
-                    &audit.order_id,
-                    &audit.token_id,
-                    &audit.side,
-                    &audit.size,
-                    &audit.outcome,
-                    &audit.status,
-                    &audit.action,
-                    &audit.freed_size,
-                    &audit.freed_notional,
+                    &account_id,
+                    &trade_id,
+                    &order_id,
+                    &token_id,
+                    &side,
+                    &size,
+                    &outcome,
+                    &status,
+                    &action,
+                    &freed_size,
+                    &freed_notional,
+                    &source,
                 ],
             )
             .await
             .map_err(|e| {
                 SettlementRepoError::Db(format!("trade_failed_reversal 审计写入失败: {e}"))
             })?;
-        Ok(())
+        tx.commit().await.map_err(|e| {
+            SettlementRepoError::Db(format!("trade_failed_reversal 审计 COMMIT 失败: {e}"))
+        })?;
+        Ok(inserted > 0)
     }
 
     /// 从 `accounting_effects` 汇总指定 UTC 日的权威 PnL（禁止使用 `pnl_records`）。
@@ -1767,6 +1917,7 @@ fn to_ts(secs: u64) -> Result<DateTime<Utc>, SettlementRepoError> {
 mod tests {
     use super::*;
     use crate::fast::pg_test_support::{acquire_migration_lock, dsn, ensure_schema};
+    use std::collections::HashMap;
 
     async fn test_repo() -> Option<SettlementRepo> {
         // T-21 / RUST-SKIP-001：缺失 PG 时 panic，不返回 None 静默跳过。
@@ -3374,5 +3525,250 @@ mod tests {
                 "DSN 格式应可连接并查询: {dsn}"
             );
         }
+    }
+
+    async fn delete_failed_audit_rows(repo: &SettlementRepo, account: &str, trade_id: &str) {
+        let client = repo.pool.get().await.unwrap();
+        client
+            .execute(
+                "DELETE FROM system_events
+                  WHERE component = 'fill_lifecycle'
+                    AND event_type = 'trade_failed_reversal'
+                    AND payload->>'account_id' = $1
+                    AND payload->>'trade_id' = $2",
+                &[&account, &trade_id],
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn failed_audit_payloads(
+        repo: &SettlementRepo,
+        account: &str,
+        trade_id: &str,
+    ) -> Vec<serde_json::Value> {
+        let client = repo.pool.get().await.unwrap();
+        client
+            .query(
+                "SELECT payload::text AS payload FROM system_events
+                  WHERE component = 'fill_lifecycle'
+                    AND event_type = 'trade_failed_reversal'
+                    AND payload->>'account_id' = $1
+                    AND payload->>'trade_id' = $2
+                  ORDER BY system_event_id",
+                &[&account, &trade_id],
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                serde_json::from_str(&row.get::<_, String>("payload"))
+                    .expect("system_events.payload 必须为合法 JSON")
+            })
+            .collect()
+    }
+
+    /// NEX-003 D6-B follow-up：live 审计幂等（重复写不产生第二行），
+    /// 重复 FAILED 补写仅在缺失时写 1 行且 `source='duplicate_backfill'`。
+    #[tokio::test]
+    async fn test_trade_failed_reversal_audit_idempotent_and_duplicate_backfill() {
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        let account = "acct-nex003-audit-idem";
+        let trade_id = "tr-nex003-audit-idem";
+        delete_failed_audit_rows(&repo, account, trade_id).await;
+
+        let audit = TradeFailedReversalAudit {
+            account_id: account,
+            trade_id,
+            order_id: "ex-nex003-audit-idem",
+            token_id: "tok-nex003-audit-idem",
+            side: "BUY",
+            size: 5.0,
+            outcome: "released",
+            status: "failed",
+            action: "pending_released_and_risk_reverted",
+            freed_size: 5.0,
+            freed_notional: 2.5,
+            source: "live",
+        };
+        repo.record_trade_failed_reversal(&audit).await.unwrap();
+        repo.record_trade_failed_reversal(&audit).await.unwrap();
+        let rows = failed_audit_payloads(&repo, account, trade_id).await;
+        assert_eq!(rows.len(), 1, "live 审计重复写入必须幂等");
+        assert_eq!(rows[0]["source"].as_str(), Some("live"));
+        assert_eq!(rows[0]["outcome"].as_str(), Some("released"));
+        assert_eq!(rows[0]["freed_size"].as_f64(), Some(5.0));
+        assert_eq!(rows[0]["freed_notional"].as_f64(), Some(2.5));
+
+        let backfill = TradeFailedReversalBackfill {
+            account_id: account,
+            trade_id,
+            order_id: "ex-nex003-audit-idem",
+            token_id: "tok-nex003-audit-idem",
+            side: "BUY",
+            size: 5.0,
+            outcome: "duplicate_backfill",
+            status: "failed",
+            action: "audit_missing_backfilled",
+            source: "duplicate_backfill",
+        };
+        assert!(
+            !repo.backfill_trade_failed_reversal(&backfill).await.unwrap(),
+            "审计已存在时补写必须 no-op"
+        );
+        assert_eq!(
+            failed_audit_payloads(&repo, account, trade_id).await.len(),
+            1
+        );
+
+        // 模拟崩溃导致审计行缺失（ledger/risk/cancel 已生效，仅审计未落库）
+        delete_failed_audit_rows(&repo, account, trade_id).await;
+        assert!(failed_audit_payloads(&repo, account, trade_id).await.is_empty());
+        assert!(
+            repo.backfill_trade_failed_reversal(&backfill).await.unwrap(),
+            "缺失审计必须补写 1 行"
+        );
+        assert!(
+            !repo.backfill_trade_failed_reversal(&backfill).await.unwrap(),
+            "补写后再次重投不得重复写"
+        );
+        let rows = failed_audit_payloads(&repo, account, trade_id).await;
+        assert_eq!(rows.len(), 1, "补写后必须恰好 1 行");
+        assert_eq!(rows[0]["account_id"].as_str(), Some(account));
+        assert_eq!(rows[0]["trade_id"].as_str(), Some(trade_id));
+        assert_eq!(rows[0]["order_id"].as_str(), Some("ex-nex003-audit-idem"));
+        assert_eq!(rows[0]["token_id"].as_str(), Some("tok-nex003-audit-idem"));
+        assert_eq!(rows[0]["side"].as_str(), Some("BUY"));
+        assert_eq!(rows[0]["size"].as_f64(), Some(5.0));
+        assert_eq!(rows[0]["outcome"].as_str(), Some("duplicate_backfill"));
+        assert_eq!(rows[0]["status"].as_str(), Some("failed"));
+        assert_eq!(rows[0]["action"].as_str(), Some("audit_missing_backfilled"));
+        assert_eq!(rows[0]["source"].as_str(), Some("duplicate_backfill"));
+        assert!(
+            rows[0]["freed_size"].is_null() && rows[0]["freed_notional"].is_null(),
+            "重复补写不知道原冲销额，必须写 null 而非伪造 0"
+        );
+    }
+
+    /// NEX-003 D6-B follow-up：启动回放从 lifecycle WAL FAILED 终态幂等补齐缺失审计，
+    /// 只写可用字段 + `source='replay'`，不伪造订单/冲销字段；已存在行不重复写。
+    #[tokio::test]
+    async fn test_lifecycle_failed_backfill_is_idempotent_and_writes_replay_source() {
+        let repo = test_repo()
+            .await
+            .expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        let account = "acct-nex003-replay";
+        let failed_a = "tr-nex003-replay-failed-a";
+        let failed_b = "tr-nex003-replay-failed-b";
+        let confirmed = "tr-nex003-replay-confirmed";
+        let matched = "tr-nex003-replay-matched";
+        let account_b = "acct-nex003-replay-other";
+        let failed_other = "tr-nex003-replay-other-failed";
+        for (acc, tr) in [
+            (account, failed_a),
+            (account, failed_b),
+            (account, confirmed),
+            (account, matched),
+            (account_b, failed_other),
+        ] {
+            delete_failed_audit_rows(&repo, acc, tr).await;
+        }
+
+        // failed_b 已有 live 审计行：回放不得重复写，也不得覆盖
+        let live = TradeFailedReversalAudit {
+            account_id: account,
+            trade_id: failed_b,
+            order_id: "ex-replay-b",
+            token_id: "tok-replay-b",
+            side: "SELL",
+            size: 1.0,
+            outcome: "first_seen",
+            status: "failed",
+            action: "first_seen_marked_failed",
+            freed_size: 0.0,
+            freed_notional: 0.0,
+            source: "live",
+        };
+        repo.record_trade_failed_reversal(&live).await.unwrap();
+
+        let mut latest = HashMap::new();
+        latest.insert(
+            (account.to_string(), failed_a.to_string()),
+            TradeStatus::Failed,
+        );
+        latest.insert(
+            (account.to_string(), failed_b.to_string()),
+            TradeStatus::Failed,
+        );
+        latest.insert(
+            (account.to_string(), confirmed.to_string()),
+            TradeStatus::Confirmed,
+        );
+        latest.insert(
+            (account.to_string(), matched.to_string()),
+            TradeStatus::Matched,
+        );
+        latest.insert(
+            (account_b.to_string(), failed_other.to_string()),
+            TradeStatus::Failed,
+        );
+        let report = LifecycleWalReplayReport {
+            latest_statuses: latest,
+            ..Default::default()
+        };
+
+        let first = repo
+            .backfill_failed_reversal_audits_from_lifecycle(&report)
+            .await
+            .unwrap();
+        assert_eq!(first, 2, "仅两个缺失的 FAILED 端点应各补 1 行");
+        let second = repo
+            .backfill_failed_reversal_audits_from_lifecycle(&report)
+            .await
+            .unwrap();
+        assert_eq!(second, 0, "重复回放必须幂等");
+
+        let rows = failed_audit_payloads(&repo, account, failed_a).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["account_id"].as_str(), Some(account));
+        assert_eq!(rows[0]["trade_id"].as_str(), Some(failed_a));
+        assert_eq!(rows[0]["status"].as_str(), Some("failed"));
+        assert_eq!(rows[0]["source"].as_str(), Some("replay"));
+        assert!(
+            rows[0]["order_id"].is_null()
+                && rows[0]["token_id"].is_null()
+                && rows[0]["side"].is_null()
+                && rows[0]["size"].is_null()
+                && rows[0]["outcome"].is_null()
+                && rows[0]["action"].is_null()
+                && rows[0]["freed_size"].is_null()
+                && rows[0]["freed_notional"].is_null(),
+            "lifecycle fact 缺失字段必须写 null（不伪造）: {}",
+            rows[0]
+        );
+
+        let existing = failed_audit_payloads(&repo, account, failed_b).await;
+        assert_eq!(existing.len(), 1, "已有 live 行不得被回放重复写");
+        assert_eq!(existing[0]["source"].as_str(), Some("live"));
+        assert_eq!(existing[0]["outcome"].as_str(), Some("first_seen"));
+
+        let other = failed_audit_payloads(&repo, account_b, failed_other).await;
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0]["source"].as_str(), Some("replay"));
+
+        assert!(
+            failed_audit_payloads(&repo, account, confirmed)
+                .await
+                .is_empty(),
+            "CONFIRMED 不得补写 FAILED 审计"
+        );
+        assert!(
+            failed_audit_payloads(&repo, account, matched)
+                .await
+                .is_empty(),
+            "MATCHED 不得补写 FAILED 审计"
+        );
     }
 }

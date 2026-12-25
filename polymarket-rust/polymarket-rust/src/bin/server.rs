@@ -423,6 +423,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    // NEX-003 D6-B follow-up：启动时从 lifecycle WAL FAILED 终态幂等补齐缺失的
+    // trade_failed_reversal 审计行（覆盖崩溃/审计失败导致的窗口）。不发告警。
+    // 回放/写库失败必须 fail-closed：Halt + 启动失败返回 Err（生产不得继续）。
+    if let (Some(repo), Some(report)) = (settlement_repo.as_ref(), lifecycle_report.as_ref()) {
+        match repo
+            .backfill_failed_reversal_audits_from_lifecycle(report)
+            .await
+        {
+            Ok(restored) => {
+                if restored > 0 {
+                    tracing::warn!(
+                        "FAILED 审计启动回放补齐完成：restored={}（source=replay）",
+                        restored
+                    );
+                } else {
+                    tracing::debug!("FAILED 审计启动回放：无缺失行");
+                }
+            }
+            Err(e) => {
+                let detail = format!("FAILED 审计启动回放补齐失败（FAIL-CLOSED）: {e}");
+                tracing::error!("{detail}");
+                trading_gate.halt(format!("failed_audit_replay: {e}"));
+                return Err(detail.into());
+            }
+        }
+    }
+
     // T-22-01：FillProjectionRepo（投影恢复用）。初始化失败时由 recovery 步骤 fail-closed。
     let projection_repo = db_url.as_deref().and_then(|url| {
         match FillProjectionRepo::from_conn_str(url, 4) {
