@@ -235,6 +235,7 @@ async fn reset_schema(dsn: &str) -> Result<(), BoxErr> {
         "0005_orders_platform_account_client.up.sql",
         "0006_settlement_identity.up.sql",
         "0007_fill_ingest_state.up.sql",
+        "0008_fill_lifecycle.up.sql",
     ] {
         let sql = fs::read_to_string(dir.join(file))?;
         client.batch_execute(&sql).await?;

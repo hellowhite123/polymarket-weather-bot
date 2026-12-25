@@ -26,6 +26,7 @@ use crate::fast::order_state::OrderStore;
 use crate::fast::risk_engine::{BreachLevel, RiskEngine, TradeRiskOutcome};
 use crate::fast::settlement_repo::{
     CommitOutcome, SettlementCommitRequest, SettlementRepo, SettlementRepoError, SettlementStatus,
+    TradeFailedReversalAudit,
 };
 use crate::fast::state_sync::{InDoubtOrder, InDoubtResolution, RecoveryAction, RecoveryPlan};
 use crate::fast::trade_lifecycle::{parse_trade_status, TradeStatus};
@@ -1433,6 +1434,77 @@ impl ExecutionServiceImpl {
         self.halt_persisted(detail).await;
     }
 
+    /// NEX-003 D4-A / D6-B：FAILED 账务冲销成功（Released / FirstSeen）后的
+    /// 策略重评估告警 + durable 审计。
+    ///
+    /// - `Released` / `FirstSeen` 生效路径在 WAL → ledger → 风控回滚 → 单笔撤单/结算成功后调用；
+    ///   `Duplicate` 不调用，避免重复告警/审计；
+    /// - 告警：`tracing::warn!` 固定字段 + `alert = "strategy_reevaluate_pending_orders"`
+    ///   （当前无独立 notify 通道，日志是唯一告警出口；策略侧需按该标记重评估 pending 订单）；
+    /// - 审计：写 `system_events(component='fill_lifecycle', event_type='trade_failed_reversal',
+    ///   severity='warning')`；未挂载 `SettlementRepo`（内存 mock/单测）降级为 warn，不阻塞；
+    /// - 审计写库失败：error + durable Halt（MemoryOnly 时触发 fatal），不静默丢失。
+    /// 返回 `false` 表示审计失败已 fail-closed，调用方不得返回 Applied。
+    async fn emit_failed_reversal_alert_and_audit(
+        &self,
+        account_id: &str,
+        trade: &TradeEvent,
+        outcome: &str,
+        action: &str,
+        freed_size: f64,
+        freed_notional: f64,
+    ) -> bool {
+        tracing::warn!(
+            trade_id = %trade.trade_id,
+            order_id = %trade.order_id,
+            token_id = %trade.token_id,
+            side = %trade.side,
+            size = trade.size,
+            outcome = outcome,
+            alert = "strategy_reevaluate_pending_orders",
+            "on_market_trade: FAILED 已生效，需重新评估该 token 的 pending 订单"
+        );
+        let audit = TradeFailedReversalAudit {
+            account_id,
+            trade_id: &trade.trade_id,
+            order_id: &trade.order_id,
+            token_id: &trade.token_id,
+            side: &trade.side,
+            size: trade.size,
+            outcome,
+            status: "failed",
+            action,
+            freed_size,
+            freed_notional,
+        };
+        let Some(repo) = self.settlement_repo.as_ref() else {
+            tracing::warn!(
+                trade_id = %trade.trade_id,
+                order_id = %trade.order_id,
+                outcome = outcome,
+                "on_market_trade: FAILED 审计未持久化（未挂载 SettlementRepo，降级）"
+            );
+            return true;
+        };
+        if let Err(e) = repo.record_trade_failed_reversal(&audit).await {
+            let detail = format!(
+                "FAILED 审计写入失败 trade_id={} order_id={} outcome={outcome}: {e}",
+                trade.trade_id, trade.order_id
+            );
+            tracing::error!("on_market_trade: {detail}（FAIL-CLOSED）");
+            let durability = self.halt_persisted(&detail).await;
+            if matches!(durability, HaltDurability::MemoryOnly(_)) {
+                tracing::error!(
+                    "on_market_trade: durable Halt 未落库（{:?}）；进入进程级致命关闭流程（DEC-0007）",
+                    durability
+                );
+                self.trigger_fatal(&trade.trade_id, &detail);
+            }
+            return false;
+        }
+        true
+    }
+
     /// P1-006 / NEX-003 Stage 2B-1：异步成交同步（对外 unit 接口，内部返回处理结果）。
     ///
     /// 按真实 `trade.status` 三态分流：
@@ -1932,6 +2004,21 @@ impl ExecutionServiceImpl {
                         {
                             return TradeProcessOutcome::FailedClosed;
                         }
+                        // NEX-003 D4-A / D6-B：全部生效后发策略重评估告警并写 durable 审计；
+                        // 审计失败已 fail-closed Halt，不返回 Applied。
+                        if !self
+                            .emit_failed_reversal_alert_and_audit(
+                                &account_id,
+                                trade,
+                                "released",
+                                "pending_released_and_risk_reverted",
+                                pending.size,
+                                pending.notional(),
+                            )
+                            .await
+                        {
+                            return TradeProcessOutcome::FailedClosed;
+                        }
                         TradeProcessOutcome::Applied
                     }
                     Ok(FailOutcome::FirstSeen) => {
@@ -1959,6 +2046,20 @@ impl ExecutionServiceImpl {
                         // first-seen FAILED：不改变 positions / OrderStore；仍对仍活动的本单执行单笔撤单。
                         if !self
                             .cancel_active_order_for_failed_trade(&trade.order_id, &trade.trade_id)
+                            .await
+                        {
+                            return TradeProcessOutcome::FailedClosed;
+                        }
+                        // NEX-003 D4-A / D6-B：首见 FAILED 同样告警 + 审计（无账务冲销额）。
+                        if !self
+                            .emit_failed_reversal_alert_and_audit(
+                                &account_id,
+                                trade,
+                                "first_seen",
+                                "first_seen_marked_failed",
+                                0.0,
+                                0.0,
+                            )
                             .await
                         {
                             return TradeProcessOutcome::FailedClosed;
@@ -7580,5 +7681,187 @@ mod tests {
         assert!(err.contains("tr-mis") && err.contains("ord-mis"), "{err}");
         // 未把冲突项写入 risk_state
         assert!(service.risk_state.lock().await.positions.is_empty());
+    }
+
+    // ========================================================================
+    // NEX-003 D4-A / D6-B：FAILED 策略重评估告警 + durable 审计（system_events）
+    // ========================================================================
+
+    async fn failed_audit_rows(
+        repo: &SettlementRepo,
+        trade_id: &str,
+    ) -> Vec<tokio_postgres::Row> {
+        let client = repo.pool().get().await.unwrap();
+        client
+            .query(
+                "SELECT component, event_type, severity, payload::text AS payload
+                   FROM system_events
+                  WHERE component = 'fill_lifecycle'
+                    AND event_type = 'trade_failed_reversal'
+                    AND payload->>'trade_id' = $1
+                  ORDER BY system_event_id",
+                &[&trade_id],
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_failed_released_writes_audit_once_and_duplicate_does_not() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let repo = repo_for_tests().expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
+
+        let account = "acct-nex003-audit-released";
+        let trade_id = "tr-nex003-audit-released";
+        let order_id = "ex-nex003-audit-released";
+        let token = "tok-nex003-audit-released";
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.wallet_address = account.into();
+        service.set_settlement_repo(repo.clone());
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig::default())));
+        service.trading_gate.set_state(TradingGateState::Ready);
+
+        let matched = lifecycle_trade(trade_id, order_id, token, "BUY", 0.5, 10.0, "MATCHED");
+        service.on_market_trade(&matched).await;
+        assert_eq!(service.fill_ledger().pending_len(), 1);
+
+        let failed = lifecycle_trade(trade_id, order_id, token, "BUY", 0.5, 10.0, "FAILED");
+        service.on_market_trade(&failed).await;
+        assert!(service.fill_ledger().has_failed(trade_id));
+        assert_eq!(service.fill_ledger().pending_len(), 0);
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+        assert!(!service.fatal_pending());
+
+        let rows = failed_audit_rows(&repo, trade_id).await;
+        assert_eq!(rows.len(), 1, "Released FAILED 必须写且只写 1 行审计");
+        let row = &rows[0];
+        assert_eq!(row.get::<_, String>("component"), "fill_lifecycle");
+        assert_eq!(row.get::<_, String>("event_type"), "trade_failed_reversal");
+        assert_eq!(row.get::<_, String>("severity"), "warning");
+        let payload: serde_json::Value =
+            serde_json::from_str(&row.get::<_, String>("payload")).unwrap();
+        assert_eq!(payload["account_id"].as_str(), Some(account));
+        assert_eq!(payload["trade_id"].as_str(), Some(trade_id));
+        assert_eq!(payload["order_id"].as_str(), Some(order_id));
+        assert_eq!(payload["token_id"].as_str(), Some(token));
+        assert_eq!(payload["side"].as_str(), Some("BUY"));
+        assert_eq!(payload["size"].as_f64(), Some(10.0));
+        assert_eq!(payload["outcome"].as_str(), Some("released"));
+        assert_eq!(payload["status"].as_str(), Some("failed"));
+        assert_eq!(
+            payload["action"].as_str(),
+            Some("pending_released_and_risk_reverted")
+        );
+        assert_eq!(payload["freed_size"].as_f64(), Some(10.0));
+        assert!((payload["freed_notional"].as_f64().unwrap() - 5.0).abs() < 1e-9);
+
+        // 重复 FAILED：幂等 Duplicate，不重复写审计、不 Halt
+        service.on_market_trade(&failed).await;
+        assert_eq!(service.fill_ledger().pending_len(), 0);
+        assert!(service.fill_ledger().has_failed(trade_id));
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+        assert_eq!(
+            failed_audit_rows(&repo, trade_id).await.len(),
+            1,
+            "重复 FAILED 不得重复写审计"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_failed_first_seen_writes_audit_once_and_duplicate_does_not() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let repo = repo_for_tests().expect("PG 测试需要真实 PostgreSQL（TRADING_DATABASE_URL）");
+        crate::fast::pg_test_support::ensure_schema(repo.pool()).await;
+
+        let account = "acct-nex003-audit-first-seen";
+        let trade_id = "tr-nex003-audit-first-seen";
+        let order_id = "ex-nex003-audit-first-seen";
+        let token = "tok-nex003-audit-first-seen";
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.wallet_address = account.into();
+        service.set_settlement_repo(repo.clone());
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig::default())));
+        service.trading_gate.set_state(TradingGateState::Ready);
+
+        let failed = lifecycle_trade(trade_id, order_id, token, "SELL", 0.5, 3.0, "FAILED");
+        service.on_market_trade(&failed).await;
+        assert!(service.fill_ledger().has_failed(trade_id));
+        assert_eq!(service.fill_ledger().pending_len(), 0);
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+        assert!(!service.fatal_pending());
+
+        let rows = failed_audit_rows(&repo, trade_id).await;
+        assert_eq!(rows.len(), 1, "FirstSeen FAILED 必须写且只写 1 行审计");
+        let row = &rows[0];
+        assert_eq!(row.get::<_, String>("component"), "fill_lifecycle");
+        assert_eq!(row.get::<_, String>("event_type"), "trade_failed_reversal");
+        assert_eq!(row.get::<_, String>("severity"), "warning");
+        let payload: serde_json::Value =
+            serde_json::from_str(&row.get::<_, String>("payload")).unwrap();
+        assert_eq!(payload["account_id"].as_str(), Some(account));
+        assert_eq!(payload["trade_id"].as_str(), Some(trade_id));
+        assert_eq!(payload["order_id"].as_str(), Some(order_id));
+        assert_eq!(payload["token_id"].as_str(), Some(token));
+        assert_eq!(payload["side"].as_str(), Some("SELL"));
+        assert_eq!(payload["size"].as_f64(), Some(3.0));
+        assert_eq!(payload["outcome"].as_str(), Some("first_seen"));
+        assert_eq!(payload["status"].as_str(), Some("failed"));
+        assert_eq!(payload["action"].as_str(), Some("first_seen_marked_failed"));
+        assert_eq!(payload["freed_size"].as_f64(), Some(0.0));
+        assert_eq!(payload["freed_notional"].as_f64(), Some(0.0));
+
+        // 重复 FAILED：幂等 Duplicate，不重复写审计、不 Halt
+        service.on_market_trade(&failed).await;
+        assert!(service.fill_ledger().has_failed(trade_id));
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+        assert_eq!(
+            failed_audit_rows(&repo, trade_id).await.len(),
+            1,
+            "重复 FAILED 不得重复写审计"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_failed_audit_write_failure_halts_and_triggers_fatal() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let repo = Arc::new(
+            SettlementRepo::from_conn_str(
+                "host=127.0.0.1 port=1 user=postgres dbname=postgres connect_timeout=1",
+                1,
+            )
+            .unwrap(),
+        );
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.wallet_address = "acct-nex003-audit-down".into();
+        service.set_settlement_repo(repo);
+        service.trading_gate.set_state(TradingGateState::Ready);
+
+        let failed = lifecycle_trade(
+            "tr-nex003-audit-down",
+            "ex-nex003-audit-down",
+            "tok-nex003-audit-down",
+            "BUY",
+            0.5,
+            2.0,
+            "FAILED",
+        );
+        service.on_market_trade(&failed).await;
+
+        // 账务已按 WAL/ledger 首见 FAILED 生效，但审计写库失败必须 fail-closed：
+        // 内存 Halt + durable Halt 失败（DB 不可达）→ 触发进程级 fatal，审计丢失不静默。
+        assert!(service.fill_ledger().has_failed("tr-nex003-audit-down"));
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        assert!(service.fatal_pending());
+        let event = service.fatal_shutdown().snapshot().expect("fatal 事件");
+        assert_eq!(event.trade_id, "tr-nex003-audit-down");
+        assert!(
+            event.reason.contains("FAILED 审计写入失败"),
+            "fatal reason 应可追溯审计失败: {}",
+            event.reason
+        );
     }
 }

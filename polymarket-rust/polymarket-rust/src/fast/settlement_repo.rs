@@ -78,6 +78,25 @@ pub struct ClearHaltResult {
     pub previous_source: String,
 }
 
+/// NEX-003 D6-B：FAILED 冲销审计载荷（写入 `system_events`）。
+///
+/// `action` / `status` 用于审计回放：`status` 固定为生命周期终态 `failed`，
+/// `action` 区分实际动作（如 `pending_released_and_risk_reverted`）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TradeFailedReversalAudit<'a> {
+    pub account_id: &'a str,
+    pub trade_id: &'a str,
+    pub order_id: &'a str,
+    pub token_id: &'a str,
+    pub side: &'a str,
+    pub size: f64,
+    pub outcome: &'a str,
+    pub status: &'a str,
+    pub action: &'a str,
+    pub freed_size: f64,
+    pub freed_notional: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettlementRepoError {
     Unavailable(String),
@@ -724,6 +743,57 @@ impl SettlementRepo {
         tx.commit()
             .await
             .map_err(|e| SettlementRepoError::Db(format!("mark_failed COMMIT 失败: {e}")))?;
+        Ok(())
+    }
+
+    /// NEX-003 D4-A / D6-B：FAILED 冲销的 durable 审计（`system_events`）。
+    ///
+    /// `outcome` 取值：`released`（冲销 pending）/ `first_seen`（首见 FAILED 无 pending）。
+    /// 只在账本/风控/撤单全部成功后由 service 调用；重复 FAILED 不得写第二行。
+    pub async fn record_trade_failed_reversal(
+        &self,
+        audit: &TradeFailedReversalAudit<'_>,
+    ) -> Result<(), SettlementRepoError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| SettlementRepoError::Unavailable(e.to_string()))?;
+        client
+            .execute(
+                "INSERT INTO system_events (component, event_type, severity, payload)
+                 VALUES ('fill_lifecycle', 'trade_failed_reversal', 'warning',
+                         jsonb_build_object(
+                             'account_id', $1::text,
+                             'trade_id', $2::text,
+                             'order_id', $3::text,
+                             'token_id', $4::text,
+                             'side', $5::text,
+                             'size', $6::float8,
+                             'outcome', $7::text,
+                             'status', $8::text,
+                             'action', $9::text,
+                             'freed_size', $10::float8,
+                             'freed_notional', $11::float8
+                         ))",
+                &[
+                    &audit.account_id,
+                    &audit.trade_id,
+                    &audit.order_id,
+                    &audit.token_id,
+                    &audit.side,
+                    &audit.size,
+                    &audit.outcome,
+                    &audit.status,
+                    &audit.action,
+                    &audit.freed_size,
+                    &audit.freed_notional,
+                ],
+            )
+            .await
+            .map_err(|e| {
+                SettlementRepoError::Db(format!("trade_failed_reversal 审计写入失败: {e}"))
+            })?;
         Ok(())
     }
 
