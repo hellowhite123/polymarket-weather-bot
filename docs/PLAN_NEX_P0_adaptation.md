@@ -7,6 +7,7 @@
 > **状态**：✅ **正式入册（2026-12-18，Human 批准）** — D1/D2/D3/D4 四项决策全部裁决完毕，正式决策见 `DECISIONS.md` DEC-0015，任务登记见 `MASTER_TASKS.md` §7.15.7。范围锁定：**P0 四项保 12-29 硬截止；NEX-001B 质询后下周期启动**。详见文末「决策记录」。
 > **实施授权边界（2026-12-18，含补充授权）**：NEX-001 Step 1 只读探测已完成待审；Human 进一步批准在独立 worktree / 本地分支 `omos/nex-p0-repair` 按 **NEX-004 → NEX-002 → NEX-003** 实施文档既定修复及测试。NEX-001 Step 2 与 NEX-001B 仍未授权，严禁挂单、撤单、approve、签名发送及任何资金相关操作；不合并、不推送，不覆盖既有 N1 工作区改动。
 > **Step 1 执行状态（2026-12-18）**：**FIXED_PENDING_REVIEW**——经 Human 提供的显式代理完成 3 个真实 v2 天气盘、生产 `/book` 与官方文档直连核验，待 Human Review；NEX-001 整体不关闭，Step 2 未授权、未执行。报告：`docs/NEX_001_STEP1_READ_ONLY_2026-12-18.md`。
+> **NEX-003 状态（2026-12-25）**：🟡 **FIXED**（canonical；历史别名 `FIXED_PENDING_REVIEW` ≡ `FIXED`）——reviewed commit `7cb1bf4` + follow-up `2a047f5` / `bdd29a4`；独立 review 已接受并裁决 D1-A～D9-A；未 merged、未 pushed、非 VERIFIED/CLOSED，最终合入须 Human 授权 + 非实施者独立全量门禁复跑。`LIVE = NO-GO` 不变。
 
 ## 背景与目标
 
@@ -106,15 +107,16 @@
 去重逻辑重构（破除静默丢弃）：
   BoundedTradeIdSet（单 trade_id 首见去重）
     → BoundedTradeStateMap<TradeId, TradeStatus>（复合键 (trade_id, status) + 状态序）
-  - 允许单向跃迁：MATCHED → CONFIRMED / MATCHED → FAILED
-  - 拦截乱序回退：CONFIRMED 后收到延迟 MATCHED → 幂等丢弃 + warn
-  - 重复同态（MATCHED, MATCHED）重传 → 幂等丢弃（保持现有去重语义）
+  - 允许跃迁：MATCHED → CONFIRMED / MATCHED → FAILED；首见 CONFIRMED / FAILED 合法（不伪造 MATCHED）
+  - 拦截乱序回退：CONFIRMED 后收到延迟 MATCHED → 幂等丢弃 + warn；
+    CONFIRMED→FAILED / FAILED→CONFIRMED / FAILED→MATCHED = Conflict fail-closed
+  - 重复同态（同 status 重传）→ 幂等丢弃（保持现有去重语义）
 
 MATCHED 到达（乐观风控占位）：
   - 写入 pending_fills
   - 立即更新 RiskEngine 净敞口（Net Exposure）与可用库存
     （防链上结算前重复报价 / 卖出未结算份额——CLOB 未结算前卖全额份额常报错）
-  - 可计算「浮动未确认 PnL」供监控看板
+  - 浮动未确认 PnL 计算与监控看板：D5-A 豁免/延后（NEX-003 不实施，不得声称已实现）
 CONFIRMED 到达（正式账本落库）：
   - pending_fills → confirmed_ledger 正式转入
   - 更新真实资产负债表与已实现 PnL
@@ -122,26 +124,37 @@ FAILED 到达（自动冲销，Human 已批准无需人工介入）：
   - 立即释放 pending_fills 占用的风控敞口与资金/份额冻结
   - 撤销关联在途挂单（2026-12-16 Human 校准：FAILED 冲销须联动撤单，
     防止释放后的敞口被旧挂单立即重新占用）
-  - 触发告警通知策略层重新评估挂单
+  - 触发告警通知策略层重新评估挂单（D4-A/D6-B：结构化 warn
+    `alert="strategy_reevaluate_pending_orders"` + `system_events` durable 审计行）
 ```
 
-**改造面（代码坐标已确认）**：
+**改造面（代码坐标已确认；D2-A 定稿）**：
+- `fast/trade_lifecycle.rs`（新增，D2-A）：`BoundedTradeStateMap`，复合键 `(trade_id, status)`，状态跃迁规则与 `parse_trade_status` fail-closed；
 - `fast/market_events.rs`：`BoundedTradeIdSet` → `BoundedTradeStateMap`（状态跃迁机内嵌）；
 - `grpc/service.rs::on_market_trade`（:1229）：按 `TradeEvent.status` 分流三态处理；
 - `fast/risk_engine.rs::on_fill`（:1223）：单一入口拆为 matched/confirmed/failed 三语义（或等价参数化）；
-- `fast/fill_records.rs` + `fast/fill_wal.rs`：pending/confirmed 双态持久化（WAL 记录含 status）；
-- `fast/fill_projection.rs`（PG `fills` 表 :258）：新增 `status` 列或 `pending_fills` 表 → **需要 migration（db/）**；
-- `fast/startup_gate.rs`：崩溃恢复语义——kill -9 后 WAL 重放遇到 MATCHED 未确认 → 恢复为 pending 态（不自动转正、不自动冲销），等待下一轮 `/data/trades` 观测收敛；恢复后 pending 超龄（可配置阈值）→ 告警进 Halt 通道。
+- `fast/fill_records.rs` + `fast/fill_wal.rs`：pending/confirmed 双态持久化（WAL 记录含 status）；独立生命周期 WAL `TradeLifecycleWal`（D2-A）；
+- `fast/fill_projection.rs`（D2-A，取代草案 `fills.status` / `pending_fills`）：新增独立 PG 表 `fill_lifecycle`（migration `0008_fill_lifecycle.up/down.sql`：PK `(platform, account_id, trade_id)`，`status CHECK IN ('matched','confirmed','failed')`，索引 `idx_fill_lifecycle_account`）；仅 confirmed 复用既有 `fills` 投影；既有 fills 12 字段比对不变（lifecycle 状态另经 `fill_lifecycle` 校验）；
+- `fast/startup_gate.rs`：崩溃恢复语义——kill -9 后 WAL 重放遇到 MATCHED 未确认 → 恢复为 pending 态（不自动转正、不自动冲销），等待下一轮 `/data/trades` 观测收敛；恢复后 pending 超龄（可配置阈值，D3-A 默认 300 秒）→ 告警进 Halt 通道。
 
 **崩溃恢复与对账约束**：
-- 与 P2-1/P2-2 的 12 字段完整性比对（WAL↔PG）兼容：status 列纳入比对字段集，WAL↔PG 状态不一致 → Halt 不覆盖（沿用现有 fail-closed 惯例）；
+- 与 P2-1/P2-2 的 12 字段完整性比对（WAL↔PG）兼容：既有 fills 12 字段比对不变；lifecycle 状态另经 `fill_lifecycle` 独立校验，WAL↔PG 状态不一致 → Halt 不覆盖（沿用现有 fail-closed 惯例）；
 - 冲销幂等：同一 trade_id 的 FAILED 重复到达只冲销一次（复合键去重天然保证）；
-- 冲销可审计：FAILED 冲销事件写 WAL + 留痕日志（审计可回放）。
+- 冲销可审计：FAILED 冲销事件写 WAL + 留痕日志（审计可回放）；D4-A/D6-B：FAILED 已应用路径写结构化告警（`alert="strategy_reevaluate_pending_orders"` warn 字段）与既有 `system_events` durable 审计行（component `fill_lifecycle`，event_type `trade_failed_reversal`，severity `warning`，payload 含 account/trade/order/token/side/size/outcome/status/action/freed_size/freed_notional）。**代码库内无策略层消费者**，外部策略层须消费日志/查询 `system_events` 完成实际重新评估（follow-up）。
 
-**Allowed Files**：`fast/{market_events, fill_records, fill_wal, fill_projection, risk_engine, startup_gate, state_sync}.rs`、`grpc/service.rs`、`db/`（migration）、对应测试。（`state_sync.rs` 为 2026-12-18 Human 补充授权，仅读取/透传真实 trade.status 及必要恢复接线。）
+**Allowed Files（D2-A 定稿，含 follow-up 追加）**：现有 NEX-003 文件 `fast/{trade_lifecycle, market_events, fill_records, fill_wal, fill_projection, risk_engine, startup_gate, state_sync}.rs`、`fast/mod.rs`、`fast/pg_test_support.rs`、`grpc/service.rs`、`src/bin/server.rs`（仅接线/配置解析）、`db/migrations/`（`0008_fill_lifecycle.up/down.sql`、`CHECKSUMS.txt`）、对应测试；follow-up 追加：`fast/settlement_repo.rs`、`examples/fill_recovery_harness.rs`、`.gitattributes`、`.env.example`。（`state_sync.rs` 为 2026-12-18 Human 补充授权，仅读取/透传真实 trade.status 及必要恢复接线；不改 proto / RiskConfig 阈值含义 / `cancel_all`。）
 **Forbidden**：不引入 MINED；不改 gRPC proto 契约（TradeEvent.status 已透传，无需协议变更）；不触碰 RiskConfig 阈值含义；confirmed 转正/FAILED 冲销不得绕过 WAL（先写 WAL 再改内存，沿用 MT-P3-01 惯例）。FAILED 仅允许撤销 `trade.order_id` 对应且仍活动的本方订单，失败即 Halt，远端确认后才改本地状态；**禁止 `cancel_all`**，本环境不得执行真实撤单。
 **Required Tests**：MATCHED→CONFIRMED 转正；MATCHED→FAILED 冲销 + 重复 FAILED 幂等；CONFIRMED 后延迟 MATCHED 拦截；崩溃恢复（kill -9 后 pending 态还原，24 笔样本复用 P2-2 基准）；12 字段比对含 status 零回归；现有 fill 幂等/并发测试零回归。
 **Acceptance**：`cargo test` 全绿（基线 576）；FAIL-CLOSED 演练（注入 FAILED → 冲销 + 告警 + 账本一致）；migration 有 up/down 或等效回滚脚本。
+
+**定稿补充（2026-12-25 Human 裁决 D1-A～D9-A，commit refs：`7cb1bf4` / `2a047f5` / `bdd29a4`）**：
+- **状态机契约（review 接受口径）**：MATCHED→CONFIRMED/FAILED；首见 CONFIRMED/FAILED 合法（不伪造 MATCHED）；CONFIRMED 后迟到 MATCHED 幂等丢弃 + warn；CONFIRMED→FAILED / FAILED→CONFIRMED / FAILED→MATCHED = Conflict fail-closed；重复同 status 幂等。
+- **D3-A**：`NEX003_PENDING_MAX_AGE_SECS` 默认 300 秒（仅未设置时生效）；显式空/0/负数/非整数/溢出 → fail-closed Halt（不静默回落默认）；已登记 `.env.example`。
+- **D5-A 豁免**：pending/unrealized PnL 计算与监控看板在 NEX-003 延后/豁免，不实施、不得声称已实现；pending trade 仅保留风控/敞口/库存占用、`pending_trades` 跟踪与 pending 超龄告警。
+- **D7-A 基准与边界**：`examples/fill_recovery_harness.rs` reset 列表已纳入 `0008_fill_lifecycle`；24 笔基准复跑结果 `SUMMARY no_duplicates=true pnl_not_double_counted=true all_snapshots_equal=true`（failures 用例均 true）。已知边界：harness `recover_once` 仍为 legacy confirmed 路径，不覆盖 pending 崩溃恢复。
+- **D8-A 行尾**：`.gitattributes` 增 `*.sql text eol=lf`；worktree 迁移为 LF，checksum 测试 16/16 通过。
+
+**当前状态（2026-12-25）**：🟡 **FIXED**（canonical；历史别名 `FIXED_PENDING_REVIEW` ≡ `FIXED`）——reviewed commit `7cb1bf4`（parent `fc9c611`，15 files，+9458/−673）+ follow-up 追加提交 `2a047f5`（D4-A/D6-B/D7-A）与 `bdd29a4`（D8-A）；WorkBuddy 独立 review **APPROVE WITH COMMENTS**（0 Critical / 0 Major / 0 Minor / 4 Nit），Human 2026-12-25 接受并裁决 D1-A～D9-A。**未 merged、未 pushed、非 VERIFIED/CLOSED**；最终 `--ff-only` 合入须 Human 授权 + 非实施者独立复跑全量门禁（`cargo test --target x86_64-pc-windows-msvc`、`pytest -q`）与 follow-up diff 逐行复审。`LIVE = NO-GO` 不变。
 **复杂度**：**高（4–5 天）**。**依赖**：无外部阻塞（裁决已落），但建议排在 NEX-004/001/002 之后启动。
 
 ## NEX-004 订单终态防回退守卫
@@ -176,7 +189,7 @@ FAILED 到达（自动冲销，Human 已批准无需人工介入）：
 | 4 | NEX-003 双轨状态机 | 4–5 天 | 无（D1 已裁决） | 中（FAILED 账实偏离风险即时存在） |
 
 > 总工期约 9.5 天，12-16 → 12-29 窗口 13 天，含回归 + Human Review 后**紧但可行**；NEX-003 若与 002 并行推进（不同文件域），可再压缩 1–2 天。
-> NEX-003 含 PG migration：`db/` 变更须按现有 migration 流程单独走验证（与 N2 SQL 数据层立项无冲突，仅 fills 状态列/新表）。
+> NEX-003 含 PG migration：`db/` 变更须按现有 migration 流程单独走验证（与 N2 SQL 数据层立项无冲突；D2-A 定稿为独立 `fill_lifecycle` 表，取代草案 `fills.status`/`pending_fills`）。
 
 > 说明：变 1（epoch/seq）与变 3 的 REST 参数项经盘点确认不适用（无 WS 消费、无旧参数调用），不立项；epoch/seq 归档为 P2 备案，仅在未来接 WS 增量时另行立项。MINED 注释清理与 `state_sync.rs:1528` mock body 的 `associate_trades` 清理为 P2 文档级任务，随任一 P0 任务顺手提交（不单独立项）。
 
@@ -191,6 +204,15 @@ FAILED 到达（自动冲销，Human 已批准无需人工介入）：
 | D2 | allowance 预检行为（NEX-002） | ✅ **已裁决（2026-12-16 定稿）**：启动时**只读双通道预检**（链上 `eth_call` + CLOB `GET /balance-allowance`）+ Fail-Closed 阻塞启动；**严禁引擎自动代发 `approve` 交易**；人工独立运维脚本授权后刷新网关缓存（`GET /balance-allowance/update`） |
 | D3 | NEX-001 探测深度 | ✅ **已裁决（2026-12-16）**：两步实测——Step 1 静态元数据比对 + Step 2 极端限价 Post-Only 挂撤单（0.01 × 5 shares，LIVE 后立即撤单）；每次 Step 2 执行前须逐次显式确认 |
 | D4 | 立项范围 | ✅ **已裁决（2026-12-16 定稿）**：P0 四项保 12-29 硬截止；**NEX-001B 质询后下周期启动**。12-29 前严禁向主干合入任何未过 P0 资金/状态机门禁的交易恢复逻辑；允许 P0-1（R-B 探测）完成后并行开展 NEX-001B 设计质询，确保 12-29 后无缝衔接。 |
+| D1-A | NEX-003 冻结 reviewed commit | ✅ **已裁决（2026-12-25）**：冻结 `7cb1bf4`（parent `fc9c611`，15 files，+9458/−673）不可变；后续整改仅叠加提交 `2a047f5`、`bdd29a4`；主分支未合入 |
+| D2-A | NEX-003 架构与范围扩容 | ✅ **已裁决（2026-12-25）**：新增 `fast/trade_lifecycle.rs`（`BoundedTradeStateMap`，复合键 `(trade_id, status)`）+ 独立 lifecycle WAL `TradeLifecycleWal` + 独立 PG 表 `fill_lifecycle`（migration `0008_fill_lifecycle.up/down.sql`，PK `(platform, account_id, trade_id)`，status CHECK matched/confirmed/failed，索引 `idx_fill_lifecycle_account`）；仅 confirmed 复用既有 `fills` 投影；取代草案 `fills.status`/`pending_fills`；既有 fills 12 字段比对不变（lifecycle 状态另经 `fill_lifecycle` 校验）；Allowed Files 追加 `fast/settlement_repo.rs`、`examples/fill_recovery_harness.rs`、`.gitattributes`、`.env.example`；`src/bin/server.rs` 仅接线/配置；不改 proto/RiskConfig/`cancel_all`（`7cb1bf4`；follow-up `2a047f5`/`bdd29a4`） |
+| D3-A | pending 超龄阈值 | ✅ **已裁决（2026-12-25）**：`NEX003_PENDING_MAX_AGE_SECS` 默认 300 秒（仅未设置时）；显式空/0/负数/非整数/溢出 → fail-closed Halt；文档化于 PLAN + `.env.example`（`7cb1bf4`） |
+| D4-A | FAILED 结构化告警 | ✅ **已裁决并实施（2026-12-25，`2a047f5`）**：FAILED 已应用路径写 warn `alert="strategy_reevaluate_pending_orders"` 字段；代码库无策略层消费者，外部策略层消费日志/查询 `system_events` 为 follow-up |
+| D5-A | pending 浮动 PnL | ✅ **已裁决（2026-12-25）**：unrealized/pending PnL 计算与看板在 NEX-003 延后/豁免，不实施、不得声称已实现；pending trade 仅保留风控/敞口/库存占用、`pending_trades` 跟踪与 pending 超龄告警 |
+| D6-B | FAILED durable 审计 | ✅ **已裁决并实施（2026-12-25，`2a047f5`）**：既有 `system_events` 写审计行（component `fill_lifecycle`，event_type `trade_failed_reversal`，severity `warning`，payload 含 account/trade/order/token/side/size/outcome/status/action/freed_size/freed_notional） |
+| D7-A | harness 0008 与 24 笔基准 | ✅ **已裁决并实施（2026-12-25，`2a047f5`）**：reset 列表纳入 `0008_fill_lifecycle`；24 笔基准复跑 `SUMMARY no_duplicates=true pnl_not_double_counted=true all_snapshots_equal=true`（failures 用例均 true）；`recover_once` 仍为 legacy confirmed 路径（不覆盖 pending 恢复，已知边界） |
+| D8-A | SQL 迁移 LF 行尾 | ✅ **已裁决并实施（2026-12-25，`bdd29a4`）**：`.gitattributes` 增 `*.sql text eol=lf`；worktree 迁移 LF，checksum 测试 16/16 通过 |
+| D9-A | 状态口径别名 | ✅ **已裁决（2026-12-25）**：canonical `FIXED`；`FIXED_PENDING_REVIEW` = 历史别名 ≡ `FIXED`；`OPEN` ≡ `TODO`；`VERIFIED` 仅非实施者；NEX-003 当前为 `FIXED`（非 VERIFIED/CLOSED，未合入/未推送） |
 
 > **D4 执行红线（定稿）**：NEX-001B（签名适配 / 交易恢复）**不得在 12-29 前合入主干**，只允许在 P0-1 完成后做设计质询（不产出可合入代码）。P0 四项各自完成后按 `git diff` + 测试门禁交 Human Review，四项全过才构成 12-29 合规基线。
 >
@@ -208,6 +230,6 @@ FAILED 到达（自动冲销，Human 已批准无需人工介入）：
 
 ## 风险与回滚
 - NEX-001/002/004 为 fail-closed 增量改动，无 schema 变更 → 回滚 = revert 单提交。
-- NEX-003 含 PG migration（fills 状态列或 pending_fills 表）→ 回滚 = revert 代码提交 + migration down 脚本；migration 与代码**同提交**交付，禁止只上其一。
+- NEX-003 含 PG migration（独立 `fill_lifecycle` 表，migration `0008_fill_lifecycle.up/down.sql`）→ 回滚 = revert 代码提交 + migration down 脚本；migration 与代码**同提交**交付，禁止只上其一。
 - NEX-003 双轨改造触碰 fill 记账主链（WAL/PG/风控三方）：实施期间 P2-2 的 24 笔崩溃恢复基准必须复跑通过，任何幂等/双计回归即停止上线。
 - 最大不确定性已收敛（2026-12-16）：本地签名链路对 V2/V3 市场**三重不兼容已坐实**（V1 合约地址 + domain version "1" + 12 字段旧 struct）。**NEX-001B（V2/V3 签名适配）是天气盘交易恢复的前提**，属交易语义变更，须 grill-me 质询 + 单独立项；12-29 前完成 P0 四项 + 001B 存在排期压力，需 Human 在「赶工 001B」与「接受天气盘下单暂不可用」之间排定优先级。signatureType=3（EIP-1271）经外部佐证密钥注册机制不公开，明确不支持（保留 0/1）。

@@ -141,6 +141,8 @@ TODO ──> IN_PROGRESS ──> FIXED ──> VERIFIED ──> CLOSED
 | CLOSED | 已合入并通过 Human Review | Release Gate 通过 |
 | REJECTED | 审查不通过，打回 IN_PROGRESS | 任一证据缺失或测试失败 |
 
+> **D9-A 状态别名（2026-12-25）**：新条目使用 canonical `FIXED`；历史 `FIXED_PENDING_REVIEW` ≡ `FIXED`，`OPEN` ≡ `TODO`（旧行留痕保留）。别名不改变 `VERIFIED` 仅由非实施者判定的红线。
+
 ### "VERIFIED" 的三重证据（缺一不可）
 
 一项修复只有在**同时满足**以下三条时，才允许从 FIXED → VERIFIED：
