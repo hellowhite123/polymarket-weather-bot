@@ -44,7 +44,7 @@ pub(crate) async fn acquire_migration_lock() -> tokio::sync::MutexGuard<'static,
     MIGRATION_LOCK.lock().await
 }
 
-/// 初始化一次：重置 public schema 并应用 0001~0007。
+/// 初始化一次：重置 public schema 并应用 0001~0008。
 ///
 /// `OnceCell` 只串行化同一进程内对 public schema 的初始化；独立 schema 的
 /// 测试 setup 仍会与之并发，因此在初始化闭包内先持有共享迁移锁。
@@ -65,6 +65,7 @@ pub async fn ensure_schema(pool: &Pool) {
             "0005_orders_platform_account_client.up.sql",
             "0006_settlement_identity.up.sql",
             "0007_fill_ingest_state.up.sql",
+            "0008_fill_lifecycle.up.sql",
         ] {
             let sql = std::fs::read_to_string(migrations_dir().join(file))
                 .unwrap_or_else(|e| panic!("read migration {file}: {e}"));

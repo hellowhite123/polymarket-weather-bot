@@ -23,7 +23,9 @@ use polymarket_rust::clob::client::ClobConfig;
 use polymarket_rust::fast::executor::FastExecutor;
 use polymarket_rust::fast::fill_projection::FillProjectionRepo;
 use polymarket_rust::fast::fill_records::FillLedger;
-use polymarket_rust::fast::fill_wal::{FillWal, WalReplayReport};
+use polymarket_rust::fast::fill_wal::{
+    replay_lifecycle_wal, FillWal, LifecycleWalReplayReport, WalReplayReport,
+};
 use polymarket_rust::fast::market_events::MarketEventPoller;
 use polymarket_rust::fast::preflight_allowance::{
     enforce_allowance_preflight, AllowancePreflightConfig, ConditionalCachePolicy,
@@ -32,8 +34,9 @@ use polymarket_rust::fast::risk_engine::{BreachLevel, RiskConfig, RiskEngine};
 use polymarket_rust::fast::settlement_repo::SettlementRepo;
 use polymarket_rust::fast::startup_gate::{
     evaluate_early_startup, evaluate_startup, open_and_replay_fill_wal, reconcile_wal_completeness,
-    recovery_steps, run_startup_recovery, DeploymentEnv, EarlyStartupInputs, ExchangeTradesProvider,
-    StartupError, StartupInputs, StartupRecoveryInput, StepStatus, UnavailableExchangeTradesProvider,
+    recovery_steps, run_startup_recovery_with_lifecycle, DeploymentEnv, EarlyStartupInputs,
+    ExchangeTradesProvider, StartupError, StartupInputs, StartupRecoveryInput, StepStatus,
+    UnavailableExchangeTradesProvider, DEFAULT_PENDING_MAX_AGE_SECS,
 };
 use polymarket_rust::fast::state_sync::StateSync;
 use polymarket_rust::fast::trading_gate::{TradingGate, TradingGateState};
@@ -48,6 +51,8 @@ struct FillWalBootstrapOutcome {
     step: StepStatus,
     /// T-22：WAL replay 报告，供后续 fill_projection recovery 使用。
     report: Option<WalReplayReport>,
+    /// NEX-003 Stage 2C-2：独立 lifecycle WAL replay 报告，供启动恢复/生命周期投影对账使用。
+    lifecycle_report: Option<LifecycleWalReplayReport>,
 }
 
 impl std::fmt::Debug for FillWalBootstrapOutcome {
@@ -56,6 +61,7 @@ impl std::fmt::Debug for FillWalBootstrapOutcome {
             .field("has_wal", &self.wal.is_some())
             .field("step", &self.step)
             .field("has_report", &self.report.is_some())
+            .field("has_lifecycle_report", &self.lifecycle_report.is_some())
             .finish()
     }
 }
@@ -80,6 +86,7 @@ fn bootstrap_fill_wal(
             wal: None,
             step: StepStatus::Unavailable("TRADING_FILL_WAL_PATH 未配置".into()),
             report: None,
+            lifecycle_report: None,
         });
     };
 
@@ -93,32 +100,91 @@ fn bootstrap_fill_wal(
                 wal: None,
                 step: StepStatus::Failed(format!("{e}")),
                 report: None,
+                lifecycle_report: None,
             });
         }
     };
 
-    if let Err(e) = ledger.rebuild_from_wal_facts(&boot.report.facts) {
-        let detail = format!("FillWal replay 事实恢复失败（疑似冲突）: {e}");
-        if env.is_production() {
-            return Err(StartupError::WalUnavailable(detail));
+    // NEX-003 Stage 2C-2：独立生命周期 WAL sidecar（与 service::set_fill_wal 同一路径约定：
+    // `wal.path().with_extension("lifecycle.wal")`）。
+    let lifecycle_path = boot.wal.path().with_extension("lifecycle.wal");
+    let lifecycle_report = match replay_lifecycle_wal(&lifecycle_path) {
+        Ok(rep) => rep,
+        Err(e) => {
+            let detail = format!(
+                "生命周期 WAL replay 校验失败 path={}: {e}",
+                lifecycle_path.display()
+            );
+            if env.is_production() {
+                return Err(StartupError::WalUnavailable(detail));
+            }
+            return Ok(FillWalBootstrapOutcome {
+                wal: None,
+                step: StepStatus::Failed(detail),
+                report: None,
+                lifecycle_report: None,
+            });
         }
-        return Ok(FillWalBootstrapOutcome {
-            wal: None,
-            step: StepStatus::Failed(detail),
-            report: None,
-        });
-    }
+    };
 
-    if let Err(e) = ledger.verify_matches_wal(&boot.report.facts) {
-        let detail = format!("WAL/FillLedger 恢复集合不一致: {e}");
-        if env.is_production() {
-            return Err(StartupError::WalUnavailable(detail));
+    if !lifecycle_report.records.is_empty() {
+        if let Err(e) = ledger.rebuild_from_wal_with_lifecycle(
+            &boot.report.facts,
+            &lifecycle_report.latest_statuses,
+        ) {
+            let detail = format!("FillWal/lifecycle replay 事实恢复失败（疑似冲突）: {e}");
+            if env.is_production() {
+                return Err(StartupError::WalUnavailable(detail));
+            }
+            return Ok(FillWalBootstrapOutcome {
+                wal: None,
+                step: StepStatus::Failed(detail),
+                report: None,
+                lifecycle_report: None,
+            });
         }
-        return Ok(FillWalBootstrapOutcome {
-            wal: None,
-            step: StepStatus::Failed(detail),
-            report: None,
-        });
+        if let Err(e) = ledger.verify_lifecycle_matches_wal(
+            &boot.report.facts,
+            &lifecycle_report.latest_statuses,
+        ) {
+            let detail = format!("WAL/lifecycle 与 FillLedger 恢复状态不一致: {e}");
+            if env.is_production() {
+                return Err(StartupError::WalUnavailable(detail));
+            }
+            return Ok(FillWalBootstrapOutcome {
+                wal: None,
+                step: StepStatus::Failed(detail),
+                report: None,
+                lifecycle_report: None,
+            });
+        }
+    } else {
+        // 无 lifecycle 记录：保持旧 WAL v1 legacy 行为（facts 全部视为 confirmed）。
+        if let Err(e) = ledger.rebuild_from_wal_facts(&boot.report.facts) {
+            let detail = format!("FillWal replay 事实恢复失败（疑似冲突）: {e}");
+            if env.is_production() {
+                return Err(StartupError::WalUnavailable(detail));
+            }
+            return Ok(FillWalBootstrapOutcome {
+                wal: None,
+                step: StepStatus::Failed(detail),
+                report: None,
+                lifecycle_report: None,
+            });
+        }
+
+        if let Err(e) = ledger.verify_matches_wal(&boot.report.facts) {
+            let detail = format!("WAL/FillLedger 恢复集合不一致: {e}");
+            if env.is_production() {
+                return Err(StartupError::WalUnavailable(detail));
+            }
+            return Ok(FillWalBootstrapOutcome {
+                wal: None,
+                step: StepStatus::Failed(detail),
+                report: None,
+                lifecycle_report: None,
+            });
+        }
     }
 
     let completeness = reconcile_wal_completeness(&boot.report, provider);
@@ -141,6 +207,7 @@ fn bootstrap_fill_wal(
         wal: Some(boot.wal),
         step,
         report: Some(boot.report),
+        lifecycle_report: Some(lifecycle_report),
     })
 }
 
@@ -169,6 +236,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parse()?;
     let trading_gate = Arc::new(TradingGate::new());
     trading_gate.set_state(TradingGateState::Initializing);
+
+    // NEX-003 Stage 2C-2：pending trade 最大滞留秒数（默认 DEFAULT_PENDING_MAX_AGE_SECS=300）。
+    // 若显式设置但为空/非法/0 → 统一 fail-closed（error + Halt + 退出，不静默回落默认值）。
+    let pending_max_age_secs =
+        match parse_pending_max_age_secs(env::var("NEX003_PENDING_MAX_AGE_SECS").ok().as_deref()) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::error!("NEX003_PENDING_MAX_AGE_SECS 配置非法（FAIL-CLOSED）: {e}");
+                trading_gate.halt(format!("pending_max_age_config: {e}"));
+                return Err(e.into());
+            }
+        };
+    tracing::info!("NEX-003 pending 最大滞留秒数: {}", pending_max_age_secs);
 
     tracing::info!("Trading Gate initialized: {:?}", trading_gate.state());
 
@@ -253,19 +333,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty());
     let exchange_provider = UnavailableExchangeTradesProvider;
-    let mut wal_report: Option<WalReplayReport> = None;
-    let wal_step = match bootstrap_fill_wal(
+    let (wal_step, wal_report, lifecycle_report) = match bootstrap_fill_wal(
         wal_path.as_deref(),
         service.fill_ledger().as_ref(),
         &exchange_provider,
         deployment_env,
     ) {
         Ok(outcome) => {
-            if let Some(wal) = outcome.wal {
+            let FillWalBootstrapOutcome {
+                wal,
+                step,
+                report,
+                lifecycle_report: boot_lifecycle_report,
+            } = outcome;
+            if let Some(wal) = wal {
+                // service.set_fill_wal 会自动打开/挂载同一 sidecar（lifecycle.wal）；
+                // 打开失败时 on_market_trade fail-closed。
                 service.set_fill_wal(wal);
             }
-            wal_report = outcome.report;
-            match &outcome.step {
+            match &step {
                 StepStatus::Ok => {
                     tracing::info!("FillWal 启动装配完成：completeness 通过");
                 }
@@ -276,7 +362,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     tracing::warn!("FillWal 未启用: {e}");
                 }
             }
-            outcome.step
+            (step, report, boot_lifecycle_report)
         }
         Err(e) => {
             tracing::error!("FillWal 启动失败: {e}");
@@ -543,6 +629,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    // NEX-003 Stage 2C-3：把 lifecycle WAL 重放恢复的 FillLedger pending 恢复到
+    // RiskEngine pending 暴露与 risk_state 净仓位（仅启动恢复；reserve_release=None，
+    // 不写 WAL、不改 confirmed ledger、不调用 cancel）。
+    // 放在 rebuild_open_order_reserves 之后、最终权威对账快照之前，让恢复的 pending
+    // 暴露/净仓位进入随后的 StateSync 复核对账与 TradingGate 判定；失败 fail-closed Halt。
+    match service.restore_pending_risk_from_ledger().await {
+        Ok(n) => {
+            tracing::info!(
+                "Restored pending risk from lifecycle ledger: restored={}, pending_trades={}",
+                n,
+                service.fill_ledger().pending_len()
+            );
+        }
+        Err(e) => {
+            tracing::error!("恢复 pending 风控失败（FAIL-CLOSED）: {e}");
+            trading_gate.halt(format!("pending_risk_restore: {e}"));
+            return Err(e.into());
+        }
+    }
+
     // 恢复后再快照并重新对账，得到权威同步结论（驱动 TradingGate）
     let local_positions = service.snapshot_positions().await;
     let local_pending_orders = service.snapshot_pending_exchange_order_ids();
@@ -594,7 +700,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pos_report.in_sync, order_report.in_sync, reserve_rebuild_ok, unresolved_total
     );
 
-    // T-22 / MT-P3-04：启动恢复三项（验证并报告，不自动修复账务）。
+    // T-22 / MT-P3-04 / NEX-003 Stage 2C-2：启动恢复三项（含 lifecycle 状态对账/pending 超龄 Halt）。
     let account_id = address.to_lowercase();
     let recovery_input = StartupRecoveryInput {
         wal_report: wal_report.as_ref(),
@@ -602,7 +708,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         settlement_repo: settlement_repo.as_deref(),
         account_id: &account_id,
     };
-    let recovery_result = run_startup_recovery(&recovery_input).await;
+    let recovery_result = run_startup_recovery_with_lifecycle(
+        &recovery_input,
+        lifecycle_report.as_ref(),
+        Some(pending_max_age_secs),
+        None,
+    )
+    .await;
     if let Some(total) = recovery_result.daily_pnl {
         let level = risk_engine.report_pnl(total);
         tracing::info!("runtime_pnl_recovery: 恢复当日 PnL={total:.6}, breach={level:?}");
@@ -999,11 +1111,39 @@ fn parse_require_settlement_identity(raw: Option<&str>) -> Result<bool, String> 
     }
 }
 
+/// NEX-003 Stage 2C-2：`NEX003_PENDING_MAX_AGE_SECS` 解析（未设置用默认 300 秒）。
+///
+/// 显式设置为空/非数字/0/overflow → 返回 Err（调用方 fail-closed：error + Halt + 启动退出），
+/// 绝不静默回落默认值。
+fn parse_pending_max_age_secs(raw: Option<&str>) -> Result<u64, String> {
+    match raw {
+        None => Ok(DEFAULT_PENDING_MAX_AGE_SECS),
+        Some(v) => {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                return Err(
+                    "NEX003_PENDING_MAX_AGE_SECS 已设置但为空（允许不设置以使用默认值）".into(),
+                );
+            }
+            match trimmed.parse::<u64>() {
+                Ok(secs) if secs > 0 => Ok(secs),
+                Ok(_) => Err("NEX003_PENDING_MAX_AGE_SECS 必须 > 0".into()),
+                Err(e) => Err(format!("NEX003_PENDING_MAX_AGE_SECS 解析失败: {e}")),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{bootstrap_fill_wal, parse_require_settlement_identity, resolve_password};
+    use super::{
+        bootstrap_fill_wal, parse_pending_max_age_secs, parse_require_settlement_identity,
+        resolve_password,
+    };
     use polymarket_rust::fast::fill_records::FillLedger;
-    use polymarket_rust::fast::fill_wal::{FillFact, FillWal};
+    use polymarket_rust::fast::fill_wal::{
+        FillFact, FillWal, TradeLifecycleFact, TradeLifecycleWal, LIFECYCLE_WAL_SCHEMA_VERSION,
+    };
     use polymarket_rust::fast::startup_gate::{
         evaluate_startup, recovery_steps, DeploymentEnv, ExchangeTrades, ExchangeTradesProvider,
         StartupError, StartupInputs, StepStatus,
@@ -1093,6 +1233,8 @@ mod tests {
             price: serde_json::json!(price.to_string()),
             size: serde_json::json!(size.to_string()),
             asset_id: token_id.into(),
+            // NEX-003 Stage 2A：RemoteTrade 新增 status 字段（测试构造最小适配）。
+            status: "MATCHED".into(),
         }
     }
 
@@ -1305,5 +1447,106 @@ mod tests {
             .expect("paper may run without WAL");
         assert!(matches!(paper.step, StepStatus::Unavailable(_)));
         assert!(paper.wal.is_none());
+    }
+
+    // ========================================================================
+    // NEX-003 Stage 2C-2：lifecycle WAL sidecar 启动装配 / pending 超龄环境变量
+    // ========================================================================
+
+    #[test]
+    fn pending_max_age_env_parsing_fail_closed() {
+        assert_eq!(parse_pending_max_age_secs(None), Ok(300));
+        assert_eq!(parse_pending_max_age_secs(Some(" 300 ")), Ok(300));
+        assert_eq!(parse_pending_max_age_secs(Some("1")), Ok(1));
+        for bad in ["", "   ", "0", "-1", "abc", "1.5", "999999999999999999999999"] {
+            let err = parse_pending_max_age_secs(Some(bad))
+                .unwrap_err();
+            assert!(
+                err.contains("NEX003_PENDING_MAX_AGE_SECS"),
+                "bad={bad:?} err={err}"
+            );
+        }
+    }
+
+    #[test]
+    fn t21c2_bootstrap_loads_lifecycle_sidecar_and_restores_pending() {
+        let fact = t21_fact("tr-lc-pend", "tok-1", 0.5, 10.0);
+        let (_dir, path) = t21_wal(&[fact]);
+        // sidecar 路径与 service/set_fill_wal 约定一致：path.with_extension("lifecycle.wal")
+        let lifecycle_path = path.with_extension("lifecycle.wal");
+        {
+            let lw = TradeLifecycleWal::open(&lifecycle_path).unwrap();
+            lw.append_event(&TradeLifecycleFact::new(
+                "acct-t21",
+                "tr-lc-pend",
+                polymarket_rust::fast::trade_lifecycle::TradeStatus::Matched,
+            ))
+            .unwrap();
+        }
+        let provider = T21MockProvider {
+            result: Ok(vec![t21_remote("tr-lc-pend", "tok-1", 0.5, 10.0)]),
+        };
+        let ledger = FillLedger::new();
+        let outcome = bootstrap_fill_wal(
+            Some(path.to_str().unwrap()),
+            &ledger,
+            &provider,
+            DeploymentEnv::Production,
+        )
+        .expect("lifecycle sidecar 合法 + completeness 通过应成功");
+        assert_eq!(outcome.step, StepStatus::Ok);
+        let lc = outcome
+            .lifecycle_report
+            .expect("outcome 必须携带 lifecycle_report");
+        assert_eq!(lc.total_records, 1);
+        assert_eq!(
+            lc.records[0].status,
+            polymarket_rust::fast::trade_lifecycle::TradeStatus::Matched
+        );
+        // 账本按 MATCHED 重建：pending 而非 confirmed
+        assert_eq!(ledger.pending_len(), 1);
+        assert!(ledger.has_pending("tr-lc-pend"));
+        assert_eq!(ledger.len(), 0);
+        assert!(!ledger.has_trade("tr-lc-pend"));
+    }
+
+    #[test]
+    fn t21c2_corrupt_lifecycle_sidecar_blocks_production_and_fails_paper() {
+        let fact = t21_fact("tr-lc-bad", "tok-1", 0.5, 10.0);
+        let (_dir, path) = t21_wal(&[fact]);
+        let lifecycle_path = path.with_extension("lifecycle.wal");
+        // 非法 JSON 行（末尾有换行但 checksum/结构损坏）
+        std::fs::write(
+            &lifecycle_path,
+            format!("{{\"v\":{LIFECYCLE_WAL_SCHEMA_VERSION},\"seq\":1,\"sha256\":\"deadbeef\",\"payload\":{{}}}}\n"),
+        )
+        .unwrap();
+        let provider = T21MockProvider {
+            result: Ok(vec![t21_remote("tr-lc-bad", "tok-1", 0.5, 10.0)]),
+        };
+
+        let err = t21_bootstrap(
+            Some(path.to_str().unwrap()),
+            &provider,
+            DeploymentEnv::Production,
+        )
+        .expect_err("corrupt lifecycle sidecar 必须阻止 production 启动");
+        match err {
+            StartupError::WalUnavailable(detail) => {
+                assert!(detail.contains("生命周期 WAL"), "{detail}");
+            }
+            other => panic!("expected WalUnavailable, got {other:?}"),
+        }
+
+        let paper = t21_bootstrap(
+            Some(path.to_str().unwrap()),
+            &provider,
+            DeploymentEnv::Paper,
+        )
+        .expect("paper 可携带 Failed step 继续");
+        match paper.step {
+            StepStatus::Failed(detail) => assert!(detail.contains("生命周期 WAL"), "{detail}"),
+            other => panic!("expected Failed step, got {other:?}"),
+        }
     }
 }

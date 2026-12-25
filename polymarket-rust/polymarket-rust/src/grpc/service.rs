@@ -16,16 +16,19 @@ use tonic::{Request, Response, Status};
 use crate::clob::client::ClobConfig;
 use crate::fast::executor::FastExecutor;
 use crate::fast::fill_records::{
-    compute_slippage, now_secs, FillLedger, FillRecord, RecordOutcome, SettlementPreview,
+    compute_slippage, now_secs, FailOutcome, FillLedger, FillRecord, RecordOutcome, SettlementPreview,
 };
-use crate::fast::fill_wal::{FillFact, FillWal, WalAppendError};
+use crate::fast::fill_wal::{
+    FillFact, FillWal, TradeLifecycleFact, TradeLifecycleWal, WalAppendError,
+};
 use crate::fast::market_events::{MarketEvent, TradeEvent};
 use crate::fast::order_state::OrderStore;
-use crate::fast::risk_engine::{BreachLevel, RiskEngine};
+use crate::fast::risk_engine::{BreachLevel, RiskEngine, TradeRiskOutcome};
 use crate::fast::settlement_repo::{
     CommitOutcome, SettlementCommitRequest, SettlementRepo, SettlementRepoError, SettlementStatus,
 };
 use crate::fast::state_sync::{InDoubtOrder, InDoubtResolution, RecoveryAction, RecoveryPlan};
+use crate::fast::trade_lifecycle::{parse_trade_status, TradeStatus};
 use crate::fast::trading_gate::TradingGate;
 use crate::order::OrderFlow;
 use crate::types::enums::{OrderType, Side};
@@ -373,6 +376,10 @@ pub struct ExecutionServiceImpl {
     /// 成交耐久日志（MT-P3-01，可选）—— 挂载后 `on_market_trade` 先 `append + fsync` 成功再更新内存。
     fill_wal: Option<Arc<FillWal>>,
 
+    /// 独立 Trade 生命周期 WAL（NEX-003 Stage 2B-1，可选）——`set_fill_wal` 自动打开同目录
+    /// sidecar（`<fill_wal_stem>.lifecycle.wal`）；已挂载 FillWal/require_fill_wal 时必须存在。
+    trade_lifecycle_wal: Option<Arc<TradeLifecycleWal>>,
+
     /// 结算 D1 仓储（MT-P3-03，可选）—— 挂载后 `apply_settlement` 必须同步等待 PG COMMIT。
     settlement_repo: Option<Arc<SettlementRepo>>,
 
@@ -431,6 +438,20 @@ impl RiskStateInternal {
     }
 }
 
+/// NEX-003 Stage 2B-1：单条 `TradeEvent` 的处理结果（内部用于 `on_market_trade` 与
+/// `apply_recovery` 精确区分 Applied / Duplicate / 迟到忽略 / fail-closed）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TradeProcessOutcome {
+    /// 首次生效（MATCHED 占位 / CONFIRMED 入账 / FAILED 冲销或首见登记）。
+    Applied,
+    /// 同态重复，幂等无变更。
+    Duplicate,
+    /// CONFIRMED 后迟到 MATCHED：幂等忽略，无变更。
+    LateMatchedIgnored,
+    /// 校验/WAL/账务/风控失败，已 fail-closed Halt（无部分内存变更）。
+    FailedClosed,
+}
+
 impl ExecutionServiceImpl {
     /// 创建新的执行服务实例。
     ///
@@ -463,6 +484,7 @@ impl ExecutionServiceImpl {
             trading_gate,
             risk_engine: None,
             fill_wal: None,
+            trade_lifecycle_wal: None,
             settlement_repo: None,
             require_fill_wal: false,
             require_settlement_identity: false,
@@ -567,6 +589,7 @@ impl ExecutionServiceImpl {
             trading_gate: Arc::new(TradingGate::new()),
             risk_engine: None,
             fill_wal: None,
+            trade_lifecycle_wal: None,
             settlement_repo: None,
             require_fill_wal: false,
             require_settlement_identity: false,
@@ -575,8 +598,35 @@ impl ExecutionServiceImpl {
     }
 
     /// 挂载成交耐久日志（MT-P3-01）。此后 `on_market_trade` 强制先写 WAL + fsync 再改内存账簿。
+    ///
+    /// NEX-003 Stage 2B-1：同时自动打开同目录独立生命周期 WAL sidecar
+    /// （`<fill_wal_stem>.lifecycle.wal`），使既有调用方仅调用本方法即可获得
+    /// FillFact WAL + TradeLifecycle WAL 双写；打开失败则保持 None 并由 `on_market_trade` fail-closed。
     pub fn set_fill_wal(&mut self, wal: Arc<FillWal>) {
+        let lifecycle_path = wal.path().with_extension("lifecycle.wal");
+        match TradeLifecycleWal::open(&lifecycle_path) {
+            Ok(lifecycle_wal) => {
+                self.trade_lifecycle_wal = Some(Arc::new(lifecycle_wal));
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "set_fill_wal: 打开生命周期 WAL sidecar 失败 path={}: {e}（on_market_trade 将 fail-closed）",
+                    lifecycle_path.display()
+                );
+                self.trade_lifecycle_wal = None;
+            }
+        }
         self.fill_wal = Some(wal);
+    }
+
+    /// 显式挂载独立 Trade 生命周期 WAL（NEX-003 Stage 2B-1；测试/装配可注入自定义路径）。
+    pub fn set_trade_lifecycle_wal(&mut self, wal: Arc<TradeLifecycleWal>) {
+        self.trade_lifecycle_wal = Some(wal);
+    }
+
+    /// 只读访问已挂载的生命周期 WAL（供测试/运维断言追加结果）。
+    pub fn trade_lifecycle_wal(&self) -> Option<&Arc<TradeLifecycleWal>> {
+        self.trade_lifecycle_wal.as_ref()
     }
 
     /// 挂载结算 D1 仓储（MT-P3-03）。挂载后 `apply_settlement` 走 PG D1，必须携带 `settlement_id`。
@@ -668,6 +718,76 @@ impl ExecutionServiceImpl {
     /// 列出全部成交记录（JSON 字符串）。
     pub fn list_fills_json(&self) -> String {
         self.fill_ledger.to_json()
+    }
+
+    /// NEX-003 Stage 2C-3：启动恢复——把 `FillLedger` 中由 lifecycle WAL 重放还原的
+    /// pending trades 恢复到 `RiskEngine` pending 暴露与 `risk_state.positions` 净仓位。
+    ///
+    /// - **仅启动恢复使用**：pending 后续仍由 `on_market_trade` 的 CONFIRMED/FAILED 收敛；
+    ///   本方法不写 WAL、不改 confirmed ledger/PnL、不发网络请求、不调用 cancel；
+    /// - `risk_engine == None`（内存 mock/无风控）→ `Ok(0)`；
+    /// - 每个 pending 调 `RiskEngine::on_trade_matched(..., reserve_release=None)`：
+    ///   重启后没有订单级预留可释放，保守持有、不猜测/不释放预留；
+    ///   使用 `rec.order_id` 作为 order_id；
+    /// - `Applied` → `risk_state.positions` 加 signed qty（BUY +size / SELL -size，
+    ///   与 `on_market_trade` MATCHED 路径一致）；`Duplicate` → 已恢复过（如 StateSync
+    ///   `apply_recovery` 已处理），不再累加 `risk_state`；
+    /// - 其他结果 / Err / 未知 side → 返回 `Err`（调用方 fail-closed Halt），不得静默忽略；
+    /// - 重复调用幂等：第二次全部 `Duplicate`，返回 `Ok(0)` 且 `risk_state` 不重复累加。
+    pub async fn restore_pending_risk_from_ledger(&self) -> Result<usize, String> {
+        let Some(re) = self.risk_engine.as_ref() else {
+            return Ok(0);
+        };
+        let pending = self.fill_ledger.pending_list();
+        let mut restored = 0usize;
+        for rec in pending {
+            let side = match rec.side.as_str() {
+                "BUY" => Side::Buy,
+                "SELL" => Side::Sell,
+                other => {
+                    return Err(format!(
+                        "恢复 pending 风控失败：未知 side trade_id={} order_id={} side={:?}",
+                        rec.trade_id, rec.order_id, other
+                    ));
+                }
+            };
+            let filled_notional = rec.filled_price * rec.size;
+            match re.on_trade_matched(
+                &rec.trade_id,
+                &rec.order_id,
+                &rec.token_id,
+                side,
+                rec.size,
+                filled_notional,
+                None,
+            ) {
+                Ok(TradeRiskOutcome::Applied) => {
+                    let mut rs = self.risk_state.lock().await;
+                    let entry = rs.positions.entry(rec.token_id.clone()).or_insert(0.0);
+                    match side {
+                        Side::Buy => *entry += rec.size,
+                        Side::Sell => *entry -= rec.size,
+                    }
+                    restored += 1;
+                }
+                Ok(TradeRiskOutcome::Duplicate) => {
+                    // 已恢复过（如 StateSync apply_recovery / 上次 restore）：不重复累加 risk_state。
+                }
+                Ok(other) => {
+                    return Err(format!(
+                        "恢复 pending 风控结果异常 trade_id={} order_id={}: {:?}",
+                        rec.trade_id, rec.order_id, other
+                    ));
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "恢复 pending 风控失败 trade_id={} order_id={}: {e}",
+                        rec.trade_id, rec.order_id
+                    ));
+                }
+            }
+        }
+        Ok(restored)
     }
 
     /// 结算事件统一入口（MT-P3-03）。
@@ -1219,20 +1339,140 @@ impl ExecutionServiceImpl {
         }
     }
 
-    /// P1-006：异步成交同步。
+    // ========================================================================
+    // NEX-003 Stage 2B-1：三态成交分流（MATCHED 占位 / CONFIRMED 转正 / FAILED 冲销）
+    // ========================================================================
+
+    /// 追加 FillFact 到成交 WAL（若挂载）；失败/冲突按 durable halt 模式处理并返回 false。
+    async fn append_fill_wal_or_halt(&self, fact: &FillFact) -> bool {
+        let Some(wal) = self.fill_wal.as_ref() else {
+            return true;
+        };
+        match wal.append_fill(fact) {
+            Ok(_) => true,
+            Err(e @ WalAppendError::Conflict(_)) => {
+                let detail = format!(
+                    "WAL 成交身份冲突 trade_id={} order_id={}: {e}",
+                    fact.trade_id, fact.exchange_order_id
+                );
+                tracing::error!("on_market_trade: {detail}（FAIL-CLOSED）");
+                self.halt_persisted(&detail).await;
+                false
+            }
+            Err(e) => {
+                // R7-REV-003 / T-02：WAL 无法确认持久化时必须 durable Halt，
+                // 不能只关内存闸门（重启后该笔成交将无任何痕迹）。
+                let detail = format!("FillWal 耐久写入失败 trade_id={}: {e}", fact.trade_id);
+                tracing::error!(
+                    "on_market_trade: {detail}（FAIL-CLOSED 停新单，内存未入账） order_id={}",
+                    fact.exchange_order_id
+                );
+                let durability = self.halt_persisted(&detail).await;
+                if matches!(durability, HaltDurability::MemoryOnly(_)) {
+                    tracing::error!(
+                        "on_market_trade: durable Halt 未落库（{:?}）；进入进程级致命关闭流程（DEC-0007）",
+                        durability
+                    );
+                    self.trigger_fatal(&fact.trade_id, &detail);
+                }
+                false
+            }
+        }
+    }
+
+    /// 追加 TradeLifecycleFact 到独立生命周期 WAL（若挂载）；失败/冲突按 durable halt 模式处理并返回 false。
+    async fn append_lifecycle_wal_or_halt(
+        &self,
+        account_id: &str,
+        trade_id: &str,
+        order_id: &str,
+        status: TradeStatus,
+    ) -> bool {
+        let Some(wal) = self.trade_lifecycle_wal.as_ref() else {
+            return true;
+        };
+        let fact = TradeLifecycleFact::new(account_id, trade_id, status);
+        match wal.append_event(&fact) {
+            Ok(_) => true,
+            Err(e @ WalAppendError::Conflict(_)) => {
+                let detail = format!(
+                    "生命周期 WAL 状态冲突 trade_id={trade_id} order_id={order_id} status={status}: {e}"
+                );
+                tracing::error!("on_market_trade: {detail}（FAIL-CLOSED）");
+                let durability = self.halt_persisted(&detail).await;
+                if matches!(durability, HaltDurability::MemoryOnly(_)) {
+                    tracing::error!(
+                        "on_market_trade: durable Halt 未落库（{:?}）；进入进程级致命关闭流程（DEC-0007）",
+                        durability
+                    );
+                    self.trigger_fatal(trade_id, &detail);
+                }
+                false
+            }
+            Err(e) => {
+                let detail = format!(
+                    "生命周期 WAL 耐久写入失败 trade_id={trade_id} order_id={order_id} status={status}: {e}"
+                );
+                tracing::error!("on_market_trade: {detail}（FAIL-CLOSED 停新单，内存未入账）");
+                let durability = self.halt_persisted(&detail).await;
+                if matches!(durability, HaltDurability::MemoryOnly(_)) {
+                    tracing::error!(
+                        "on_market_trade: durable Halt 未落库（{:?}）；进入进程级致命关闭流程（DEC-0007）",
+                        durability
+                    );
+                    self.trigger_fatal(trade_id, &detail);
+                }
+                false
+            }
+        }
+    }
+
+    /// 成交账务/风控 fail-closed Halt（不吞错、不继续部分处理）。
+    async fn halt_trade_fail_closed(&self, detail: &str) {
+        tracing::error!("on_market_trade: {detail}（FAIL-CLOSED）");
+        self.halt_persisted(detail).await;
+    }
+
+    /// P1-006 / NEX-003 Stage 2B-1：异步成交同步（对外 unit 接口，内部返回处理结果）。
     ///
-    /// 将 market_events 轮询到的成交事件（TradeEvent）同步到：
-    /// 1. RiskEngine 权威仓位（on_fill）
-    /// 2. 内部 risk_state 快照（保持与 snapshot_positions 一致）
-    /// 3. FillLedger 成交账簿
-    /// 4. OrderStore 订单状态
+    /// 按真实 `trade.status` 三态分流：
+    /// - `MATCHED`：WAL（FillFact + lifecycle Matched）→ `FillLedger::record_matched`（pending 占位）
+    ///   → `RiskEngine::on_trade_matched`（order-level 预留释放 + pending 占位）→
+    ///   `risk_state.positions` signed 更新 + `OrderStore::apply_fill` 一次；
+    /// - `CONFIRMED`：WAL（FillFact 幂等 + lifecycle Confirmed）→ `FillLedger::confirm`（pending→confirmed
+    ///   或 first-seen）→ `RiskEngine::on_trade_confirmed`；仅 first-seen CONFIRMED 才更新
+    ///   risk_state / OrderStore（pending 转正不重复累计）；
+    /// - `FAILED`：WAL（lifecycle Failed；不新写 FillFact）→ `FillLedger::fail`（幂等冲销 pending 一次）
+    ///   → `RiskEngine::on_trade_failed`；释放 pending 时按 signed 值回滚 risk_state，不恢复 order reserve、
+    ///   不 apply_fill；不调用远端撤单（自动撤单在 Stage 2B-2）。
+    ///
+    /// 状态非法/未知/冲突、WAL 失败、预留不足等一律 fail-closed Halt 且不修改内存（WAL 先于内存）。
+    /// 重复事件（账本/风控均为幂等 Duplicate 或 CONFIRMED 后迟到 MATCHED）幂等跳过，不触发 Halt。
     pub async fn on_market_trade(&self, trade: &TradeEvent) {
+        let _ = self.process_market_trade(trade).await;
+    }
+
+    /// `on_market_trade` 内部实现（返回处置结果供 `apply_recovery` 精确判定）。
+    async fn process_market_trade(&self, trade: &TradeEvent) -> TradeProcessOutcome {
+        // 0. 入口解析真实 status：空/缺失/MINED/未知/小写 → fail-closed Halt，不改任何状态。
+        let status = match parse_trade_status(&trade.status) {
+            Ok(s) => s,
+            Err(e) => {
+                let detail = format!(
+                    "成交事件 status 非法 trade_id={} order_id={} raw={:?}: {e}",
+                    trade.trade_id, trade.order_id, trade.status
+                );
+                self.halt_trade_fail_closed(&detail).await;
+                return TradeProcessOutcome::FailedClosed;
+            }
+        };
+
         let side = match trade.side.as_str() {
             "BUY" => Side::Buy,
             "SELL" => Side::Sell,
             _ => {
                 tracing::warn!("忽略未知 side 的成交事件: {}", trade.side);
-                return;
+                return TradeProcessOutcome::FailedClosed;
             }
         };
 
@@ -1241,15 +1481,23 @@ impl ExecutionServiceImpl {
             let detail = "production 要求 FillWal 已挂载，但当前未挂载（拒绝成交处理）".to_string();
             tracing::error!("on_market_trade: {detail}");
             self.halt_persisted(&detail).await;
-            return;
+            return TradeProcessOutcome::FailedClosed;
+        }
+        // NEX-003 Stage 2B-1：若 require_fill_wal 或已挂载 FillWal，必须同时挂载生命周期 WAL；
+        // 旧 mock 模式（fill_wal None 且 require_fill_wal=false）允许无 WAL，保持既有测试可用。
+        if (self.require_fill_wal || self.fill_wal.is_some()) && self.trade_lifecycle_wal.is_none() {
+            let detail =
+                "已启用/挂载 FillWal，但 TradeLifecycleWal 未挂载（拒绝成交处理）".to_string();
+            tracing::error!("on_market_trade: {detail}");
+            self.halt_persisted(&detail).await;
+            return TradeProcessOutcome::FailedClosed;
         }
 
         // FR-001：空 trade_id 无法建立成交身份 → fail-closed（禁止回退 order_id 或去重）。
         if trade.trade_id.trim().is_empty() {
             let detail = format!("成交事件缺少 trade_id（order_id={}）", trade.order_id);
-            tracing::error!("on_market_trade: {detail}（FAIL-CLOSED）");
-            self.halt_persisted(&detail).await;
-            return;
+            self.halt_trade_fail_closed(&detail).await;
+            return TradeProcessOutcome::FailedClosed;
         }
 
         // A2 / P1-01：WAL 与 FillLedger 共用同一规范化成交事实。
@@ -1268,6 +1516,10 @@ impl ExecutionServiceImpl {
         };
         let existing_order = self.order_store.get_by_exchange_order_id(&trade.order_id);
         let client_order_id = existing_order.as_ref().map(|s| s.client_order_id.clone());
+        // NEX-003 Stage 2B-1：order-level 预留 key = client_order_id（缺失回退 trade.order_id）。
+        let reserve_key = client_order_id
+            .clone()
+            .unwrap_or_else(|| trade.order_id.clone());
         // MT-P3-02-01：方向只能来自下单时持久化的权威值；缺失保持 None（禁止默认值）。
         let direction = existing_order.as_ref().and_then(|s| s.direction.clone());
         // 限价优先取订单簿；未知时回退成交价（仅作滑点基准，不伪造订单限价）。
@@ -1277,7 +1529,7 @@ impl ExecutionServiceImpl {
             .filter(|&p| p > 0.0)
             .unwrap_or(trade.price);
         let fact = FillFact {
-            account_id,
+            account_id: account_id.clone(),
             trade_id: trade.trade_id.clone(),
             exchange_order_id: trade.order_id.clone(),
             client_order_id,
@@ -1292,70 +1544,13 @@ impl ExecutionServiceImpl {
             filled_at,
         };
         let rec = FillRecord::from_fact(&fact);
-        // P1-01：WAL 是成交事实的耐久权威。必须先完成 append/幂等判定，再更新内存。
-        // WAL 内部对同 `(account_id, trade_id)` 做完整身份比较：
-        //   同事实 → Duplicate（不追加）；异事实 → Conflict（fail-closed）。
-        if let Some(wal) = self.fill_wal.as_ref() {
-            match wal.append_fill(&fact) {
-                Ok(_) => {}
-                Err(e @ WalAppendError::Conflict(_)) => {
-                    let detail = format!(
-                        "WAL 成交身份冲突 trade_id={} order_id={}: {e}",
-                        trade.trade_id, trade.order_id
-                    );
-                    tracing::error!("on_market_trade: {detail}（FAIL-CLOSED）");
-                    self.halt_persisted(&detail).await;
-                    return;
-                }
-                Err(e) => {
-                    // R7-REV-003 / T-02：WAL 无法确认持久化时必须 durable Halt，
-                    // 不能只关内存闸门（重启后该笔成交将无任何痕迹）。
-                    let detail = format!("FillWal 耐久写入失败 trade_id={}: {e}", trade.trade_id);
-                    tracing::error!(
-                        "on_market_trade: {detail}（FAIL-CLOSED 停新单，内存未入账）\
-                         order_id={}",
-                        trade.order_id
-                    );
-                    let durability = self.halt_persisted(&detail).await;
-                    if matches!(durability, HaltDurability::MemoryOnly(_)) {
-                        tracing::error!(
-                            "on_market_trade: durable Halt 未落库（{:?}）；\
-                             进入进程级致命关闭流程（DEC-0007）",
-                            durability
-                        );
-                        self.trigger_fatal(&trade.trade_id, &detail);
-                    }
-                    return;
-                }
-            }
-        }
-
-        // P0-015 / FR-001/003/004：原子入账（去重 + 明细 + 订单聚合同一把锁）。
-        // 与前面只读判重之间仍可能并发，record() 负责最终裁决。
-        match self.fill_ledger.record(rec) {
-            Ok(RecordOutcome::Inserted) => {}
-            Ok(RecordOutcome::Duplicate) => {
-                tracing::debug!("on_market_trade: trade_id={} 已处理，跳过", trade.trade_id);
-                return;
-            }
-            Err(e) => {
-                let detail = format!(
-                    "成交入账失败 trade_id={} order_id={}: {e}",
-                    trade.trade_id, trade.order_id
-                );
-                tracing::error!("on_market_trade: {detail}（FAIL-CLOSED）");
-                self.halt_persisted(&detail).await;
-                return;
-            }
-        }
-
         let notional = trade.price * trade.size;
 
-        // B1 / P1-008：在适配层解析订单身份与限价，算出**订单级**预留释放额。
+        // B1 / P1-008 / NEX-003：在适配层解析订单身份与限价，算出**订单级**预留释放额。
         // 预留入池 = limit_price × quantity，故按 limit_price × 本笔增量释放；
-        // 成交暴露仍按实际执行价（notional）。身份/限价未知 → None（保守持有预留，
-        // 交对账/reconciliation 处理），绝不静默按执行名义释放。
-        let reserve_release = match self.order_store.get_by_exchange_order_id(&trade.order_id) {
+        // 成交暴露仍按实际执行价（notional）。身份/限价未知 → None（保守持有预留），
+        // 绝不静默按执行名义释放。SELL：无开仓预留，无需释放。
+        let reserve_release = match existing_order.as_ref() {
             Some(st) if st.side == "BUY" => {
                 if st.limit_price > 0.0 {
                     Some(trade.size * st.limit_price)
@@ -1368,7 +1563,6 @@ impl ExecutionServiceImpl {
                     None
                 }
             }
-            // SELL：无开仓预留，无需释放。
             Some(_) => None,
             None => {
                 if matches!(side, Side::Buy) {
@@ -1382,29 +1576,441 @@ impl ExecutionServiceImpl {
             }
         };
 
-        // 1. RiskEngine 权威仓位
-        if let Some(re) = self.risk_engine.as_ref() {
-            re.on_fill(&trade.token_id, side, trade.size, notional, reserve_release);
-        }
+        match status {
+            TradeStatus::Matched => {
+                // WAL 顺序：先 FillFact（若挂载）再 lifecycle Matched；任何失败 Halt 不碰内存。
+                if !self.append_fill_wal_or_halt(&fact).await {
+                    return TradeProcessOutcome::FailedClosed;
+                }
+                if !self
+                    .append_lifecycle_wal_or_halt(
+                        &account_id,
+                        &trade.trade_id,
+                        &trade.order_id,
+                        TradeStatus::Matched,
+                    )
+                    .await
+                {
+                    return TradeProcessOutcome::FailedClosed;
+                }
 
-        // 2. 内部 risk_state 快照
-        {
-            let mut rs = self.risk_state.lock().await;
-            let entry = rs.positions.entry(trade.token_id.clone()).or_insert(0.0);
-            match side {
-                Side::Buy => *entry += trade.size,
-                Side::Sell => *entry -= trade.size,
+                match self.fill_ledger.record_matched(rec) {
+                    Ok(RecordOutcome::Inserted) => {
+                        if let Some(re) = self.risk_engine.as_ref() {
+                            match re.on_trade_matched(
+                                &trade.trade_id,
+                                &reserve_key,
+                                &trade.token_id,
+                                side,
+                                trade.size,
+                                notional,
+                                reserve_release,
+                            ) {
+                                Ok(TradeRiskOutcome::Applied) => {}
+                                Ok(other) => {
+                                    let detail = format!(
+                                        "MATCHED 风控结果不一致 trade_id={} order_id={}: ledger=Inserted risk={other:?}",
+                                        trade.trade_id, trade.order_id
+                                    );
+                                    self.halt_trade_fail_closed(&detail).await;
+                                    return TradeProcessOutcome::FailedClosed;
+                                }
+                                Err(e) => {
+                                    let detail = format!(
+                                        "MATCHED 风控处理失败 trade_id={} order_id={}: {e}",
+                                        trade.trade_id, trade.order_id
+                                    );
+                                    self.halt_trade_fail_closed(&detail).await;
+                                    return TradeProcessOutcome::FailedClosed;
+                                }
+                            }
+                        }
+                        // 首次成功：signed risk_state 更新（Buy + / Sell -）与 OrderStore 增量一次。
+                        {
+                            let mut rs = self.risk_state.lock().await;
+                            let entry = rs.positions.entry(trade.token_id.clone()).or_insert(0.0);
+                            match side {
+                                Side::Buy => *entry += trade.size,
+                                Side::Sell => *entry -= trade.size,
+                            }
+                        }
+                        if !self
+                            .order_store
+                            .apply_fill_by_exchange_order_id(&trade.order_id, trade.size)
+                            .is_some()
+                        {
+                            tracing::warn!(
+                                "on_market_trade: OrderStore apply_fill 未命中订单（不阻止账务）trade_id={} order_id={} size={}",
+                                trade.trade_id,
+                                trade.order_id,
+                                trade.size
+                            );
+                        }
+                        TradeProcessOutcome::Applied
+                    }
+                    Ok(RecordOutcome::Duplicate) => {
+                        // 账本显示同态重复/已 confirmed：核对风控也必须幂等（或合法迟到忽略）。
+                        if let Some(re) = self.risk_engine.as_ref() {
+                            match re.on_trade_matched(
+                                &trade.trade_id,
+                                &reserve_key,
+                                &trade.token_id,
+                                side,
+                                trade.size,
+                                notional,
+                                reserve_release,
+                            ) {
+                                Ok(TradeRiskOutcome::Duplicate) => {
+                                    tracing::debug!(
+                                        "on_market_trade: MATCHED 重复 trade_id={} 已处理，跳过",
+                                        trade.trade_id
+                                    );
+                                    TradeProcessOutcome::Duplicate
+                                }
+                                Ok(TradeRiskOutcome::LateMatchedIgnored) => {
+                                    tracing::warn!(
+                                        "on_market_trade: CONFIRMED 后迟到 MATCHED 已忽略 trade_id={}",
+                                        trade.trade_id
+                                    );
+                                    TradeProcessOutcome::LateMatchedIgnored
+                                }
+                                Ok(other) => {
+                                    let detail = format!(
+                                        "MATCHED 重复事件风控结果不一致 trade_id={} order_id={}: ledger=Duplicate risk={other:?}",
+                                        trade.trade_id, trade.order_id
+                                    );
+                                    self.halt_trade_fail_closed(&detail).await;
+                                    TradeProcessOutcome::FailedClosed
+                                }
+                                Err(e) => {
+                                    let detail = format!(
+                                        "MATCHED 重复事件风控处理失败 trade_id={} order_id={}: {e}",
+                                        trade.trade_id, trade.order_id
+                                    );
+                                    self.halt_trade_fail_closed(&detail).await;
+                                    TradeProcessOutcome::FailedClosed
+                                }
+                            }
+                        } else {
+                            tracing::debug!(
+                                "on_market_trade: MATCHED 重复 trade_id={} 已处理，跳过",
+                                trade.trade_id
+                            );
+                            TradeProcessOutcome::Duplicate
+                        }
+                    }
+                    Err(e) => {
+                        let detail = format!(
+                            "MATCHED 入账失败 trade_id={} order_id={}: {e}",
+                            trade.trade_id, trade.order_id
+                        );
+                        self.halt_trade_fail_closed(&detail).await;
+                        TradeProcessOutcome::FailedClosed
+                    }
+                }
+            }
+            TradeStatus::Confirmed => {
+                if !self.append_fill_wal_or_halt(&fact).await {
+                    return TradeProcessOutcome::FailedClosed;
+                }
+                if !self
+                    .append_lifecycle_wal_or_halt(
+                        &account_id,
+                        &trade.trade_id,
+                        &trade.order_id,
+                        TradeStatus::Confirmed,
+                    )
+                    .await
+                {
+                    return TradeProcessOutcome::FailedClosed;
+                }
+
+                let was_pending = self.fill_ledger.has_pending(&trade.trade_id);
+                match self.fill_ledger.confirm(rec) {
+                    Ok(RecordOutcome::Inserted) => {
+                        if let Some(re) = self.risk_engine.as_ref() {
+                            match re.on_trade_confirmed(
+                                &trade.trade_id,
+                                &reserve_key,
+                                &trade.token_id,
+                                side,
+                                trade.size,
+                                notional,
+                                reserve_release,
+                            ) {
+                                Ok(TradeRiskOutcome::Applied) => {}
+                                Ok(other) => {
+                                    let detail = format!(
+                                        "CONFIRMED 风控结果不一致 trade_id={} order_id={}: ledger=Inserted risk={other:?}",
+                                        trade.trade_id, trade.order_id
+                                    );
+                                    self.halt_trade_fail_closed(&detail).await;
+                                    return TradeProcessOutcome::FailedClosed;
+                                }
+                                Err(e) => {
+                                    let detail = format!(
+                                        "CONFIRMED 风控处理失败 trade_id={} order_id={}: {e}",
+                                        trade.trade_id, trade.order_id
+                                    );
+                                    self.halt_trade_fail_closed(&detail).await;
+                                    return TradeProcessOutcome::FailedClosed;
+                                }
+                            }
+                        }
+                        // pending→confirmed（was_pending=true）已在 MATCHED 更新 risk_state/OrderStore，
+                        // 此处不得重复累计；仅 first-seen CONFIRMED 首次更新。
+                        if !was_pending {
+                            {
+                                let mut rs = self.risk_state.lock().await;
+                                let entry =
+                                    rs.positions.entry(trade.token_id.clone()).or_insert(0.0);
+                                match side {
+                                    Side::Buy => *entry += trade.size,
+                                    Side::Sell => *entry -= trade.size,
+                                }
+                            }
+                            if self
+                                .order_store
+                                .apply_fill_by_exchange_order_id(&trade.order_id, trade.size)
+                                .is_none()
+                            {
+                                tracing::warn!(
+                                    "on_market_trade: OrderStore apply_fill 未命中订单（不阻止账务）trade_id={} order_id={} size={}",
+                                    trade.trade_id,
+                                    trade.order_id,
+                                    trade.size
+                                );
+                            }
+                        }
+                        TradeProcessOutcome::Applied
+                    }
+                    Ok(RecordOutcome::Duplicate) => {
+                        if let Some(re) = self.risk_engine.as_ref() {
+                            match re.on_trade_confirmed(
+                                &trade.trade_id,
+                                &reserve_key,
+                                &trade.token_id,
+                                side,
+                                trade.size,
+                                notional,
+                                reserve_release,
+                            ) {
+                                Ok(TradeRiskOutcome::Duplicate) => {
+                                    tracing::debug!(
+                                        "on_market_trade: CONFIRMED 重复 trade_id={} 已处理，跳过",
+                                        trade.trade_id
+                                    );
+                                    TradeProcessOutcome::Duplicate
+                                }
+                                Ok(other) => {
+                                    let detail = format!(
+                                        "CONFIRMED 重复事件风控结果不一致 trade_id={} order_id={}: ledger=Duplicate risk={other:?}",
+                                        trade.trade_id, trade.order_id
+                                    );
+                                    self.halt_trade_fail_closed(&detail).await;
+                                    TradeProcessOutcome::FailedClosed
+                                }
+                                Err(e) => {
+                                    let detail = format!(
+                                        "CONFIRMED 重复事件风控处理失败 trade_id={} order_id={}: {e}",
+                                        trade.trade_id, trade.order_id
+                                    );
+                                    self.halt_trade_fail_closed(&detail).await;
+                                    TradeProcessOutcome::FailedClosed
+                                }
+                            }
+                        } else {
+                            tracing::debug!(
+                                "on_market_trade: CONFIRMED 重复 trade_id={} 已处理，跳过",
+                                trade.trade_id
+                            );
+                            TradeProcessOutcome::Duplicate
+                        }
+                    }
+                    Err(e) => {
+                        let detail = format!(
+                            "CONFIRMED 入账失败 trade_id={} order_id={}: {e}",
+                            trade.trade_id, trade.order_id
+                        );
+                        self.halt_trade_fail_closed(&detail).await;
+                        TradeProcessOutcome::FailedClosed
+                    }
+                }
+            }
+            TradeStatus::Failed => {
+                // FAILED 不新写 FillFact（若先前 MATCHED 已有 fact 保留）；WAL 先写 lifecycle Failed。
+                if !self
+                    .append_lifecycle_wal_or_halt(
+                        &account_id,
+                        &trade.trade_id,
+                        &trade.order_id,
+                        TradeStatus::Failed,
+                    )
+                    .await
+                {
+                    return TradeProcessOutcome::FailedClosed;
+                }
+
+                match self.fill_ledger.fail(&trade.trade_id) {
+                    Ok(FailOutcome::Released(pending)) => {
+                        if pending.token_id != trade.token_id {
+                            let detail = format!(
+                                "FAILED pending token 不一致 trade_id={} ledger_token={} event_token={}",
+                                trade.trade_id, pending.token_id, trade.token_id
+                            );
+                            self.halt_trade_fail_closed(&detail).await;
+                            return TradeProcessOutcome::FailedClosed;
+                        }
+                        if pending.side != "BUY" && pending.side != "SELL" {
+                            let detail = format!(
+                                "FAILED pending side 非法 trade_id={} side={:?}",
+                                trade.trade_id, pending.side
+                            );
+                            self.halt_trade_fail_closed(&detail).await;
+                            return TradeProcessOutcome::FailedClosed;
+                        }
+                        if let Some(re) = self.risk_engine.as_ref() {
+                            match re.on_trade_failed(&trade.trade_id, &trade.token_id) {
+                                Ok(TradeRiskOutcome::Released(risk_pending)) => {
+                                    let ledger_notional = pending.notional();
+                                    let consistent = risk_pending.token_id == pending.token_id
+                                        && risk_pending.side.as_str() == pending.side.as_str()
+                                        && (risk_pending.qty - pending.size).abs() <= 1e-9
+                                        && (risk_pending.filled_notional - ledger_notional).abs()
+                                            <= 1e-9;
+                                    if !consistent {
+                                        let detail = format!(
+                                            "FAILED 释放的 pending 不一致 trade_id={} ledger=(token={}, side={}, qty={}, notional={}) risk=(token={}, side={:?}, qty={}, notional={})",
+                                            trade.trade_id,
+                                            pending.token_id,
+                                            pending.side,
+                                            pending.size,
+                                            ledger_notional,
+                                            risk_pending.token_id,
+                                            risk_pending.side,
+                                            risk_pending.qty,
+                                            risk_pending.filled_notional
+                                        );
+                                        self.halt_trade_fail_closed(&detail).await;
+                                        return TradeProcessOutcome::FailedClosed;
+                                    }
+                                }
+                                Ok(other) => {
+                                    let detail = format!(
+                                        "FAILED 风控结果不一致 trade_id={} order_id={}: ledger=Released risk={other:?}",
+                                        trade.trade_id, trade.order_id
+                                    );
+                                    self.halt_trade_fail_closed(&detail).await;
+                                    return TradeProcessOutcome::FailedClosed;
+                                }
+                                Err(e) => {
+                                    let detail = format!(
+                                        "FAILED 风控处理失败 trade_id={} order_id={}: {e}",
+                                        trade.trade_id, trade.order_id
+                                    );
+                                    self.halt_trade_fail_closed(&detail).await;
+                                    return TradeProcessOutcome::FailedClosed;
+                                }
+                            }
+                        }
+                        // 按 pending signed 值精确反向回滚 risk_state（Buy 减回 / Sell 加回）；
+                        // 不恢复已释放的 order reserve、不 apply_fill。
+                        {
+                            let mut rs = self.risk_state.lock().await;
+                            let entry = rs.positions.entry(pending.token_id.clone()).or_insert(0.0);
+                            if pending.side == "BUY" {
+                                *entry -= pending.size;
+                            } else {
+                                *entry += pending.size;
+                            }
+                        }
+                        // NEX-003 Stage 2B-2：账务冲销后对仍活动的本单执行远端单笔撤单；
+                        // 远端失败 → Halt 并返回 FailedClosed（账务已持久化 FAILED 冲销不回滚）。
+                        if !self
+                            .cancel_active_order_for_failed_trade(&trade.order_id, &trade.trade_id)
+                            .await
+                        {
+                            return TradeProcessOutcome::FailedClosed;
+                        }
+                        TradeProcessOutcome::Applied
+                    }
+                    Ok(FailOutcome::FirstSeen) => {
+                        if let Some(re) = self.risk_engine.as_ref() {
+                            match re.on_trade_failed(&trade.trade_id, &trade.token_id) {
+                                Ok(TradeRiskOutcome::FailedNoop) => {}
+                                Ok(other) => {
+                                    let detail = format!(
+                                        "FAILED(first-seen) 风控结果不一致 trade_id={} order_id={}: ledger=FirstSeen risk={other:?}",
+                                        trade.trade_id, trade.order_id
+                                    );
+                                    self.halt_trade_fail_closed(&detail).await;
+                                    return TradeProcessOutcome::FailedClosed;
+                                }
+                                Err(e) => {
+                                    let detail = format!(
+                                        "FAILED(first-seen) 风控处理失败 trade_id={} order_id={}: {e}",
+                                        trade.trade_id, trade.order_id
+                                    );
+                                    self.halt_trade_fail_closed(&detail).await;
+                                    return TradeProcessOutcome::FailedClosed;
+                                }
+                            }
+                        }
+                        // first-seen FAILED：不改变 positions / OrderStore；仍对仍活动的本单执行单笔撤单。
+                        if !self
+                            .cancel_active_order_for_failed_trade(&trade.order_id, &trade.trade_id)
+                            .await
+                        {
+                            return TradeProcessOutcome::FailedClosed;
+                        }
+                        TradeProcessOutcome::Applied
+                    }
+                    Ok(FailOutcome::Duplicate) => {
+                        if let Some(re) = self.risk_engine.as_ref() {
+                            match re.on_trade_failed(&trade.trade_id, &trade.token_id) {
+                                Ok(TradeRiskOutcome::Duplicate) => {
+                                    tracing::debug!(
+                                        "on_market_trade: FAILED 重复 trade_id={} 已处理，跳过",
+                                        trade.trade_id
+                                    );
+                                    TradeProcessOutcome::Duplicate
+                                }
+                                Ok(other) => {
+                                    let detail = format!(
+                                        "FAILED 重复事件风控结果不一致 trade_id={} order_id={}: ledger=Duplicate risk={other:?}",
+                                        trade.trade_id, trade.order_id
+                                    );
+                                    self.halt_trade_fail_closed(&detail).await;
+                                    TradeProcessOutcome::FailedClosed
+                                }
+                                Err(e) => {
+                                    let detail = format!(
+                                        "FAILED 重复事件风控处理失败 trade_id={} order_id={}: {e}",
+                                        trade.trade_id, trade.order_id
+                                    );
+                                    self.halt_trade_fail_closed(&detail).await;
+                                    TradeProcessOutcome::FailedClosed
+                                }
+                            }
+                        } else {
+                            tracing::debug!(
+                                "on_market_trade: FAILED 重复 trade_id={} 已处理，跳过",
+                                trade.trade_id
+                            );
+                            TradeProcessOutcome::Duplicate
+                        }
+                    }
+                    Err(e) => {
+                        let detail = format!(
+                            "FAILED 入账失败 trade_id={} order_id={}: {e}",
+                            trade.trade_id, trade.order_id
+                        );
+                        self.halt_trade_fail_closed(&detail).await;
+                        TradeProcessOutcome::FailedClosed
+                    }
+                }
             }
         }
-
-        // 3. FillLedger 已在入口处原子入账（见上）；此处不再重复写入。
-
-        // 4. OrderStore 订单状态（P0-016：trade.order_id 是交易所订单 ID，
-        //    需按 exchange_order_id 反查，而非 client_order_id；
-        //    P1-026：用 apply_fill 增量累加，避免多笔 partial fill 绝对覆盖；
-        //    P1-027：改用 apply_fill_by_exchange_order_id 单写锁内完成，避免并发 fill lost update）
-        self.order_store
-            .apply_fill_by_exchange_order_id(&trade.order_id, trade.size);
     }
 
     /// P0-007B：应用 StateSync 生成的恢复计划，修复本地状态。
@@ -1426,6 +2032,7 @@ impl ExecutionServiceImpl {
                     price,
                     size,
                     trade_id,
+                    status,
                 } => {
                     if trade_id.trim().is_empty() {
                         RecoveryItemOutcome::Skipped("missing trade_id".into())
@@ -1461,7 +2068,14 @@ impl ExecutionServiceImpl {
                             filled_at,
                         };
                         let rec = FillRecord::from_fact(&fact);
-                        match self.fill_ledger.known_trade_matches(&rec) {
+                        // NEX-003 Stage 2B-1：FAILED 不走 confirmed fill 预检（CONFIRMED→FAILED 必须由
+                        // 三态状态机 fail-closed 拒绝，而非被当成 duplicate 跳过）；其余状态保留原预检。
+                        let precheck = if matches!(status, TradeStatus::Failed) {
+                            None
+                        } else {
+                            self.fill_ledger.known_trade_matches(&rec)
+                        };
+                        match precheck {
                             Some(true) => RecoveryItemOutcome::Skipped("duplicate trade_id".into()),
                             Some(false) => {
                                 let detail =
@@ -1483,15 +2097,20 @@ impl ExecutionServiceImpl {
                                     maker_order_id: String::new(),
                                     trader_side: "TAKER".to_string(),
                                     owner: String::new(),
-                                    status: "MATCHED".to_string(),
+                                    // NEX-003 Stage 2A/2B-1：透传真实 trade.status 并走三态分流
+                                    status: status.as_str().to_string(),
                                 };
-                                self.on_market_trade(&trade).await;
-                                if self.fill_ledger.has_trade(trade_id) {
-                                    RecoveryItemOutcome::Applied
-                                } else {
-                                    RecoveryItemOutcome::Failed(
-                                        "trade 未被 FillLedger 接收（Halt/错误）".into(),
-                                    )
+                                match self.process_market_trade(&trade).await {
+                                    TradeProcessOutcome::Applied => RecoveryItemOutcome::Applied,
+                                    TradeProcessOutcome::Duplicate
+                                    | TradeProcessOutcome::LateMatchedIgnored => {
+                                        RecoveryItemOutcome::Skipped("duplicate trade_id".into())
+                                    }
+                                    TradeProcessOutcome::FailedClosed => {
+                                        RecoveryItemOutcome::Failed(
+                                            "trade 未被 FillLedger 接收（Halt/错误）".into(),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1578,16 +2197,28 @@ impl ExecutionServiceImpl {
         }
     }
 
-    /// A1：取消成功（活动态→Cancelled）后释放该单剩余预留。
+    /// A1 / NEX-003：取消成功（活动态→Cancelled）后释放该单剩余预留。
     ///
     /// 仅 BUY；`limit_price`/`remaining` 非正时**告警并跳过释放**（保守 fail-closed）。
+    /// NEX-003 Stage 2B-1：按 `client_order_id` 释放**本单** order-level 预留；
+    /// 缺失/超额只记录 error，绝不回退到池化 `release_reserve` 跨单偷扣。
     fn release_reserve_on_cancel(&self, st: &crate::fast::order_state::OrderState) {
         if st.side != "BUY" {
             return;
         }
         if st.limit_price > 0.0 && st.remaining_size > 0.0 {
             if let Some(re) = self.risk_engine.as_ref() {
-                re.release_reserve(&st.token_id, st.remaining_size * st.limit_price);
+                let notional = st.remaining_size * st.limit_price;
+                if let Err(e) =
+                    re.release_order_reserve(&st.client_order_id, &st.token_id, notional)
+                {
+                    tracing::error!(
+                        "settle_cancel: order-level 预留释放失败（fail-closed，不跨单挪用）client_order_id={} token_id={} notional={}: {e}",
+                        st.client_order_id,
+                        st.token_id,
+                        notional
+                    );
+                }
             }
         } else {
             tracing::warn!(
@@ -1595,6 +2226,114 @@ impl ExecutionServiceImpl {
                 st.client_order_id,
                 st.limit_price,
                 st.remaining_size
+            );
+        }
+    }
+
+    /// NEX-003 Stage 2B-2：FAILED 后对仍活动的**本单**执行远端单笔撤单，远端成功后才本地 settle。
+    ///
+    /// - 通过 `OrderStore::get_by_exchange_order_id(trade.order_id)` 定位本单；不存在或
+    ///   已终态（Filled/Cancelled/Rejected/Expired）→ 不发撤单请求、不 Halt、不释放预留；
+    /// - 仅活动态（Received/Submitted/Live/PartialFilled）才调用单笔 `ClobClient::cancel_order`
+    ///   （`DELETE /order` + `orderID`），绝不调用 `cancel_all` / `/cancel-all`；
+    /// - 仅当远端返回 2xx 且响应 `success == true` 才调用 `settle_cancel_by_exchange`
+    ///   （Cancelled + 释放本单剩余 order-level 预留，防重复释放）；`order_flow` 锁在 settle 前释放；
+    /// - 远端失败（HTTP 错误/网络错误/`success == false`）→ durable Halt（`halt_persisted`，
+    ///   `MemoryOnly` 时 `trigger_fatal`），不 mark_cancelled、不释放预留，返回 `false`。
+    async fn cancel_active_order_for_failed_trade(
+        &self,
+        exchange_order_id: &str,
+        trade_id: &str,
+    ) -> bool {
+        let Some(st) = self.order_store.get_by_exchange_order_id(exchange_order_id) else {
+            tracing::warn!(
+                "on_market_trade: FAILED 对应订单本地不存在，跳过撤单 exchange_order_id={} trade_id={}",
+                exchange_order_id,
+                trade_id
+            );
+            return true;
+        };
+        if st.status.is_terminal() {
+            tracing::debug!(
+                "on_market_trade: FAILED 对应订单已终态（{}），跳过撤单 exchange_order_id={} trade_id={}",
+                st.status,
+                exchange_order_id,
+                trade_id
+            );
+            return true;
+        }
+
+        // 单笔远端撤单：显式检查响应 success 字段（2xx 且 success=true 才算远端成功）。
+        // 先释放 order_flow 锁，再调用 settle_cancel_by_exchange（避免持锁做本地结算）。
+        let remote_result = {
+            let flow = self.order_flow.lock().await;
+            flow.client()
+                .cancel_order(&self.wallet_address, &self.password, exchange_order_id)
+                .await
+        };
+
+        match remote_result {
+            Ok(resp) if resp.success => {
+                self.settle_cancel_by_exchange(exchange_order_id);
+                tracing::info!(
+                    "on_market_trade: FAILED 自动单笔撤单成功并本地 settle exchange_order_id={} trade_id={}",
+                    exchange_order_id,
+                    trade_id
+                );
+                true
+            }
+            Ok(resp) => {
+                let detail = format!(
+                    "FAILED 自动撤单被远端拒绝 trade_id={} exchange_order_id={} errorMsg={}",
+                    trade_id, exchange_order_id, resp.errorMsg
+                );
+                tracing::error!("on_market_trade: {detail}（FAIL-CLOSED）");
+                let durability = self.halt_persisted(&detail).await;
+                if matches!(durability, HaltDurability::MemoryOnly(_)) {
+                    tracing::error!(
+                        "on_market_trade: durable Halt 未落库（{:?}）；进入进程级致命关闭流程（DEC-0007）",
+                        durability
+                    );
+                    self.trigger_fatal(trade_id, &detail);
+                }
+                false
+            }
+            Err(e) => {
+                let detail = format!(
+                    "FAILED 自动撤单失败 trade_id={} exchange_order_id={}: {e}",
+                    trade_id, exchange_order_id
+                );
+                tracing::error!("on_market_trade: {detail}（FAIL-CLOSED）");
+                let durability = self.halt_persisted(&detail).await;
+                if matches!(durability, HaltDurability::MemoryOnly(_)) {
+                    tracing::error!(
+                        "on_market_trade: durable Halt 未落库（{:?}）；进入进程级致命关闭流程（DEC-0007）",
+                        durability
+                    );
+                    self.trigger_fatal(trade_id, &detail);
+                }
+                false
+            }
+        }
+    }
+
+    /// NEX-003 Stage 2B-1：place_order 失败分支按 order_id 精确释放本单预留（仅 Buy 会预留）。
+    /// 失败仅记录 error，不回退到池化 `release_reserve` 跨单偷扣。
+    fn release_place_order_reserve_on_failure(
+        &self,
+        re: &RiskEngine,
+        order_id: &str,
+        token_id: &str,
+        side: Side,
+        notional: f64,
+        branch: &str,
+    ) {
+        if !matches!(side, Side::Buy) {
+            return;
+        }
+        if let Err(e) = re.release_order_reserve(order_id, token_id, notional) {
+            tracing::error!(
+                "place_order[{branch}]: order-level 预留释放失败 order_id={order_id} token_id={token_id} notional={notional}: {e}（fail-closed，不跨单挪用）"
             );
         }
     }
@@ -1959,10 +2698,16 @@ impl pb::execution_service_server::ExecutionService for ExecutionServiceImpl {
             }
         };
 
-        // ★ P0-008：原子「检查 + 预留」——并发下单不会同时通过仓位上限。
-        if let Err(e) =
-            re.check_and_reserve(&order.token_id, side, notional, order.quantity, gas_gwei)
-        {
+        // ★ P0-008 / NEX-003：原子「检查 + order-level 预留」——并发下单不会同时通过仓位上限。
+        // 预留归属 client_order_id（order.order_id），失败分支按该订单精确释放。
+        if let Err(e) = re.check_and_reserve_order(
+            &order.order_id,
+            &order.token_id,
+            side,
+            notional,
+            order.target_price,
+            gas_gwei,
+        ) {
             tracing::warn!("风控预检拦截: token={}, {}", order.token_id, e);
 
             self.order_store.mark_rejected(&order.order_id);
@@ -2004,7 +2749,14 @@ impl pb::execution_service_server::ExecutionService for ExecutionServiceImpl {
                     // P1-033②：HTTP 200 但 success=false（交易所拒单）→ 释放预留 + 标记
                     // rejected，否则预留泄漏（订单不会被成交，on_market_trade 也不会冲抵）。
                     if !success {
-                        re.release_reserve(&order.token_id, notional);
+                        self.release_place_order_reserve_on_failure(
+                            re,
+                            &order.order_id,
+                            &order.token_id,
+                            side,
+                            notional,
+                            "exchange-rejected",
+                        );
                         self.order_store.mark_rejected(&order.order_id);
                         return Ok(Response::new(pb::OrderResult {
                             order_id: order.order_id.clone(),
@@ -2103,8 +2855,15 @@ impl pb::execution_service_server::ExecutionService for ExecutionServiceImpl {
                         }));
                     }
 
-                    // 确定未成交（4xx 明确拒单 / 本地构建签名失败）：释放预留额度
-                    re.release_reserve(&order.token_id, notional);
+                    // 确定未成交（4xx 明确拒单 / 本地构建签名失败）：按 order_id 释放本单预留额度
+                    self.release_place_order_reserve_on_failure(
+                        re,
+                        &order.order_id,
+                        &order.token_id,
+                        side,
+                        notional,
+                        "fast-path-error",
+                    );
                     self.order_store.mark_rejected(&order.order_id);
                     return Ok(Response::new(pb::OrderResult {
                         order_id: order.order_id.clone(),
@@ -2126,8 +2885,15 @@ impl pb::execution_service_server::ExecutionService for ExecutionServiceImpl {
             order.order_id
         );
 
-        // P0-008：FastExecutor 缺失，释放预留额度
-        re.release_reserve(&order.token_id, notional);
+        // P0-008：FastExecutor 缺失，按 order_id 释放本单预留额度
+        self.release_place_order_reserve_on_failure(
+            re,
+            &order.order_id,
+            &order.token_id,
+            side,
+            notional,
+            "fast-executor-missing",
+        );
         self.order_store.mark_rejected(&order.order_id);
         return Ok(Response::new(pb::OrderResult {
             order_id: order.order_id.clone(),
@@ -2399,6 +3165,8 @@ mod tests {
     use super::*;
     // RiskConfig 仅在测试中使用；放在测试模块内可避免 lib 构建下的 unused import 告警。
     use crate::fast::risk_engine::RiskConfig;
+    // NEX-003 Stage 2A：RecoveryAction::MarkOrderFilled.status 测试构造使用。
+    use crate::fast::trade_lifecycle::TradeStatus;
 
     #[test]
     fn test_map_execution_status_matched_is_filled() {
@@ -2511,10 +3279,12 @@ mod tests {
 
         service.on_market_trade(&trade).await;
 
-        // FillLedger 记录 1 条
-        assert_eq!(service.fill_ledger().list().len(), 1);
+        // NEX-003 Segment 2B-1：MATCHED 仅写 pending 占位，不进入 confirmed 账本
+        assert_eq!(service.fill_ledger().pending_len(), 1);
+        assert!(service.fill_ledger().has_pending("trade-1"));
+        assert_eq!(service.fill_ledger().list().len(), 0);
 
-        // risk_state 仓位更新（BUY +10）
+        // risk_state 仓位更新（MATCHED signed 占位：BUY +10）
         let rs = service.risk_state.lock().await;
         assert_eq!(rs.positions.get("token-1").copied().unwrap_or(0.0), 10.0);
     }
@@ -2544,8 +3314,9 @@ mod tests {
         service.on_market_trade(&trade).await;
         service.on_market_trade(&trade).await; // 重复投递
 
-        // FillLedger 只记 1 条
-        assert_eq!(service.fill_ledger().list().len(), 1);
+        // NEX-003：MATCHED 重复投递只保留 1 条 pending 占位，不重复累加
+        assert_eq!(service.fill_ledger().pending_len(), 1);
+        assert_eq!(service.fill_ledger().list().len(), 0);
         // 仓位只 +10 一次（不重复累加）
         let rs = service.risk_state.lock().await;
         assert_eq!(rs.positions.get("token-1").copied().unwrap_or(0.0), 10.0);
@@ -2638,7 +3409,9 @@ mod tests {
             maker_order_id: String::new(),
             trader_side: "TAKER".to_string(),
             owner: String::new(),
-            status: "MATCHED".to_string(),
+            // NEX-003 Stage 2B-1：B1 legacy 注记测试按 first-seen CONFIRMED 语义保持
+            // “已确认 filled 暴露 + 预留按限价完整释放”的旧断言。
+            status: "CONFIRMED".to_string(),
         }
     }
 
@@ -2662,7 +3435,7 @@ mod tests {
             service.order_store.upsert(st);
         }
         service.order_store.set_limit_price("client-b1", 0.60);
-        re.check_and_reserve("tok-b1", Side::Buy, 60.0, 100.0, 50)
+        re.check_and_reserve_order("client-b1", "tok-b1", Side::Buy, 60.0, 0.60, 50)
             .unwrap();
         assert_eq!(re.committed_total(), 60.0);
 
@@ -2698,7 +3471,7 @@ mod tests {
             service.order_store.upsert(st);
         }
         // 未 set_limit_price → limit_price 仍为 0.0（未知）
-        re.check_and_reserve("tok-u", Side::Buy, 60.0, 100.0, 50)
+        re.check_and_reserve_order("client-u", "tok-u", Side::Buy, 60.0, 0.5, 50)
             .unwrap();
 
         service
@@ -2770,8 +3543,9 @@ mod tests {
         // 给 consumer 时间处理
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
-        // 成交被记账
-        assert_eq!(service.fill_ledger().list().len(), 1);
+        // 成交被记账（NEX-003：MATCHED 进入 pending 占位）
+        assert_eq!(service.fill_ledger().pending_len(), 1);
+        assert_eq!(service.fill_ledger().list().len(), 0);
         let rs = service.risk_state.lock().await;
         assert_eq!(rs.positions.get("token-1").copied().unwrap_or(0.0), 10.0);
     }
@@ -2790,7 +3564,8 @@ mod tests {
             maker_order_id: String::new(),
             trader_side: "TAKER".to_string(),
             owner: String::new(),
-            status: "MATCHED".to_string(),
+            // NEX-003 Stage 2B-1：消费链旧测试按 confirmed 语义断言 FillLedger.list()
+            status: "CONFIRMED".to_string(),
         }
     }
 
@@ -3185,6 +3960,7 @@ mod tests {
                 price: 0.5,
                 size: 10.0,
                 trade_id: "trade-recover-1".to_string(),
+                status: TradeStatus::Matched,
             }],
             unresolved_orders: Vec::new(),
         };
@@ -3192,9 +3968,10 @@ mod tests {
         let report = service.apply_recovery(&plan).await;
         assert_eq!(report.applied, 1);
 
-        // FillLedger 记 1 条
-        assert_eq!(service.fill_ledger().list().len(), 1);
-        // risk_state 仓位 +10
+        // NEX-003 Stage 2B-1：MATCHED 恢复动作进入 pending 占位，不进入 confirmed 账本
+        assert_eq!(service.fill_ledger().pending_len(), 1);
+        assert!(service.fill_ledger().list().is_empty());
+        // risk_state 仓位 +10（MATCHED signed 占位）
         let rs = service.risk_state.lock().await;
         assert_eq!(rs.positions.get("tok-1").copied().unwrap_or(0.0), 10.0);
         drop(rs);
@@ -3233,6 +4010,7 @@ mod tests {
                     price: 0.5,
                     size: 10.0,
                     trade_id: bad_id.to_string(),
+                    status: TradeStatus::Matched,
                 }],
                 unresolved_orders: Vec::new(),
             };
@@ -3303,6 +4081,7 @@ mod tests {
                 price: 0.9,
                 size: 10.0,
                 trade_id: "tr-rc".to_string(),
+                status: TradeStatus::Matched,
             }],
             unresolved_orders: Vec::new(),
         };
@@ -3445,7 +4224,7 @@ mod tests {
             service.order_store.upsert(st);
         }
         engine
-            .check_and_reserve("tok-c", Side::Buy, 50.0, 100.0, 0)
+            .check_and_reserve_order("c1", "tok-c", Side::Buy, 50.0, 0.5, 0)
             .unwrap();
         // 预留占满：再要 60 → 拒
         assert!(engine
@@ -3453,6 +4232,7 @@ mod tests {
             .is_err());
 
         service.settle_cancel("c1");
+        assert!(engine.order_reserve("c1").is_none(), "取消应释放本单 order-level 预留");
 
         // 预留已释放：发布 100 应可满额通过（未释放则 50+100>100 被拒）
         assert!(
@@ -3496,10 +4276,10 @@ mod tests {
         );
         service.order_store.set_limit_price("c2", 0.5);
         engine
-            .check_and_reserve("tok-1", Side::Buy, 50.0, 100.0, 0)
+            .check_and_reserve_order("c1", "tok-1", Side::Buy, 50.0, 0.5, 0)
             .unwrap();
         engine
-            .check_and_reserve("tok-2", Side::Buy, 50.0, 100.0, 0)
+            .check_and_reserve_order("c2", "tok-2", Side::Buy, 50.0, 0.5, 0)
             .unwrap();
 
         for st in service.order_store.active_orders() {
@@ -3545,7 +4325,7 @@ mod tests {
             service.order_store.upsert(st);
         }
         engine
-            .check_and_reserve("tok-c", Side::Buy, 50.0, 100.0, 0)
+            .check_and_reserve_order("c1", "tok-c", Side::Buy, 50.0, 0.5, 0)
             .unwrap();
         // 预留 50 已占用：再要 60 应被拒（50+60>100）
         assert!(engine.check_and_reserve("tok-c", Side::Buy, 60.0, 60.0, 0).is_err());
@@ -3588,7 +4368,7 @@ mod tests {
             service.order_store.upsert(st);
         }
         engine
-            .check_and_reserve("tok-c", Side::Buy, 50.0, 100.0, 0)
+            .check_and_reserve_order("c1", "tok-c", Side::Buy, 50.0, 0.5, 0)
             .unwrap();
 
         service.settle_cancel("c1");
@@ -3625,7 +4405,7 @@ mod tests {
             service.order_store.upsert(st);
         }
         engine
-            .check_and_reserve("tok-c", Side::Buy, 50.0, 100.0, 0)
+            .check_and_reserve_order("c1", "tok-c", Side::Buy, 50.0, 0.5, 0)
             .unwrap();
 
         service.settle_cancel_by_exchange("ex-c");
@@ -3662,7 +4442,7 @@ mod tests {
             service.order_store.upsert(st);
         }
         engine
-            .check_and_reserve("tok-x", Side::Buy, 50.0, 100.0, 0)
+            .check_and_reserve_order("c2", "tok-x", Side::Buy, 50.0, 0.5, 0)
             .unwrap();
 
         // c1：缺 limit_price（0），同 token
@@ -3702,7 +4482,7 @@ mod tests {
             service.order_store.upsert(st);
         }
         engine
-            .check_and_reserve("tok-c", Side::Buy, 50.0, 100.0, 0)
+            .check_and_reserve_order("c1", "tok-c", Side::Buy, 50.0, 0.5, 0)
             .unwrap();
         // 全量成交 → Filled
         service
@@ -4756,10 +5536,36 @@ mod tests {
         assert!(!service.fill_ledger().has_trade("tr-wal-1"));
         assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
 
-        // 2) 重试同一笔成交（此时 fsync 恢复正常）→ 先落盘 WAL 再写入内存 FillLedger
+        // 2) 重试同一笔成交（此时 fsync 恢复正常）→ 先落盘 WAL 再写入内存 FillLedger（MATCHED→pending）
         service.on_market_trade(&trade).await;
+        assert_eq!(service.fill_ledger().pending_len(), 1);
+        assert!(service.fill_ledger().has_pending("tr-wal-1"));
+        assert_eq!(service.fill_ledger().list().len(), 0);
+        assert!(!service.fill_ledger().has_trade("tr-wal-1"));
+
+        // 2b) CONFIRMED 转正 → confirmed 账本出现 1 条，FillFact WAL 仍只有 1 条
+        let mut confirmed = trade.clone();
+        confirmed.status = "CONFIRMED".to_string();
+        service.on_market_trade(&confirmed).await;
+        assert_eq!(service.fill_ledger().pending_len(), 0);
         assert_eq!(service.fill_ledger().list().len(), 1);
         assert!(service.fill_ledger().has_trade("tr-wal-1"));
+        let lifecycle_rep = crate::fast::fill_wal::replay_lifecycle_wal(
+            dir.path().join("stage2_fills.lifecycle.wal"),
+        )
+        .unwrap();
+        assert_eq!(lifecycle_rep.total_records, 2);
+        assert_eq!(
+            lifecycle_rep
+                .records
+                .iter()
+                .map(|r| r.status)
+                .collect::<Vec<_>>(),
+            vec![
+                crate::fast::trade_lifecycle::TradeStatus::Matched,
+                crate::fast::trade_lifecycle::TradeStatus::Confirmed,
+            ]
+        );
 
         // 3) 模拟进程冷启动（全新 FillLedger、无本地 pending orders）：从 WAL 独立恢复逐笔 Fill
         let rep = replay_and_validate(&wal_path).unwrap();
@@ -5262,7 +6068,8 @@ mod tests {
             maker_order_id: String::new(),
             trader_side: "TAKER".to_string(),
             owner: String::new(),
-            status: "MATCHED".to_string(),
+            // NEX-003 Stage 2B-1：MT-P3 Batch 1 / WAL 旧测试按 confirmed 语义保持断言
+            status: "CONFIRMED".to_string(),
         }
     }
 
@@ -5565,5 +6372,1213 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, SettlementError::Conflict(_)), "{err}");
         assert_eq!(fresh.trading_gate.state(), TradingGateState::Halted);
+    }
+
+    // ========================================================================
+    // NEX-003 Stage 2B-1：service 三态分流 / lifecycle WAL / order-level 预留
+    // ========================================================================
+
+    fn lifecycle_trade(
+        trade_id: &str,
+        order_id: &str,
+        token_id: &str,
+        side: &str,
+        price: f64,
+        size: f64,
+        status: &str,
+    ) -> TradeEvent {
+        TradeEvent {
+            token_id: token_id.to_string(),
+            trade_id: trade_id.to_string(),
+            order_id: order_id.to_string(),
+            side: side.to_string(),
+            price,
+            size,
+            timestamp: 1_700_000_500,
+            taker_order_id: order_id.to_string(),
+            maker_order_id: String::new(),
+            trader_side: "TAKER".to_string(),
+            owner: String::new(),
+            status: status.to_string(),
+        }
+    }
+
+    /// 构造一个已挂单的 BUY 订单并按新路径登记 order-level 预留（limit price × size）。
+    fn prepare_live_buy_order(
+        service: &mut ExecutionServiceImpl,
+        re: &Arc<RiskEngine>,
+        client_id: &str,
+        exchange_id: &str,
+        token_id: &str,
+        size: f64,
+        price: f64,
+    ) {
+        service.order_store.create(
+            client_id.to_string(),
+            token_id.to_string(),
+            "BUY".to_string(),
+            size,
+        );
+        service.order_store.set_limit_price(client_id, price);
+        if let Some(mut st) = service.order_store.get(client_id) {
+            st.mark_submitted(exchange_id.to_string());
+            st.mark_live();
+            service.order_store.upsert(st);
+        }
+        re.check_and_reserve_order(client_id, token_id, Side::Buy, size * price, price, 50)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_on_market_trade_matched_then_confirmed_promotes_once() {
+        use crate::fast::order_state::OrderStateStatus;
+        use crate::fast::trading_gate::TradingGateState;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        let re = Arc::new(RiskEngine::new(RiskConfig::default()));
+        service.set_risk_engine(re.clone());
+        prepare_live_buy_order(&mut service, &re, "client-lc", "ex-lc", "tok-lc", 10.0, 0.5);
+        assert_eq!(re.order_reserved("client-lc"), Some(5.0));
+        assert_eq!(re.committed_total(), 5.0);
+
+        let matched = lifecycle_trade("tr-lc", "ex-lc", "tok-lc", "BUY", 0.5, 10.0, "MATCHED");
+        service.on_market_trade(&matched).await;
+
+        // MATCHED：pending 占位 + risk pending + order reserve 按限价精确释放 5
+        assert_eq!(service.fill_ledger().pending_len(), 1);
+        assert!(service.fill_ledger().has_pending("tr-lc"));
+        assert_eq!(service.fill_ledger().list().len(), 0);
+        assert!(!service.fill_ledger().has_trade("tr-lc"));
+        assert!(re.pending_trade("tr-lc").is_some());
+        assert_eq!(re.pending_trade_count(), 1);
+        assert_eq!(re.order_reserved("client-lc"), None);
+        assert_eq!(re.market_position("tok-lc"), Some((0.0, 0.0)));
+        assert_eq!(re.market_pending_position("tok-lc"), Some((10.0, 5.0)));
+        assert_eq!(re.committed_total(), 5.0, "reserved 0 + pending 5");
+        assert_eq!(
+            service
+                .risk_state
+                .lock()
+                .await
+                .positions
+                .get("tok-lc")
+                .copied()
+                .unwrap_or(0.0),
+            10.0
+        );
+        let st = service.order_store.get("client-lc").unwrap();
+        assert_eq!(st.filled_size, 10.0);
+        assert_eq!(st.status, OrderStateStatus::Filled);
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+
+        // 重复 MATCHED：幂等，不重复累计
+        service.on_market_trade(&matched).await;
+        assert_eq!(service.fill_ledger().pending_len(), 1);
+        assert_eq!(re.pending_trade_count(), 1);
+        assert_eq!(re.committed_total(), 5.0);
+        assert_eq!(
+            service
+                .risk_state
+                .lock()
+                .await
+                .positions
+                .get("tok-lc")
+                .copied()
+                .unwrap_or(0.0),
+            10.0
+        );
+        assert_eq!(service.order_store.get("client-lc").unwrap().filled_size, 10.0);
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+
+        // CONFIRMED：pending→confirmed 转正；不再次释放预留、不重复累计 risk_state/OrderStore
+        let confirmed = lifecycle_trade("tr-lc", "ex-lc", "tok-lc", "BUY", 0.5, 10.0, "CONFIRMED");
+        service.on_market_trade(&confirmed).await;
+        assert_eq!(service.fill_ledger().pending_len(), 0);
+        assert_eq!(service.fill_ledger().list().len(), 1);
+        assert!(service.fill_ledger().has_trade("tr-lc"));
+        assert!(re.pending_trade("tr-lc").is_none());
+        assert_eq!(re.pending_trade_count(), 0);
+        assert_eq!(re.market_position("tok-lc"), Some((10.0, 5.0)));
+        assert_eq!(re.market_pending_position("tok-lc"), Some((0.0, 0.0)));
+        assert_eq!(re.order_reserved("client-lc"), None, "confirm 不再次释放预留");
+        assert_eq!(re.committed_total(), 5.0, "pending→confirmed committed 守恒");
+        assert_eq!(
+            service
+                .risk_state
+                .lock()
+                .await
+                .positions
+                .get("tok-lc")
+                .copied()
+                .unwrap_or(0.0),
+            10.0,
+            "risk_state 不重复累加"
+        );
+        let st = service.order_store.get("client-lc").unwrap();
+        assert_eq!(st.filled_size, 10.0, "OrderStore 不重复累计");
+        assert_eq!(st.status, OrderStateStatus::Filled);
+        // PnL/结算仅包含 confirmed 账本
+        let preview = service.fill_ledger().preview_settlement("tok-lc", 1.0).unwrap();
+        assert_eq!(preview.fills.len(), 1);
+        assert!((preview.total_pnl - 5.0).abs() < 1e-9);
+
+        // 重复 CONFIRMED：幂等
+        service.on_market_trade(&confirmed).await;
+        assert_eq!(service.fill_ledger().list().len(), 1);
+        assert_eq!(re.committed_total(), 5.0);
+        assert_eq!(
+            service
+                .risk_state
+                .lock()
+                .await
+                .positions
+                .get("tok-lc")
+                .copied()
+                .unwrap_or(0.0),
+            10.0
+        );
+        assert_eq!(service.order_store.get("client-lc").unwrap().filled_size, 10.0);
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+
+        // CONFIRMED 后迟到 MATCHED：幂等忽略，不 Halt、不回退状态
+        service.on_market_trade(&matched).await;
+        assert_eq!(service.fill_ledger().list().len(), 1);
+        assert_eq!(re.market_position("tok-lc"), Some((10.0, 5.0)));
+        assert_eq!(
+            service
+                .risk_state
+                .lock()
+                .await
+                .positions
+                .get("tok-lc")
+                .copied()
+                .unwrap_or(0.0),
+            10.0
+        );
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+
+        // CONFIRMED → FAILED 矛盾跃迁：fail-closed Halt 且 confirmed 状态不变
+        let failed = lifecycle_trade("tr-lc", "ex-lc", "tok-lc", "BUY", 0.5, 10.0, "FAILED");
+        service.on_market_trade(&failed).await;
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        assert_eq!(service.fill_ledger().list().len(), 1);
+        assert!(service.fill_ledger().has_trade("tr-lc"));
+        assert!(!service.fill_ledger().has_failed("tr-lc"));
+        assert_eq!(re.market_position("tok-lc"), Some((10.0, 5.0)));
+        assert_eq!(re.committed_total(), 5.0);
+    }
+
+    #[tokio::test]
+    async fn test_on_market_trade_matched_then_failed_reverts_once_without_restoring_reserve() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        let re = Arc::new(RiskEngine::new(RiskConfig::default()));
+        service.set_risk_engine(re.clone());
+        prepare_live_buy_order(&mut service, &re, "client-mf", "ex-mf", "tok-mf", 10.0, 0.5);
+        assert_eq!(re.order_reserved("client-mf"), Some(5.0));
+
+        let matched = lifecycle_trade("tr-mf", "ex-mf", "tok-mf", "BUY", 0.5, 10.0, "MATCHED");
+        service.on_market_trade(&matched).await;
+        assert_eq!(re.order_reserved("client-mf"), None);
+        assert_eq!(re.committed_total(), 5.0);
+        assert_eq!(
+            service
+                .risk_state
+                .lock()
+                .await
+                .positions
+                .get("tok-mf")
+                .copied()
+                .unwrap_or(0.0),
+            10.0
+        );
+
+        let failed = lifecycle_trade("tr-mf", "ex-mf", "tok-mf", "BUY", 0.5, 10.0, "FAILED");
+        service.on_market_trade(&failed).await;
+
+        assert_eq!(service.fill_ledger().pending_len(), 0);
+        assert_eq!(service.fill_ledger().list().len(), 0);
+        assert!(service.fill_ledger().has_failed("tr-mf"));
+        assert!(!service.fill_ledger().has_trade("tr-mf"));
+        assert!(re.pending_trade("tr-mf").is_none());
+        assert_eq!(re.pending_trade_count(), 0);
+        assert_eq!(re.market_position("tok-mf"), Some((0.0, 0.0)));
+        assert_eq!(re.market_pending_position("tok-mf"), Some((0.0, 0.0)));
+        assert_eq!(re.committed_total(), 0.0);
+        assert_eq!(
+            re.order_reserved("client-mf"),
+            None,
+            "FAILED 不恢复已释放的 order reserve"
+        );
+        assert_eq!(
+            service
+                .risk_state
+                .lock()
+                .await
+                .positions
+                .get("tok-mf")
+                .copied()
+                .unwrap_or(0.0),
+            0.0,
+            "MATCHED signed 占位被回滚"
+        );
+        assert_eq!(
+            service.order_store.get("client-mf").unwrap().filled_size,
+            10.0,
+            "FAILED 不重复 apply_fill"
+        );
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+
+        // 重复 FAILED：幂等，不再次回滚/释放，不 Halt
+        service.on_market_trade(&failed).await;
+        assert_eq!(service.fill_ledger().pending_len(), 0);
+        assert_eq!(re.committed_total(), 0.0);
+        assert_eq!(
+            service
+                .risk_state
+                .lock()
+                .await
+                .positions
+                .get("tok-mf")
+                .copied()
+                .unwrap_or(0.0),
+            0.0
+        );
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+
+        // FAILED 后 CONFIRMED 被拒绝（Halt）且状态不变
+        let confirmed = lifecycle_trade("tr-mf", "ex-mf", "tok-mf", "BUY", 0.5, 10.0, "CONFIRMED");
+        service.on_market_trade(&confirmed).await;
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        assert!(service.fill_ledger().has_failed("tr-mf"));
+        assert!(!service.fill_ledger().has_trade("tr-mf"));
+        assert_eq!(service.fill_ledger().list().len(), 0);
+        assert_eq!(re.market_position("tok-mf"), Some((0.0, 0.0)));
+    }
+
+    #[tokio::test]
+    async fn test_on_market_trade_first_seen_confirmed_and_failed_statuses() {
+        use crate::fast::order_state::OrderStateStatus;
+        use crate::fast::trading_gate::TradingGateState;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        let re = Arc::new(RiskEngine::new(RiskConfig::default()));
+        service.set_risk_engine(re.clone());
+        prepare_live_buy_order(&mut service, &re, "client-fc", "ex-fc", "tok-fc", 4.0, 0.5);
+
+        // 首见 CONFIRMED：直接 confirmed 入账，order reserve 精确释放，不产生 pending
+        let confirmed = lifecycle_trade("tr-fc", "ex-fc", "tok-fc", "BUY", 0.5, 4.0, "CONFIRMED");
+        service.on_market_trade(&confirmed).await;
+        assert_eq!(service.fill_ledger().pending_len(), 0);
+        assert_eq!(service.fill_ledger().list().len(), 1);
+        assert!(service.fill_ledger().has_trade("tr-fc"));
+        assert_eq!(re.order_reserved("client-fc"), None);
+        assert_eq!(re.market_position("tok-fc"), Some((4.0, 2.0)));
+        assert_eq!(re.committed_total(), 2.0);
+        assert_eq!(
+            service
+                .risk_state
+                .lock()
+                .await
+                .positions
+                .get("tok-fc")
+                .copied()
+                .unwrap_or(0.0),
+            4.0
+        );
+        assert_eq!(
+            service.order_store.get("client-fc").unwrap().status,
+            OrderStateStatus::Filled
+        );
+        assert_eq!(service.order_store.get("client-fc").unwrap().filled_size, 4.0);
+
+        // 重复 CONFIRMED 幂等
+        service.on_market_trade(&confirmed).await;
+        assert_eq!(service.fill_ledger().list().len(), 1);
+        assert_eq!(re.committed_total(), 2.0);
+        assert_eq!(service.order_store.get("client-fc").unwrap().filled_size, 4.0);
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+
+        // 首见 FAILED：仅登记 failed，不改 positions/confirmed
+        let failed = lifecycle_trade("tr-ff", "ex-ff", "tok-ff", "BUY", 0.5, 3.0, "FAILED");
+        service.on_market_trade(&failed).await;
+        assert!(service.fill_ledger().has_failed("tr-ff"));
+        assert!(!service.fill_ledger().has_pending("tr-ff"));
+        assert!(!service.fill_ledger().has_trade("tr-ff"));
+        assert_eq!(service.fill_ledger().list().len(), 1);
+        assert_eq!(
+            service
+                .risk_state
+                .lock()
+                .await
+                .positions
+                .get("tok-ff")
+                .copied()
+                .unwrap_or(0.0),
+            0.0
+        );
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+
+        // 重复 FAILED 幂等
+        service.on_market_trade(&failed).await;
+        assert!(service.fill_ledger().has_failed("tr-ff"));
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+
+        // FAILED 后 CONFIRMED → Halt 不改状态
+        let resurrect = lifecycle_trade("tr-ff", "ex-ff", "tok-ff", "BUY", 0.5, 3.0, "CONFIRMED");
+        service.on_market_trade(&resurrect).await;
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        assert!(service.fill_ledger().has_failed("tr-ff"));
+        assert!(!service.fill_ledger().has_trade("tr-ff"));
+        assert_eq!(service.fill_ledger().list().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_on_market_trade_invalid_status_fails_closed_without_state_change() {
+        use crate::fast::trading_gate::TradingGateState;
+
+        for bad in ["", "   ", "MINED", "matched", "Confirmed", "UNKNOWN"] {
+            let service = ExecutionServiceImpl::new_mock();
+            service.trading_gate.set_state(TradingGateState::Ready);
+            let trade = lifecycle_trade("tr-bad", "ex-bad", "tok-bad", "BUY", 0.5, 1.0, bad);
+            service.on_market_trade(&trade).await;
+
+            assert_eq!(
+                service.trading_gate.state(),
+                TradingGateState::Halted,
+                "status={bad:?}"
+            );
+            assert_eq!(service.fill_ledger().pending_len(), 0, "status={bad:?}");
+            assert_eq!(service.fill_ledger().list().len(), 0, "status={bad:?}");
+            assert!(!service.fill_ledger().has_trade("tr-bad"));
+            assert!(!service.fill_ledger().has_pending("tr-bad"));
+            assert!(!service.fill_ledger().has_failed("tr-bad"));
+            assert!(
+                service.risk_state.lock().await.positions.is_empty(),
+                "status={bad:?}"
+            );
+            assert!(service
+                .order_store
+                .get_by_exchange_order_id("ex-bad")
+                .is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_on_market_trade_requires_lifecycle_wal_when_fill_wal_mounted() {
+        use crate::fast::fill_wal::FillWal;
+        use crate::fast::trading_gate::TradingGateState;
+
+        let dir = tempfile::tempdir().unwrap();
+        let wal_path = dir.path().join("req_lc.wal");
+        let wal = Arc::new(FillWal::open(&wal_path).unwrap());
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        service.set_fill_wal(wal);
+        // 模拟 sidecar 打开失败/缺失：已挂载 FillWal 但 lifecycle WAL 为 None
+        service.trade_lifecycle_wal = None;
+
+        let trade = lifecycle_trade("tr-nolc", "ex-nolc", "tok-nolc", "BUY", 0.5, 2.0, "CONFIRMED");
+        service.on_market_trade(&trade).await;
+
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        assert_eq!(service.fill_ledger().pending_len(), 0);
+        assert_eq!(service.fill_ledger().list().len(), 0);
+        let rep = crate::fast::fill_wal::replay_and_validate(&wal_path).unwrap();
+        assert!(rep.facts.is_empty(), "lifecycle WAL 缺失时不得先写 FillFact/内存");
+    }
+
+    #[tokio::test]
+    async fn test_on_market_trade_lifecycle_wal_failure_halts_without_memory_or_retries() {
+        use crate::fast::fill_wal::{replay_and_validate, replay_lifecycle_wal, FillWal, SyncPolicy};
+        use crate::fast::trading_gate::TradingGateState;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fill_path = dir.path().join("lc_fail.wal");
+        let wal = Arc::new(FillWal::open(&fill_path).unwrap());
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        let re = Arc::new(RiskEngine::new(RiskConfig::default()));
+        service.set_risk_engine(re.clone());
+        service.set_fill_wal(wal);
+
+        let lifecycle_path = dir.path().join("lc_fail.lifecycle.wal");
+        let lw = service
+            .trade_lifecycle_wal()
+            .expect("set_fill_wal 应自动打开 sidecar")
+            .clone();
+        lw.set_sync_policy(SyncPolicy::FailFsyncOnce);
+
+        let trade = lifecycle_trade("tr-lcw", "ex-lcw", "tok-lcw", "BUY", 0.5, 2.0, "MATCHED");
+        service.on_market_trade(&trade).await;
+
+        // lifecycle WAL fsync 失败 → Halt + fatal（无 repo → MemoryOnly）；内存不更新
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        assert!(service.fatal_pending());
+        assert_eq!(service.fill_ledger().pending_len(), 0);
+        assert_eq!(service.fill_ledger().list().len(), 0);
+        assert!(re.pending_trade("tr-lcw").is_none());
+        assert!(service.risk_state.lock().await.positions.is_empty());
+        assert_eq!(
+            replay_lifecycle_wal(&lifecycle_path).unwrap().total_records,
+            0
+        );
+
+        // 重试（FailFsyncOnce 已恢复 Os）：FillWal 同事实幂等、lifecycle 成功，内存一次性入账
+        service.on_market_trade(&trade).await;
+        assert_eq!(service.fill_ledger().pending_len(), 1);
+        assert!(re.pending_trade("tr-lcw").is_some());
+        assert_eq!(replay_and_validate(&fill_path).unwrap().facts.len(), 1);
+        let lc_rep = replay_lifecycle_wal(&lifecycle_path).unwrap();
+        assert_eq!(lc_rep.total_records, 1);
+        assert_eq!(
+            lc_rep.records[0].status,
+            crate::fast::trade_lifecycle::TradeStatus::Matched
+        );
+    }
+
+    #[tokio::test]
+    async fn test_on_market_trade_wal_persists_lifecycle_matched_confirmed_failed() {
+        use crate::fast::fill_wal::{replay_and_validate, replay_lifecycle_wal, FillWal};
+        use crate::fast::trade_lifecycle::TradeStatus;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fill_path = dir.path().join("wal_lc.wal");
+        let wal = Arc::new(FillWal::open(&fill_path).unwrap());
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig::default())));
+        service.set_fill_wal(wal);
+        let lifecycle_path = dir.path().join("wal_lc.lifecycle.wal");
+
+        let matched = lifecycle_trade("tr-w1", "ex-w1", "tok-w1", "BUY", 0.4, 5.0, "MATCHED");
+        service.on_market_trade(&matched).await;
+        let matched2 = lifecycle_trade("tr-w2", "ex-w2", "tok-w2", "BUY", 0.4, 3.0, "MATCHED");
+        service.on_market_trade(&matched2).await;
+        let failed_event = lifecycle_trade("tr-w2", "ex-w2", "tok-w2", "BUY", 0.4, 3.0, "FAILED");
+        service.on_market_trade(&failed_event).await;
+
+        // FillFact WAL 只包含 MATCHED 事实（FAILED 不新写 fact）
+        let fill_rep = replay_and_validate(&fill_path).unwrap();
+        assert_eq!(fill_rep.facts.len(), 2);
+        assert!(fill_rep.facts.iter().any(|f| f.trade_id == "tr-w1"));
+        assert!(fill_rep.facts.iter().any(|f| f.trade_id == "tr-w2"));
+
+        // 生命周期 WAL：tr-w1 Matched; tr-w2 Matched -> Failed
+        let lc_rep = replay_lifecycle_wal(&lifecycle_path).unwrap();
+        let observed: Vec<(&str, TradeStatus)> = lc_rep
+            .records
+            .iter()
+            .map(|r| (r.trade_id.as_str(), r.status))
+            .collect();
+        assert_eq!(
+            observed,
+            vec![
+                ("tr-w1", TradeStatus::Matched),
+                ("tr-w2", TradeStatus::Matched),
+                ("tr-w2", TradeStatus::Failed),
+            ]
+        );
+        assert_eq!(service.fill_ledger().pending_len(), 1);
+        assert!(service.fill_ledger().has_pending("tr-w1"));
+        assert!(service.fill_ledger().has_failed("tr-w2"));
+        assert_eq!(service.fill_ledger().list().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_cancel_order_releases_only_own_order_level_reserve() {
+        use crate::fast::order_state::OrderStateStatus;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        let cfg = RiskConfig {
+            max_position_per_market: 100.0,
+            max_global_exposure: 100.0,
+            ..Default::default()
+        };
+        let re = Arc::new(RiskEngine::new(cfg));
+        service.set_risk_engine(re.clone());
+
+        // cA: 60 × 0.5 = 30; cB: 100 × 0.5 = 50; 同 token 合计 80
+        service
+            .order_store
+            .create("cA".into(), "tok-o".into(), "BUY".into(), 60.0);
+        service.order_store.set_limit_price("cA", 0.5);
+        if let Some(mut st) = service.order_store.get("cA") {
+            st.mark_submitted("ex-A".into());
+            st.mark_live();
+            service.order_store.upsert(st);
+        }
+        service
+            .order_store
+            .create("cB".into(), "tok-o".into(), "BUY".into(), 100.0);
+        service.order_store.set_limit_price("cB", 0.5);
+        if let Some(mut st) = service.order_store.get("cB") {
+            st.mark_submitted("ex-B".into());
+            st.mark_live();
+            service.order_store.upsert(st);
+        }
+        re.check_and_reserve_order("cA", "tok-o", Side::Buy, 30.0, 0.5, 0)
+            .unwrap();
+        re.check_and_reserve_order("cB", "tok-o", Side::Buy, 50.0, 0.5, 0)
+            .unwrap();
+        assert_eq!(re.committed_total(), 80.0);
+
+        service.settle_cancel("cA");
+
+        assert_eq!(
+            service.order_store.get("cA").map(|s| s.status),
+            Some(OrderStateStatus::Cancelled)
+        );
+        assert_eq!(re.order_reserved("cA"), None);
+        assert_eq!(
+            re.order_reserved("cB"),
+            Some(50.0),
+            "取消 cA 不得挪用/释放 cB 预留"
+        );
+        assert_eq!(re.committed_total(), 50.0);
+        // 50 剩余 + 60 新单 = 110 > 100 → 拒（证明只释放了 30，而非池化误扣）
+        assert!(re
+            .check_and_reserve_order("cC", "tok-o", Side::Buy, 60.0, 1.0, 0)
+            .is_err());
+        assert_eq!(re.order_reserved("cC"), None);
+        assert_eq!(re.order_reserved("cB"), Some(50.0));
+        // 50 剩余 + 50 新单 = 100 → 允许
+        assert!(re
+            .check_and_reserve_order("cC", "tok-o", Side::Buy, 50.0, 1.0, 0)
+            .is_ok());
+        assert_eq!(re.order_reserved("cC"), Some(50.0));
+    }
+
+    #[tokio::test]
+    async fn test_place_order_failure_releases_order_level_reserve() {
+        use crate::fast::order_state::OrderStateStatus;
+        use crate::fast::trading_gate::TradingGateState;
+        use pb::execution_service_server::ExecutionService;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.trading_gate.set_state(TradingGateState::Ready);
+        let re = Arc::new(RiskEngine::new(RiskConfig::default()));
+        service.set_risk_engine(re.clone());
+        // 不挂载 FastExecutor：通过风控预留后落入「FastExecutor 未初始化」失败分支
+
+        let req = pb::AggregatedOrder {
+            order_id: "o-place-release".to_string(),
+            token_id: "tok-pr".to_string(),
+            direction: pb::Direction::BuyYes as i32,
+            quantity: 10.0,
+            status: pb::OrderStatus::Open as i32,
+            target_price: 0.5,
+            paper_trading: false,
+            ..Default::default()
+        };
+        let result = service
+            .place_order(Request::new(req))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(!result.success);
+        assert!(
+            result.error_message.contains("FastExecutor 未初始化"),
+            "{}",
+            result.error_message
+        );
+        assert_eq!(
+            re.order_reserved("o-place-release"),
+            None,
+            "失败分支必须按 order_id 释放本单预留"
+        );
+        assert_eq!(re.committed_total(), 0.0);
+        assert_eq!(
+            service.order_store.get("o-place-release").map(|s| s.status),
+            Some(OrderStateStatus::Rejected)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_apply_recovery_confirmed_and_failed_real_status() {
+        use crate::fast::state_sync::{RecoveryAction, RecoveryPlan};
+        use crate::fast::trade_lifecycle::TradeStatus;
+
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.set_risk_engine(Arc::new(RiskEngine::new(RiskConfig::default())));
+
+        let plan = RecoveryPlan {
+            actions: vec![
+                RecoveryAction::MarkOrderFilled {
+                    order_id: "ex-rcv".into(),
+                    token_id: "tok-rcv".into(),
+                    side: "BUY".into(),
+                    price: 0.5,
+                    size: 10.0,
+                    trade_id: "tr-rcv".into(),
+                    status: TradeStatus::Confirmed,
+                },
+                // 同一 CONFIRMED 重复动作 → Skipped("duplicate trade_id")
+                RecoveryAction::MarkOrderFilled {
+                    order_id: "ex-rcv".into(),
+                    token_id: "tok-rcv".into(),
+                    side: "BUY".into(),
+                    price: 0.5,
+                    size: 10.0,
+                    trade_id: "tr-rcv".into(),
+                    status: TradeStatus::Confirmed,
+                },
+                // first-seen FAILED → Applied（登记 failed，不进入 confirmed）
+                RecoveryAction::MarkOrderFilled {
+                    order_id: "ex-rf".into(),
+                    token_id: "tok-rf".into(),
+                    side: "BUY".into(),
+                    price: 0.5,
+                    size: 3.0,
+                    trade_id: "tr-rf".into(),
+                    status: TradeStatus::Failed,
+                },
+            ],
+            unresolved_orders: Vec::new(),
+        };
+
+        let report = service.apply_recovery(&plan).await;
+        assert_eq!(report.applied, 2);
+        assert_eq!(report.skipped, 1);
+        assert_eq!(report.failed, 0);
+        assert!(service.fill_ledger().has_trade("tr-rcv"));
+        assert_eq!(service.fill_ledger().list().len(), 1);
+        assert!(service.fill_ledger().has_failed("tr-rf"));
+        assert!(!service.fill_ledger().has_pending("tr-rf"));
+        assert_eq!(service.fill_ledger().pending_len(), 0);
+        assert_eq!(
+            service
+                .risk_state
+                .lock()
+                .await
+                .positions
+                .get("tok-rcv")
+                .copied()
+                .unwrap_or(0.0),
+            10.0
+        );
+        assert_eq!(
+            service
+                .risk_state
+                .lock()
+                .await
+                .positions
+                .get("tok-rf")
+                .copied()
+                .unwrap_or(0.0),
+            0.0
+        );
+    }
+
+    // ========================================================================
+    // NEX-003 Stage 2B-2：FAILED 自动单笔撤单 + 远端成功后本地 settle
+    // ========================================================================
+
+    /// 构造挂载本地 wiremock CLOB、已加载钱包 + API creds 的 mock service（仅本地网络）。
+    async fn service_with_cancel_wiremock(
+        server_uri: &str,
+    ) -> (ExecutionServiceImpl, Arc<RiskEngine>, tempfile::TempDir) {
+        use crate::fast::trading_gate::TradingGateState;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ks_path = dir.path().join("cancel_test_ks.json");
+        let wallet_mgr = Arc::new(WalletManager::new(&ks_path));
+        let pk = "bd8024c85d743569c738586185ca743b40af25c0144f8bf1cc7c719bd987a56b";
+        let password = "cancel-test-pass";
+        let address = wallet_mgr.import_private_key(pk, password).unwrap();
+        let mut flow = OrderFlow::new(
+            wallet_mgr,
+            ClobConfig {
+                host: server_uri.to_string(),
+                ..Default::default()
+            },
+        );
+        flow.set_api_creds(crate::types::clob_types::ApiKeyCreds {
+            key: "k".into(),
+            secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+            passphrase: "p".into(),
+        });
+        let mut service = ExecutionServiceImpl::new_mock();
+        service.order_flow = Arc::new(Mutex::new(flow));
+        service.wallet_address = address;
+        service.password = password.to_string();
+        service.wallet_loaded = true;
+        service.api_creds_set = true;
+        service.trading_gate.set_state(TradingGateState::Ready);
+        let re = Arc::new(RiskEngine::new(RiskConfig::default()));
+        service.set_risk_engine(re.clone());
+        (service, re, dir)
+    }
+
+    #[tokio::test]
+    async fn test_failed_cancels_active_order_only_after_remote_success() {
+        use crate::fast::order_state::OrderStateStatus;
+        use crate::fast::trading_gate::TradingGateState;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/order"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"success": true})),
+            )
+            .mount(&server)
+            .await;
+
+        let (mut service, re, _ks_dir) = service_with_cancel_wiremock(&server.uri()).await;
+
+        // 本单 A：requested 20 @0.5 → order reserve 10；另一对照单 B：10 @0.5 → reserve 5。
+        service
+            .order_store
+            .create("client-A".into(), "tok-a".into(), "BUY".into(), 20.0);
+        service.order_store.set_limit_price("client-A", 0.5);
+        if let Some(mut st) = service.order_store.get("client-A") {
+            st.mark_submitted("ex-A".into());
+            st.mark_live();
+            service.order_store.upsert(st);
+        }
+        re.check_and_reserve_order("client-A", "tok-a", Side::Buy, 10.0, 0.5, 50)
+            .unwrap();
+
+        service
+            .order_store
+            .create("client-B".into(), "tok-b".into(), "BUY".into(), 10.0);
+        service.order_store.set_limit_price("client-B", 0.5);
+        if let Some(mut st) = service.order_store.get("client-B") {
+            st.mark_submitted("ex-B".into());
+            st.mark_live();
+            service.order_store.upsert(st);
+        }
+        re.check_and_reserve_order("client-B", "tok-b", Side::Buy, 5.0, 0.5, 50)
+            .unwrap();
+        assert_eq!(re.committed_total(), 15.0);
+
+        // tr-A 只部分成交 5（order 仍活动 PartialFilled；reserve 10 → 7.5，pending 2.5）
+        let matched = lifecycle_trade("tr-A", "ex-A", "tok-a", "BUY", 0.5, 5.0, "MATCHED");
+        service.on_market_trade(&matched).await;
+        assert_eq!(service.order_store.get("client-A").unwrap().status, OrderStateStatus::PartialFilled);
+        assert_eq!(re.order_reserved("client-A"), Some(7.5));
+        assert_eq!(re.order_reserved("client-B"), Some(5.0));
+        assert_eq!(re.committed_total(), 15.0);
+
+        let failed = lifecycle_trade("tr-A", "ex-A", "tok-a", "BUY", 0.5, 5.0, "FAILED");
+        service.on_market_trade(&failed).await;
+
+        // 账务冲销：pending 释放、failed 登记
+        assert_eq!(service.fill_ledger().pending_len(), 0);
+        assert_eq!(service.fill_ledger().list().len(), 0);
+        assert!(service.fill_ledger().has_failed("tr-A"));
+        assert_eq!(re.pending_trade_count(), 0);
+
+        // 仅本单 A 被远端取消并本地 settle（Cancelled + 释放本单剩余 7.5）；B 与其余额不变
+        assert_eq!(
+            service.order_store.get("client-A").map(|s| s.status),
+            Some(OrderStateStatus::Cancelled)
+        );
+        assert_eq!(
+            service.order_store.get("client-B").map(|s| s.status),
+            Some(OrderStateStatus::Live)
+        );
+        assert_eq!(re.order_reserved("client-A"), None);
+        assert_eq!(re.order_reserved("client-B"), Some(5.0));
+        assert_eq!(re.committed_total(), 5.0);
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+
+        // 仅单笔 DELETE /order 且 body.orderID=ex-A；没有任何 /cancel-all
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(reqs.len(), 1, "应恰好发出 1 次单笔撤单请求");
+        assert_eq!(reqs[0].method.as_str(), "DELETE");
+        assert_eq!(reqs[0].url.path(), "/order");
+        let body: serde_json::Value = serde_json::from_slice(&reqs[0].body).unwrap();
+        assert_eq!(body["orderID"], "ex-A");
+        assert!(
+            reqs.iter().all(|r| r.url.path() != "/cancel-all"),
+            "FAILED 自动撤单不得调用 cancel-all"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_failed_cancel_remote_failure_halts_without_local_cancel() {
+        use crate::fast::order_state::OrderStateStatus;
+        use crate::fast::trading_gate::TradingGateState;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/order"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("upstream cancel failure"))
+            .mount(&server)
+            .await;
+
+        let (mut service, re, _ks_dir) = service_with_cancel_wiremock(&server.uri()).await;
+
+        service
+            .order_store
+            .create("client-F".into(), "tok-f".into(), "BUY".into(), 20.0);
+        service.order_store.set_limit_price("client-F", 0.5);
+        if let Some(mut st) = service.order_store.get("client-F") {
+            st.mark_submitted("ex-F".into());
+            st.mark_live();
+            service.order_store.upsert(st);
+        }
+        re.check_and_reserve_order("client-F", "tok-f", Side::Buy, 10.0, 0.5, 50)
+            .unwrap();
+
+        let matched = lifecycle_trade("tr-F", "ex-F", "tok-f", "BUY", 0.5, 5.0, "MATCHED");
+        service.on_market_trade(&matched).await;
+        assert_eq!(re.order_reserved("client-F"), Some(7.5));
+
+        let failed = lifecycle_trade("tr-F", "ex-F", "tok-f", "BUY", 0.5, 5.0, "FAILED");
+        service.on_market_trade(&failed).await;
+
+        // 远端撤单失败 → Halt + fatal（无 repo → MemoryOnly）；本地订单/预留不得变更
+        assert_eq!(service.trading_gate.state(), TradingGateState::Halted);
+        assert!(
+            service.trading_gate.ensure_ready().is_err(),
+            "Halt 后必须禁止新单"
+        );
+        assert!(service.fatal_pending(), "MemoryOnly Halt 必须触发 fatal");
+        let st = service.order_store.get("client-F").unwrap();
+        assert_eq!(st.status, OrderStateStatus::PartialFilled, "不得本地 Cancelled");
+        assert_eq!(st.filled_size, 5.0);
+        assert_eq!(re.order_reserved("client-F"), Some(7.5), "不得释放本单预留");
+        assert_eq!(re.committed_total(), 7.5);
+        assert_eq!(service.fill_ledger().pending_len(), 0);
+        assert!(service.fill_ledger().has_failed("tr-F"));
+        assert_eq!(service.fill_ledger().list().len(), 0);
+
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].method.as_str(), "DELETE");
+        assert_eq!(reqs[0].url.path(), "/order");
+        assert!(reqs.iter().all(|r| r.url.path() != "/cancel-all"));
+    }
+
+    #[tokio::test]
+    async fn test_failed_duplicate_does_not_cancel_twice() {
+        use crate::fast::order_state::OrderStateStatus;
+        use crate::fast::trading_gate::TradingGateState;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/order"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"success": true})),
+            )
+            .mount(&server)
+            .await;
+
+        let (mut service, re, _ks_dir) = service_with_cancel_wiremock(&server.uri()).await;
+
+        service
+            .order_store
+            .create("client-D".into(), "tok-d".into(), "BUY".into(), 20.0);
+        service.order_store.set_limit_price("client-D", 0.5);
+        if let Some(mut st) = service.order_store.get("client-D") {
+            st.mark_submitted("ex-D".into());
+            st.mark_live();
+            service.order_store.upsert(st);
+        }
+        re.check_and_reserve_order("client-D", "tok-d", Side::Buy, 10.0, 0.5, 50)
+            .unwrap();
+
+        let matched = lifecycle_trade("tr-D", "ex-D", "tok-d", "BUY", 0.5, 5.0, "MATCHED");
+        service.on_market_trade(&matched).await;
+        let failed = lifecycle_trade("tr-D", "ex-D", "tok-d", "BUY", 0.5, 5.0, "FAILED");
+        service.on_market_trade(&failed).await;
+        assert_eq!(
+            service.order_store.get("client-D").map(|s| s.status),
+            Some(OrderStateStatus::Cancelled)
+        );
+        assert_eq!(re.order_reserved("client-D"), None);
+        assert_eq!(re.committed_total(), 0.0);
+
+        // 重复 FAILED：ledger/risk 均 Duplicate，不重复撤单、不 Halt
+        service.on_market_trade(&failed).await;
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+        assert_eq!(
+            service.order_store.get("client-D").map(|s| s.status),
+            Some(OrderStateStatus::Cancelled)
+        );
+        assert_eq!(re.order_reserved("client-D"), None);
+        assert_eq!(re.committed_total(), 0.0);
+        assert_eq!(service.fill_ledger().pending_len(), 0);
+        assert!(service.fill_ledger().has_failed("tr-D"));
+
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(reqs.len(), 1, "重复 FAILED 不得二次撤单");
+        assert_eq!(reqs[0].url.path(), "/order");
+        assert!(reqs.iter().all(|r| r.url.path() != "/cancel-all"));
+    }
+
+    #[tokio::test]
+    async fn test_failed_on_terminal_or_missing_order_does_not_cancel() {
+        use crate::fast::order_state::OrderStateStatus;
+        use crate::fast::trading_gate::TradingGateState;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        // 若错误地发出任何撤单请求，此 mock 会记录到 received_requests 并导致断言失败。
+        Mock::given(method("DELETE"))
+            .and(path("/order"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"success": true})),
+            )
+            .mount(&server)
+            .await;
+
+        let (mut service, re, _ks_dir) = service_with_cancel_wiremock(&server.uri()).await;
+
+        // 1) 订单本地不存在：跳过撤单、不 Halt；账务首见 FAILED 正常登记
+        let missing = lifecycle_trade("tr-miss", "ex-miss", "tok-miss", "BUY", 0.5, 2.0, "FAILED");
+        service.on_market_trade(&missing).await;
+        assert!(service.fill_ledger().has_failed("tr-miss"));
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+
+        // 2) 订单已 Filled 终态：跳过撤单、不 Halt、不本地 settle/释放预留
+        service
+            .order_store
+            .create("client-FILLED".into(), "tok-filled".into(), "BUY".into(), 5.0);
+        service.order_store.set_limit_price("client-FILLED", 0.5);
+        if let Some(mut st) = service.order_store.get("client-FILLED") {
+            st.mark_submitted("ex-filled".into());
+            st.mark_live();
+            service.order_store.upsert(st);
+        }
+        re.check_and_reserve_order("client-FILLED", "tok-filled", Side::Buy, 2.5, 0.5, 50)
+            .unwrap();
+        service
+            .order_store
+            .apply_fill_by_exchange_order_id("ex-filled", 5.0);
+        assert_eq!(
+            service.order_store.get("client-FILLED").map(|s| s.status),
+            Some(OrderStateStatus::Filled)
+        );
+        let failed_filled = lifecycle_trade(
+            "tr-filled",
+            "ex-filled",
+            "tok-filled",
+            "BUY",
+            0.5,
+            5.0,
+            "FAILED",
+        );
+        service.on_market_trade(&failed_filled).await;
+        assert!(service.fill_ledger().has_failed("tr-filled"));
+        assert_eq!(
+            service.order_store.get("client-FILLED").map(|s| s.status),
+            Some(OrderStateStatus::Filled),
+            "终态 Filled 订单不得被取消"
+        );
+        assert_eq!(re.order_reserved("client-FILLED"), Some(2.5));
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+
+        // 3) 订单已 Cancelled 终态：跳过撤单、不 Halt、不重复释放预留
+        service
+            .order_store
+            .create("client-CXL".into(), "tok-cxl".into(), "BUY".into(), 10.0);
+        service.order_store.set_limit_price("client-CXL", 0.5);
+        if let Some(mut st) = service.order_store.get("client-CXL") {
+            st.mark_submitted("ex-cxl".into());
+            st.mark_live();
+            service.order_store.upsert(st);
+        }
+        re.check_and_reserve_order("client-CXL", "tok-cxl", Side::Buy, 5.0, 0.5, 50)
+            .unwrap();
+        service.order_store.mark_cancelled("client-CXL");
+        let failed_cxl = lifecycle_trade("tr-cxl", "ex-cxl", "tok-cxl", "BUY", 0.5, 3.0, "FAILED");
+        service.on_market_trade(&failed_cxl).await;
+        assert!(service.fill_ledger().has_failed("tr-cxl"));
+        assert_eq!(
+            service.order_store.get("client-CXL").map(|s| s.status),
+            Some(OrderStateStatus::Cancelled)
+        );
+        assert_eq!(
+            re.order_reserved("client-CXL"),
+            Some(5.0),
+            "终态 Cancelled 订单不得被重复 settle/释放预留"
+        );
+        assert_ne!(service.trading_gate.state(), TradingGateState::Halted);
+        assert_eq!(re.committed_total(), 2.5 + 5.0);
+
+        let reqs = server.received_requests().await.unwrap();
+        assert!(
+            reqs.is_empty(),
+            "订单不存在或已终态时不得发出任何撤单请求，实际 {:?}",
+            reqs.iter().map(|r| r.url.path()).collect::<Vec<_>>()
+        );
+    }
+
+    // ========================================================================
+    // NEX-003 Stage 2C-3：启动恢复 pending risk from lifecycle ledger
+    // ========================================================================
+
+    #[tokio::test]
+    async fn test_restore_pending_risk_from_ledger_after_restart() {
+        let mut service = ExecutionServiceImpl::new_mock();
+        let re = Arc::new(RiskEngine::new(RiskConfig::default()));
+        service.set_risk_engine(re.clone());
+
+        // 直接向 FillLedger 造 pending（模拟 restart 后 lifecycle WAL 已重建 ledger pending、risk 为空）
+        let mut buy = FillRecord::new(
+            "ord-buy-restore".into(),
+            "tok-buy-restore".into(),
+            "BUY".into(),
+            0.5,
+            10.0,
+        );
+        buy.trade_id = "tr-buy-restore".into();
+        buy.mark_filled(0.5, 0.0);
+        assert_eq!(
+            service.fill_ledger().record_matched(buy),
+            Ok(RecordOutcome::Inserted)
+        );
+
+        let mut sell = FillRecord::new(
+            "ord-sell-restore".into(),
+            "tok-sell-restore".into(),
+            "SELL".into(),
+            0.5,
+            4.0,
+        );
+        sell.trade_id = "tr-sell-restore".into();
+        sell.mark_filled(0.5, 0.0);
+        assert_eq!(
+            service.fill_ledger().record_matched(sell),
+            Ok(RecordOutcome::Inserted)
+        );
+
+        assert_eq!(service.fill_ledger().pending_len(), 2);
+        assert!(service.fill_ledger().list().is_empty());
+        assert_eq!(re.pending_trade_count(), 0);
+
+        let restored = service.restore_pending_risk_from_ledger().await.unwrap();
+        assert_eq!(restored, 2, "两个 pending 均应首次恢复到 RiskEngine");
+        assert!(re.pending_trade("tr-buy-restore").is_some());
+        assert!(re.pending_trade("tr-sell-restore").is_some());
+        assert_eq!(re.pending_trade_count(), 2);
+        // BUY +5.0, SELL -2.0 → signed 净额 3.0
+        assert!(
+            (re.pending_exposure_total() - 3.0).abs() < 1e-9,
+            "exposure={}",
+            re.pending_exposure_total()
+        );
+        assert_eq!(re.committed_total(), 3.0);
+        {
+            let rs = service.risk_state.lock().await;
+            assert_eq!(
+                rs.positions
+                    .get("tok-buy-restore")
+                    .copied()
+                    .unwrap_or(0.0),
+                10.0
+            );
+            assert_eq!(
+                rs.positions
+                    .get("tok-sell-restore")
+                    .copied()
+                    .unwrap_or(0.0),
+                -4.0
+            );
+        }
+        // pending 不进入 confirmed 账本/PnL
+        assert_eq!(service.fill_ledger().pending_len(), 2);
+        assert!(service.fill_ledger().list().is_empty());
+        assert!(service
+            .fill_ledger()
+            .preview_settlement("tok-buy-restore", 1.0)
+            .unwrap()
+            .fills
+            .is_empty());
+
+        // 重复调用幂等：全部 Duplicate，不重复累加 risk_state/pending
+        let restored_again = service.restore_pending_risk_from_ledger().await.unwrap();
+        assert_eq!(restored_again, 0);
+        assert_eq!(re.pending_trade_count(), 2);
+        assert!((re.pending_exposure_total() - 3.0).abs() < 1e-9);
+        {
+            let rs = service.risk_state.lock().await;
+            assert_eq!(
+                rs.positions
+                    .get("tok-buy-restore")
+                    .copied()
+                    .unwrap_or(0.0),
+                10.0
+            );
+            assert_eq!(
+                rs.positions
+                    .get("tok-sell-restore")
+                    .copied()
+                    .unwrap_or(0.0),
+                -4.0
+            );
+        }
+        assert_eq!(service.fill_ledger().pending_len(), 2);
+        assert!(service.fill_ledger().list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_restore_pending_risk_without_risk_engine_returns_zero() {
+        let service = ExecutionServiceImpl::new_mock();
+        let mut rec = FillRecord::new(
+            "ord-no-re".into(),
+            "tok-no-re".into(),
+            "BUY".into(),
+            0.5,
+            3.0,
+        );
+        rec.trade_id = "tr-no-re".into();
+        rec.mark_filled(0.5, 0.0);
+        assert_eq!(
+            service.fill_ledger().record_matched(rec),
+            Ok(RecordOutcome::Inserted)
+        );
+        assert_eq!(service.fill_ledger().pending_len(), 1);
+        // risk_engine=None → Ok(0)，不 panic、不改 ledger
+        assert_eq!(service.restore_pending_risk_from_ledger().await, Ok(0));
+        assert_eq!(service.fill_ledger().pending_len(), 1);
+        assert!(service.fill_ledger().list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_restore_pending_risk_fails_closed_on_risk_mismatch() {
+        let mut service = ExecutionServiceImpl::new_mock();
+        let re = Arc::new(RiskEngine::new(RiskConfig::default()));
+        service.set_risk_engine(re.clone());
+
+        let mut rec = FillRecord::new(
+            "ord-mis".into(),
+            "tok-mis".into(),
+            "BUY".into(),
+            0.5,
+            10.0,
+        );
+        rec.trade_id = "tr-mis".into();
+        rec.mark_filled(0.5, 0.0);
+        assert_eq!(
+            service.fill_ledger().record_matched(rec),
+            Ok(RecordOutcome::Inserted)
+        );
+
+        // 预先在 RiskEngine 放入同 trade_id 但不同事实的 pending → restore 必须 fail-closed
+        assert_eq!(
+            re.on_trade_matched("tr-mis", "ord-mis", "tok-mis", Side::Buy, 10.0, 4.0, None),
+            Ok(TradeRiskOutcome::Applied)
+        );
+        let err = service
+            .restore_pending_risk_from_ledger()
+            .await
+            .unwrap_err();
+        assert!(err.contains("tr-mis") && err.contains("ord-mis"), "{err}");
+        // 未把冲突项写入 risk_state
+        assert!(service.risk_state.lock().await.positions.is_empty());
     }
 }

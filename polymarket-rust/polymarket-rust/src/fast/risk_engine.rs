@@ -35,6 +35,8 @@
 //! ```
 
 use crate::clob::error::{ClobError, ClobResult};
+use crate::fast::trade_lifecycle::{BoundedTradeStateMap, TradeObservation, TradeStatus};
+use crate::types::enums::Side;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
@@ -212,15 +214,361 @@ fn validate_order_inputs(notional: f64, qty: f64) -> ClobResult<()> {
 // PositionLimits — 仓位硬限制
 // ============================================================================
 
-/// 单市场持仓 + 预留状态。
+/// 预留/占位扣减的浮点比较容差（仅容忍舍入误差，真实缺口仍 fail-closed）。
+const RISK_FLOAT_EPS: f64 = 1e-9;
+
+/// NEX-003 Pass 1C：三态成交风控错误（Display + Error；所有错误分支在任何 mutation 前返回）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum RiskTradeError {
+    /// 输入非法（空身份字段 / NaN / Inf / qty≤0 / filled_notional<0 / reserve_release≤0 等）。
+    InvalidInput(String),
+    /// 订单级预留不存在（未知 order_id，或已全释放并移除）。
+    MissingOrderReserve { order_id: String },
+    /// 订单级预留释放超额（或 token 池 reserved 不足）；绝不允许跨订单挪用或静默截断。
+    InsufficientReserve {
+        order_id: String,
+        requested: f64,
+        available: f64,
+    },
+    /// 生命周期状态冲突（来自 `trade_lifecycle` 状态机拒绝的矛盾跃迁）。
+    StateConflict(String),
+    /// CONFIRMED 传入事实与 pending 记录不一致。
+    PendingMismatch { trade_id: String, detail: String },
+    /// 内部状态不一致（例如状态机为 MATCHED 但缺少 pending_trades 记录）。
+    InternalInconsistency(String),
+}
+
+impl std::fmt::Display for RiskTradeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RiskTradeError::InvalidInput(reason) => write!(f, "成交风控输入非法: {reason}"),
+            RiskTradeError::MissingOrderReserve { order_id } => {
+                write!(f, "订单预留不存在或已释放: order_id={order_id}")
+            }
+            RiskTradeError::InsufficientReserve {
+                order_id,
+                requested,
+                available,
+            } => write!(
+                f,
+                "预留释放超额: order_id={order_id} requested={requested} available={available}"
+            ),
+            RiskTradeError::StateConflict(reason) => write!(f, "成交生命周期状态冲突: {reason}"),
+            RiskTradeError::PendingMismatch { trade_id, detail } => {
+                write!(f, "pending 成交事实不一致 trade_id={trade_id}: {detail}")
+            }
+            RiskTradeError::InternalInconsistency(reason) => {
+                write!(f, "内部状态不一致: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RiskTradeError {}
+
+/// NEX-003 Pass 1C：三态成交风控方法的结果。
+#[derive(Debug, Clone, PartialEq)]
+pub enum TradeRiskOutcome {
+    /// 首次 MATCHED 占位 / CONFIRMED 转正或直接入账已生效。
+    Applied,
+    /// 同态重复，幂等无变更。
+    Duplicate,
+    /// CONFIRMED 后迟到 MATCHED：幂等忽略，状态保持 CONFIRMED，无变更。
+    LateMatchedIgnored,
+    /// FAILED 首次见到且无 pending：仅登记 failed 终态，无冲销。
+    FailedNoop,
+    /// FAILED 释放了 pending 占位（携带被释放记录供上层/审计）；confirmed 不变。
+    Released(PendingTrade),
+}
+
+/// MATCHED 待确认占位记录（NEX-003 Pass 1C）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingTrade {
+    pub trade_id: String,
+    pub order_id: String,
+    pub token_id: String,
+    pub side: Side,
+    pub qty: f64,
+    pub filled_notional: f64,
+    /// MATCHED 时传入的预留释放额（仅供审计；CONFIRMED/FAILED 不会再次释放/恢复预留）。
+    pub reserve_release: Option<f64>,
+}
+
+impl PendingTrade {
+    /// signed 占位数量：Buy 为正、Sell 为负。
+    fn signed_qty(&self) -> f64 {
+        match self.side {
+            Side::Buy => self.qty,
+            Side::Sell => -self.qty,
+        }
+    }
+
+    /// signed 占位名义：Buy 为正、Sell 为负。
+    fn signed_notional(&self) -> f64 {
+        match self.side {
+            Side::Buy => self.filled_notional,
+            Side::Sell => -self.filled_notional,
+        }
+    }
+}
+
+/// 订单级预留归属（NEX-003 Pass 1C）：新路径按 order_id 精确释放，禁止跨订单挪用。
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderReserve {
+    pub token_id: String,
+    pub side: Side,
+    pub remaining_reserved: f64,
+}
+
+/// 单市场持仓 + 预留 + pending 占位状态。
 ///
-/// - `qty` / `notional`: 已真实成交的持仓（filled）
-/// - `reserved`: 已通过 `check_and_reserve` 预留、但尚未成交的名义价值（pending）
+/// - `qty` / `notional`: 已真实成交的 confirmed 持仓（filled）
+/// - `reserved`: 已预留、尚未成交的名义价值（legacy 池化预留 + 新路径订单预留之和）
+/// - `pending_qty` / `pending_notional`: MATCHED 未确认的 signed 占位增量
+///   （Buy 为正、Sell 为负；不进入 confirmed `qty`/`notional`）
 #[derive(Debug, Clone, Copy, Default)]
 struct PositionEntry {
     qty: f64,
     notional: f64,
     reserved: f64,
+    pending_qty: f64,
+    pending_notional: f64,
+}
+
+/// PositionLimits 的单一写锁状态（持仓 + pending 占位 + 订单预留 + 生命周期状态去重）。
+#[derive(Debug, Default)]
+struct RiskState {
+    positions: HashMap<String, PositionEntry>,
+    /// MATCHED 待确认占位（trade_id → PendingTrade）。
+    pending_trades: HashMap<String, PendingTrade>,
+    /// 新路径订单级预留归属（order_id → OrderReserve），与 token.reserved 同步维护。
+    order_reserves: HashMap<String, OrderReserve>,
+    /// 每个 token 的 trade 生命周期状态去重（复用 `fast::trade_lifecycle`）。
+    trade_states: HashMap<String, BoundedTradeStateMap>,
+}
+
+impl RiskState {
+    /// 单市场 committed 暴露 = confirmed notional + reserved + pending_notional（signed 净额）。
+    fn committed_for(&self, token_id: &str) -> f64 {
+        self.positions
+            .get(token_id)
+            .map(|e| e.notional + e.reserved + e.pending_notional)
+            .unwrap_or(0.0)
+    }
+
+    /// 全局 committed 暴露 = Σ (confirmed notional + reserved + pending_notional 净额)。
+    fn committed_total(&self) -> f64 {
+        self.positions
+            .values()
+            .map(|e| e.notional + e.reserved + e.pending_notional)
+            .sum()
+    }
+}
+
+/// 输入校验：trade_id / order_id / token_id 必须 trim 后非空。
+fn validate_trade_identity(trade_id: &str, order_id: &str, token_id: &str) -> Result<(), RiskTradeError> {
+    for (name, value) in [
+        ("trade_id", trade_id),
+        ("order_id", order_id),
+        ("token_id", token_id),
+    ] {
+        if value.trim().is_empty() {
+            return Err(RiskTradeError::InvalidInput(format!("{name} 不能为空")));
+        }
+    }
+    Ok(())
+}
+
+/// 输入校验：qty 必须 finite>0；filled_notional 必须 finite>=0。
+fn validate_trade_amounts(qty: f64, filled_notional: f64) -> Result<(), RiskTradeError> {
+    if !qty.is_finite() || qty <= 0.0 {
+        return Err(RiskTradeError::InvalidInput(format!(
+            "qty 必须为有限正数: {qty}"
+        )));
+    }
+    if !filled_notional.is_finite() || filled_notional < 0.0 {
+        return Err(RiskTradeError::InvalidInput(format!(
+            "filled_notional 必须为有限非负数: {filled_notional}"
+        )));
+    }
+    Ok(())
+}
+
+/// 输入校验：reserve_release 若提供必须 finite>0（0/负/NaN/Inf 全部拒绝）。
+fn validate_reserve_release(reserve_release: Option<f64>) -> Result<(), RiskTradeError> {
+    if let Some(x) = reserve_release {
+        if !x.is_finite() || x <= 0.0 {
+            return Err(RiskTradeError::InvalidInput(format!(
+                "reserve_release 若提供必须为有限正数: {x}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 浮点事实比较（仅容忍 1e-9 级舍入误差）。
+fn float_close(a: f64, b: f64) -> bool {
+    if a.to_bits() == b.to_bits() {
+        return true;
+    }
+    (a - b).abs() <= RISK_FLOAT_EPS * (1.0 + a.abs().max(b.abs()))
+}
+
+/// 校验传入事实与已存 pending 一致（token/order/side/qty/filled_notional）。
+fn pending_matches(
+    pending: &PendingTrade,
+    trade_id: &str,
+    order_id: &str,
+    token_id: &str,
+    side: Side,
+    qty: f64,
+    filled_notional: f64,
+) -> Result<(), RiskTradeError> {
+    let mut diffs: Vec<&'static str> = Vec::new();
+    if pending.trade_id != trade_id {
+        diffs.push("trade_id");
+    }
+    if pending.order_id != order_id {
+        diffs.push("order_id");
+    }
+    if pending.token_id != token_id {
+        diffs.push("token_id");
+    }
+    if pending.side != side {
+        diffs.push("side");
+    }
+    if !float_close(pending.qty, qty) {
+        diffs.push("qty");
+    }
+    if !float_close(pending.filled_notional, filled_notional) {
+        diffs.push("filled_notional");
+    }
+    if diffs.is_empty() {
+        Ok(())
+    } else {
+        Err(RiskTradeError::PendingMismatch {
+            trade_id: trade_id.to_string(),
+            detail: format!("字段不一致 [{}]", diffs.join(", ")),
+        })
+    }
+}
+
+/// 从非负预留精确扣减 `requested`：仅容忍浮点舍入误差；真实缺口返回 `None`（fail-closed）。
+///
+/// 绝不在缺口场景下静默截断为 0，也绝不从其他订单/其他 token 的预留池挪用。
+fn checked_reserve_sub(available: f64, requested: f64) -> Option<f64> {
+    if !available.is_finite() || available < 0.0 || !requested.is_finite() || requested <= 0.0 {
+        return None;
+    }
+    if requested <= available {
+        let remaining = available - requested;
+        return Some(if remaining > 0.0 { remaining } else { 0.0 });
+    }
+    // requested > available：只允许 available > 0 且差值为浮点舍入级容差；否则是真实缺口。
+    let diff = requested - available;
+    let tolerance = RISK_FLOAT_EPS * (1.0 + available.abs().max(requested.abs()));
+    if available > 0.0 && diff <= tolerance {
+        Some(0.0)
+    } else {
+        None
+    }
+}
+
+/// 订单级预留释放方案（在 mutation 前计算完成，所有错误均在改动前返回）。
+struct OrderReleasePlan {
+    new_order_remaining: f64,
+    new_token_reserved: f64,
+}
+
+/// 校验并计算 `order_id` 的预留释放：只允许同一 token 的 Buy 订单，且不得超额。
+fn plan_order_release(
+    state: &RiskState,
+    order_id: &str,
+    token_id: &str,
+    requested: f64,
+) -> Result<OrderReleasePlan, RiskTradeError> {
+    let order = state.order_reserves.get(order_id).ok_or_else(|| {
+        RiskTradeError::MissingOrderReserve {
+            order_id: order_id.to_string(),
+        }
+    })?;
+    if order.token_id != token_id || order.side != Side::Buy {
+        return Err(RiskTradeError::StateConflict(format!(
+            "订单预留归属不一致: order_id={order_id} reserve_token={} reserve_side={:?} requested_token={token_id}",
+            order.token_id, order.side
+        )));
+    }
+    let new_order_remaining = checked_reserve_sub(order.remaining_reserved, requested)
+        .ok_or(RiskTradeError::InsufficientReserve {
+            order_id: order_id.to_string(),
+            requested,
+            available: order.remaining_reserved,
+        })?;
+    let entry = state.positions.get(token_id).ok_or_else(|| {
+        RiskTradeError::InsufficientReserve {
+            order_id: order_id.to_string(),
+            requested,
+            available: 0.0,
+        }
+    })?;
+    let new_token_reserved = checked_reserve_sub(entry.reserved, requested)
+        .ok_or(RiskTradeError::InsufficientReserve {
+            order_id: order_id.to_string(),
+            requested,
+            available: entry.reserved,
+        })?;
+    Ok(OrderReleasePlan {
+        new_order_remaining,
+        new_token_reserved,
+    })
+}
+
+/// 在全部校验通过后应用订单级预留释放（同步减 token.reserved；订单全释放后移除条目）。
+fn apply_order_release(
+    state: &mut RiskState,
+    order_id: &str,
+    token_id: &str,
+    plan: OrderReleasePlan,
+) {
+    if plan.new_order_remaining <= 0.0 {
+        state.order_reserves.remove(order_id);
+    } else if let Some(order) = state.order_reserves.get_mut(order_id) {
+        order.remaining_reserved = plan.new_order_remaining;
+    }
+    if let Some(entry) = state.positions.get_mut(token_id) {
+        entry.reserved = plan.new_token_reserved;
+    }
+}
+
+/// 把 pending 占位加入 token 的 signed pending 暴露字段。
+fn add_pending_to_entry(entry: &mut PositionEntry, pending: &PendingTrade) {
+    entry.pending_qty += pending.signed_qty();
+    entry.pending_notional += pending.signed_notional();
+}
+
+/// 从 token 的 signed pending 暴露字段精确移除该 pending 占位。
+fn remove_pending_from_entry(entry: &mut PositionEntry, pending: &PendingTrade) {
+    entry.pending_qty -= pending.signed_qty();
+    entry.pending_notional -= pending.signed_notional();
+}
+
+/// 把 confirmed 成交应用到 confirmed `qty` / `notional`（Buy 累加；Sell 按旧语义饱和减至不低于 0）。
+fn apply_confirmed_to_entry(
+    entry: &mut PositionEntry,
+    side: Side,
+    qty: f64,
+    filled_notional: f64,
+) {
+    match side {
+        Side::Buy => {
+            entry.qty += qty;
+            entry.notional += filled_notional;
+        }
+        Side::Sell => {
+            entry.qty = (entry.qty - qty).max(0.0);
+            entry.notional = (entry.notional - filled_notional).max(0.0);
+        }
+    }
 }
 
 /// 仓位硬限制检查器
@@ -228,15 +576,15 @@ struct PositionEntry {
 /// 路线图 #1: 单市场最大仓位 + 全局最大暴露
 pub struct PositionLimits {
     config: RiskConfig,
-    /// 当前持仓 + 预留 {token_id: PositionEntry}
-    positions: RwLock<HashMap<String, PositionEntry>>,
+    /// 单一写锁下的持仓 + pending 占位 + 订单级预留 + trade 生命周期去重状态
+    state: RwLock<RiskState>,
 }
 
 impl PositionLimits {
     pub fn new(config: RiskConfig) -> Self {
         Self {
             config,
-            positions: RwLock::new(HashMap::new()),
+            state: RwLock::new(RiskState::default()),
         }
     }
 
@@ -244,19 +592,13 @@ impl PositionLimits {
     ///
     /// `side`: Buy = 增加暴露, Sell = 减少暴露
     /// `notional`: 名义价值 (USDC)
-    pub fn pre_check(
-        &self,
-        token_id: &str,
-        side: crate::types::enums::Side,
-        notional: f64,
-    ) -> ClobResult<()> {
-        let positions = self.positions.read().unwrap();
-        let current_pos = positions
-            .get(token_id)
-            .map(|e| e.notional + e.reserved)
-            .unwrap_or(0.0);
+    ///
+    /// NEX-003：committed 口径 = confirmed notional + reserved + pending_notional（signed 净额）。
+    pub fn pre_check(&self, token_id: &str, side: Side, notional: f64) -> ClobResult<()> {
+        let state = self.state.read().unwrap();
+        let current_pos = state.committed_for(token_id);
 
-        if matches!(side, crate::types::enums::Side::Buy) {
+        if matches!(side, Side::Buy) {
             // 新增仓位: 检查单市场上限
             let new_market_pos = current_pos + notional;
             if new_market_pos > self.config.max_position_per_market {
@@ -266,8 +608,8 @@ impl PositionLimits {
                 )));
             }
 
-            // 检查全局暴露（含已预留 pending 额度）
-            let current_global: f64 = positions.values().map(|e| e.notional + e.reserved).sum();
+            // 检查全局暴露（含已预留 + pending 占位净额）
+            let current_global = state.committed_total();
             let new_global = current_global + notional;
             if new_global > self.config.max_global_exposure {
                 return Err(ClobError::OrderFailed(format!(
@@ -287,15 +629,15 @@ impl PositionLimits {
     pub fn check_and_reserve(
         &self,
         token_id: &str,
-        side: crate::types::enums::Side,
+        side: Side,
         notional: f64,
     ) -> ClobResult<()> {
         validate_order_inputs(notional, notional)?;
 
-        let mut positions = self.positions.write().unwrap();
-        if matches!(side, crate::types::enums::Side::Buy) {
-            // 先算全局 committed（含各市场 filled+reserved），再取当前市场 entry，避免借用冲突
-            let committed_global: f64 = positions.values().map(|e| e.notional + e.reserved).sum();
+        let mut state = self.state.write().unwrap();
+        if matches!(side, Side::Buy) {
+            // 先算全局 committed（含各市场 filled+reserved+pending 净额），再取当前市场 entry，避免借用冲突
+            let committed_global = state.committed_total();
             let new_global = committed_global + notional;
             if new_global > self.config.max_global_exposure {
                 return Err(ClobError::OrderFailed(format!(
@@ -304,8 +646,8 @@ impl PositionLimits {
                 )));
             }
 
-            let entry = positions.entry(token_id.to_string()).or_default();
-            let committed_market = entry.notional + entry.reserved;
+            let entry = state.positions.entry(token_id.to_string()).or_default();
+            let committed_market = entry.notional + entry.reserved + entry.pending_notional;
             let new_market = committed_market + notional;
             if new_market > self.config.max_position_per_market {
                 return Err(ClobError::OrderFailed(format!(
@@ -320,42 +662,38 @@ impl PositionLimits {
     }
 
     /// 释放预留（订单被拒/取消/过期，未成交时回退预留额度）。
+    ///
+    /// legacy 池化预留接口，保持旧行为；新路径请使用 [`Self::release_order_reserve`]。
     pub fn release_reserve(&self, token_id: &str, notional: f64) {
         if !notional.is_finite() || notional <= 0.0 {
             return;
         }
-        let mut positions = self.positions.write().unwrap();
-        if let Some(entry) = positions.get_mut(token_id) {
+        let mut state = self.state.write().unwrap();
+        if let Some(entry) = state.positions.get_mut(token_id) {
             entry.reserved = (entry.reserved - notional).max(0.0);
         }
     }
 
     /// 后检：更新持仓（成交后把预留额度冲抵为真实持仓）
-    pub fn post_check(
-        &self,
-        token_id: &str,
-        side: crate::types::enums::Side,
-        qty: f64,
-        notional: f64,
-    ) {
-        let mut positions = self.positions.write().unwrap();
-        let entry = positions.entry(token_id.to_string()).or_default();
+    pub fn post_check(&self, token_id: &str, side: Side, qty: f64, notional: f64) {
+        let mut state = self.state.write().unwrap();
+        let entry = state.positions.entry(token_id.to_string()).or_default();
         match side {
-            crate::types::enums::Side::Buy => {
+            Side::Buy => {
                 // 预留 → 成交：先冲抵 reserved，再累加 filled
                 let moved = entry.reserved.min(notional);
                 entry.reserved -= moved;
                 entry.qty += qty;
                 entry.notional += notional;
             }
-            crate::types::enums::Side::Sell => {
+            Side::Sell => {
                 entry.qty = (entry.qty - qty).max(0.0);
                 entry.notional = (entry.notional - notional).max(0.0);
             }
         }
     }
 
-    /// B1 / P1-008：**订单级**成交记账。
+    /// B1 / P1-008：**订单级**成交记账（legacy 接口，保留旧行为）。
     ///
     /// 与 [`PositionLimits::post_check`] 的关键区别：预留释放按**订单 limit price**
     /// 计算（`reserve_release = limit_price × 本笔增量`），而成交暴露按**实际执行价**
@@ -376,7 +714,7 @@ impl PositionLimits {
     pub fn apply_fill_order(
         &self,
         token_id: &str,
-        side: crate::types::enums::Side,
+        side: Side,
         qty: f64,
         filled_notional: f64,
         reserve_release: Option<f64>,
@@ -384,10 +722,10 @@ impl PositionLimits {
         if !qty.is_finite() || qty <= 0.0 || !filled_notional.is_finite() || filled_notional < 0.0 {
             return;
         }
-        let mut positions = self.positions.write().unwrap();
-        let entry = positions.entry(token_id.to_string()).or_default();
+        let mut state = self.state.write().unwrap();
+        let entry = state.positions.entry(token_id.to_string()).or_default();
         match side {
-            crate::types::enums::Side::Buy => {
+            Side::Buy => {
                 if let Some(release) = reserve_release {
                     if release.is_finite() && release > 0.0 {
                         entry.reserved = (entry.reserved - release).max(0.0);
@@ -396,51 +734,63 @@ impl PositionLimits {
                 entry.qty += qty;
                 entry.notional += filled_notional;
             }
-            crate::types::enums::Side::Sell => {
+            Side::Sell => {
                 entry.qty = (entry.qty - qty).max(0.0);
                 entry.notional = (entry.notional - filled_notional).max(0.0);
             }
         }
     }
 
-    /// 当前全局暴露（已成交的 filled notional）
+    /// 当前全局暴露（已成交的 filled notional；不含 reserved / pending）。
     pub fn global_exposure(&self) -> f64 {
-        self.positions
+        self.state
             .read()
             .unwrap()
+            .positions
             .values()
             .map(|e| e.notional)
             .sum()
     }
 
-    /// R5-001：全市场 committed 暴露 = filled notional + pending reserved。
+    /// R5-001 / NEX-003：全市场 committed 暴露 = filled notional + reserved + pending_notional（signed 净额）。
     ///
-    /// 集中度检查的分母必须用此口径，否则并发 pending 预留被漏计、
+    /// 集中度检查的分母必须用此口径，否则并发 pending 预留/待确认占位被漏计、
     /// 组合总暴露被低估，集中度门禁（`future_total > 2 × 单市场上限`）可能
     /// 被错误跳过。与 `global_exposure()`（仅 filled，供快照展示）区分。
     pub fn committed_total(&self) -> f64 {
-        self.positions
-            .read()
-            .unwrap()
-            .values()
-            .map(|e| e.notional + e.reserved)
-            .sum()
+        self.state.read().unwrap().committed_total()
     }
 
     /// P0-007B：对账恢复——以远端为权威重建/删除指定市场仓位。
     ///
     /// 与 `post_check` 的增量累加不同，本方法把 `(qty, notional)` 直接覆盖为
-    /// 权威值，并清空该市场的 `reserved`（可能是下线前残留的幽灵预留）。
-    /// `qty` 与 `notional` 均为 0 时删除该市场条目。
+    /// 权威值，并清空该市场的 `reserved`（可能是下线前残留的幽灵预留）与对应
+    /// 订单级预留归属。`qty` 与 `notional` 均为 0 时删除该市场条目；
+    /// 若该 token 仍有 MATCHED pending 占位则保留条目（qty/notional/reserved 置 0），
+    /// 避免丢失未确认暴露与 pending_trades 的一致性。
     pub fn sync_position(&self, token_id: &str, qty: f64, notional: f64) {
         if !qty.is_finite() || !notional.is_finite() {
             return;
         }
-        let mut positions = self.positions.write().unwrap();
+        let mut state = self.state.write().unwrap();
+        state.order_reserves.retain(|_, r| r.token_id != token_id);
         if qty.abs() < 1e-9 && notional.abs() < 1e-9 {
-            positions.remove(token_id);
+            let has_pending = state
+                .positions
+                .get(token_id)
+                .map(|e| e.pending_qty.abs() >= 1e-9 || e.pending_notional.abs() >= 1e-9)
+                .unwrap_or(false)
+                || state.pending_trades.values().any(|p| p.token_id == token_id);
+            if has_pending {
+                let entry = state.positions.entry(token_id.to_string()).or_default();
+                entry.qty = 0.0;
+                entry.notional = 0.0;
+                entry.reserved = 0.0;
+            } else {
+                state.positions.remove(token_id);
+            }
         } else {
-            let entry = positions.entry(token_id.to_string()).or_default();
+            let entry = state.positions.entry(token_id.to_string()).or_default();
             entry.qty = qty;
             entry.notional = notional.max(0.0);
             entry.reserved = 0.0;
@@ -459,43 +809,478 @@ impl PositionLimits {
         if !notional.is_finite() || notional <= 0.0 {
             return;
         }
-        let mut positions = self.positions.write().unwrap();
-        let entry = positions.entry(token_id.to_string()).or_default();
+        let mut state = self.state.write().unwrap();
+        let entry = state.positions.entry(token_id.to_string()).or_default();
         entry.reserved += notional;
     }
 
-    /// 获取指定市场仓位 (quantity, notional)
+    /// 获取指定市场 confirmed 仓位 (quantity, notional)（不含 pending 占位）。
     pub fn market_position(&self, token_id: &str) -> Option<(f64, f64)> {
-        self.positions
+        self.state
             .read()
             .unwrap()
+            .positions
             .get(token_id)
             .map(|e| (e.qty, e.notional))
     }
 
-    /// A7：单市场 committed 暴露 = filled notional + reserved。
+    /// A7 / NEX-003：单市场 committed 暴露 = filled notional + reserved + pending_notional（signed 净额）。
     ///
     /// 集中度检查的**分子**必须用此口径（与分母 `committed_total` 统一），
-    /// 否则同市场 pending 预留被漏计入分子，集中度被低估。
+    /// 否则同市场 pending 预留/待确认占位被漏计入分子，集中度被低估。
     pub fn market_committed(&self, token_id: &str) -> f64 {
-        self.positions
-            .read()
-            .unwrap()
-            .get(token_id)
-            .map(|e| e.notional + e.reserved)
-            .unwrap_or(0.0)
+        self.state.read().unwrap().committed_for(token_id)
     }
-    /// 返回当前所有市场的仓位数量快照。
+
+    /// 返回当前所有市场的 confirmed 仓位数量快照。
     ///
     /// key: token_id
-    /// value: token quantity
+    /// value: token quantity（仅 confirmed `qty`，不含 pending 占位）
     pub fn snapshot_positions(&self) -> HashMap<String, f64> {
-        self.positions
+        self.state
             .read()
             .unwrap()
+            .positions
             .iter()
             .map(|(token_id, e)| (token_id.clone(), e.qty))
             .collect()
+    }
+
+    // ========================================================================
+    // NEX-003 Pass 1C：order-level 预留 + Trade 三态占位/转正/冲销
+    // ========================================================================
+
+    /// 原子「检查 + order-level 预留」：与旧 [`Self::check_and_reserve`] 相同的上限与
+    /// 集中度校验（committed 计入 pending_notional 净额），成功时同时增加
+    /// `positions[token].reserved` 与 `order_reserves[order_id]`。
+    ///
+    /// - `order_id` 已存在于 `order_reserves` → fail-closed（不重复累计）；
+    /// - Buy：成功预留 `notional` 并登记订单归属；Sell：与旧语义一致不产生预留、
+    ///   不登记订单归属，仅做集中度检查；
+    /// - 所有失败分支在任何 mutation 前返回（不会留下半截预留）。
+    pub fn check_and_reserve_order(
+        &self,
+        order_id: &str,
+        token_id: &str,
+        side: Side,
+        notional: f64,
+        limit_price: f64,
+    ) -> ClobResult<()> {
+        if order_id.trim().is_empty() {
+            return Err(ClobError::OrderFailed("order_id 不能为空".into()));
+        }
+        if token_id.trim().is_empty() {
+            return Err(ClobError::OrderFailed("token_id 不能为空".into()));
+        }
+        validate_order_inputs(notional, limit_price)?;
+
+        let mut state = self.state.write().unwrap();
+        if state.order_reserves.contains_key(order_id) {
+            return Err(ClobError::OrderFailed(format!(
+                "订单预留重复/冲突: order_id={order_id} 已存在预留"
+            )));
+        }
+
+        match side {
+            Side::Buy => {
+                let committed_global = state.committed_total();
+                let new_global = committed_global + notional;
+                if new_global > self.config.max_global_exposure {
+                    return Err(ClobError::OrderFailed(format!(
+                        "全局暴露限制: {:.2} > 上限 {:.2} USDC",
+                        new_global, self.config.max_global_exposure
+                    )));
+                }
+
+                let committed_market = state.committed_for(token_id);
+                let new_market = committed_market + notional;
+                if new_market > self.config.max_position_per_market {
+                    return Err(ClobError::OrderFailed(format!(
+                        "仓位硬限制: {} 市场仓位(含预留/pending) {:.2} > 上限 {:.2} USDC",
+                        token_id, new_market, self.config.max_position_per_market
+                    )));
+                }
+
+                // 集中度：与旧 check_and_reserve 预留后的 prospective committed 同口径。
+                if new_global > self.config.max_position_per_market * 2.0 {
+                    let checker = ConcentrationChecker::new(self.config.max_concentration);
+                    checker.check(new_market, new_global)?;
+                }
+
+                {
+                    let entry = state.positions.entry(token_id.to_string()).or_default();
+                    entry.reserved += notional;
+                }
+                state.order_reserves.insert(
+                    order_id.to_string(),
+                    OrderReserve {
+                        token_id: token_id.to_string(),
+                        side,
+                        remaining_reserved: notional,
+                    },
+                );
+                Ok(())
+            }
+            Side::Sell => {
+                // 与旧 check_and_reserve 一致：Sell 不产生预留/不登记 order_reserves；
+                // 仍按旧口径执行集中度检查（future_total 尚未含本单）。
+                let committed_market = state.committed_for(token_id);
+                let new_market = (committed_market - notional).max(0.0);
+                let future_total = state.committed_total() + notional;
+                if future_total > self.config.max_position_per_market * 2.0 {
+                    let checker = ConcentrationChecker::new(self.config.max_concentration);
+                    checker.check(new_market, future_total)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// 只从指定订单的预留归属释放 `notional`，并同步减 token.reserved。
+    ///
+    /// - 订单不存在 / 已全释放移除 → [`RiskTradeError::MissingOrderReserve`]；
+    /// - `notional` 超过该订单剩余预留或 token 池 reserved → [`RiskTradeError::InsufficientReserve`]；
+    /// - 订单归属 token 不一致 / 非 Buy → [`RiskTradeError::StateConflict`]；
+    /// - 全释放后移除订单条目；返回该订单释放后的剩余预留（全释放为 `0.0`）。
+    /// - 所有错误分支不修改任何预留（绝不跨订单挪用、绝不 `.max(0)` 截断真实缺口）。
+    pub fn release_order_reserve(
+        &self,
+        order_id: &str,
+        token_id: &str,
+        notional: f64,
+    ) -> Result<f64, RiskTradeError> {
+        if order_id.trim().is_empty() || token_id.trim().is_empty() {
+            return Err(RiskTradeError::InvalidInput(
+                "order_id/token_id 不能为空".into(),
+            ));
+        }
+        if !notional.is_finite() || notional <= 0.0 {
+            return Err(RiskTradeError::InvalidInput(format!(
+                "release notional 必须为有限正数: {notional}"
+            )));
+        }
+        let mut state = self.state.write().unwrap();
+        let plan = plan_order_release(&state, order_id, token_id, notional)?;
+        let remaining = plan.new_order_remaining;
+        apply_order_release(&mut state, order_id, token_id, plan);
+        Ok(remaining)
+    }
+
+    /// NEX-003 Pass 1C：观察 MATCHED（乐观占位，不进入 confirmed 真实账本）。
+    ///
+    /// - 输入校验：qty finite>0、filled_notional finite≥0、reserve_release 若 Some 必须 finite>0；
+    /// - 状态去重复用 `trade_lifecycle::BoundedTradeStateMap`（每 token 一份，克隆后观察，
+    ///   仅在全部校验/预留检查通过后才提交）；
+    /// - Buy + `reserve_release Some(x)`：从 `order_reserves[order_id]` 精确释放 x 并同步减
+    ///   token.reserved（订单缺失/归属不符/超额 → Err，不改任何状态）；None 保守持有；
+    /// - Sell 忽略 reserve_release，不触碰 reserved，仅记录负向 signed pending；
+    /// - 首次 MATCHED：插入 `pending_trades` 并在 token pending fields 增加 signed 占位
+    ///   （Buy +qty/+filled_notional；Sell −qty/−filled_notional）→ `Applied`；
+    /// - 同态重复 MATCHED：核对 pending 事实一致后 `Duplicate`；冲突 → `PendingMismatch`；
+    /// - CONFIRMED 后迟到 MATCHED → `LateMatchedIgnored`（无变更）；矛盾跃迁 → `StateConflict`。
+    pub fn on_trade_matched(
+        &self,
+        trade_id: &str,
+        order_id: &str,
+        token_id: &str,
+        side: Side,
+        qty: f64,
+        filled_notional: f64,
+        reserve_release: Option<f64>,
+    ) -> Result<TradeRiskOutcome, RiskTradeError> {
+        validate_trade_identity(trade_id, order_id, token_id)?;
+        validate_trade_amounts(qty, filled_notional)?;
+        validate_reserve_release(reserve_release)?;
+
+        let mut state = self.state.write().unwrap();
+        let mut working_map = state
+            .trade_states
+            .get(token_id)
+            .cloned()
+            .unwrap_or_default();
+        let observation = working_map
+            .observe(trade_id, TradeStatus::Matched)
+            .map_err(|e| RiskTradeError::StateConflict(e.to_string()))?;
+
+        match observation {
+            TradeObservation::FirstMatched => {
+                if state.pending_trades.contains_key(trade_id) {
+                    return Err(RiskTradeError::InternalInconsistency(format!(
+                        "trade_id={trade_id} 首次观察为 MATCHED 但 pending_trades 已存在"
+                    )));
+                }
+                let pending = PendingTrade {
+                    trade_id: trade_id.to_string(),
+                    order_id: order_id.to_string(),
+                    token_id: token_id.to_string(),
+                    side,
+                    qty,
+                    filled_notional,
+                    reserve_release,
+                };
+                // 预留释放方案：仅 Buy + Some(x) 才触碰 order_reserves；Sell 忽略 release；
+                // None 保守持有预留。plan 在 mutation 前完成全部校验。
+                let release_plan = match (side, reserve_release) {
+                    (Side::Buy, Some(x)) => Some(plan_order_release(&state, order_id, token_id, x)?),
+                    _ => None,
+                };
+
+                if let Some(plan) = release_plan {
+                    apply_order_release(&mut state, order_id, token_id, plan);
+                }
+                {
+                    let entry = state.positions.entry(token_id.to_string()).or_default();
+                    add_pending_to_entry(entry, &pending);
+                }
+                state.pending_trades.insert(trade_id.to_string(), pending);
+                state.trade_states.insert(token_id.to_string(), working_map);
+                Ok(TradeRiskOutcome::Applied)
+            }
+            TradeObservation::Duplicate(TradeStatus::Matched) => {
+                let Some(pending) = state.pending_trades.get(trade_id) else {
+                    return Err(RiskTradeError::InternalInconsistency(format!(
+                        "trade_id={trade_id} 状态为 MATCHED(Duplicate) 但缺少 pending_trades 记录"
+                    )));
+                };
+                pending_matches(
+                    pending,
+                    trade_id,
+                    order_id,
+                    token_id,
+                    side,
+                    qty,
+                    filled_notional,
+                )?;
+                Ok(TradeRiskOutcome::Duplicate)
+            }
+            TradeObservation::LateMatchedIgnored => Ok(TradeRiskOutcome::LateMatchedIgnored),
+            other => Err(RiskTradeError::StateConflict(format!(
+                "trade_id={trade_id} 非法 MATCHED 观察结果: {other:?}"
+            ))),
+        }
+    }
+
+    /// NEX-003 Pass 1C：观察 CONFIRMED（pending→confirmed 转正，或首次直接 confirmed 入账）。
+    ///
+    /// - 若存在 pending：校验传入事实与 pending 一致（不一致 → `PendingMismatch` 不改状态），
+    ///   移除 pending 并精确减去其 signed 占位，再把 qty/filled_notional 应用到 confirmed；
+    ///   **不得再次释放预留**（MATCHED 时已释放），order reserve 剩余保持不变；
+    /// - 若无 pending（first-seen CONFIRMED 且状态观察为 `FirstConfirmed`）：允许直接 confirmed；
+    ///   Buy + `reserve_release Some(x)` 从 order reserve 精确释放（缺失/超额 → Err 不改状态），
+    ///   None 保守持有；Sell 忽略 release；
+    /// - 已 confirmed 同态重复 → `Duplicate`；已 failed / 矛盾跃迁 → `StateConflict`；
+    /// - 状态机为 Matched→Confirmed 但缺少 pending → `InternalInconsistency`（fail-closed）。
+    pub fn on_trade_confirmed(
+        &self,
+        trade_id: &str,
+        order_id: &str,
+        token_id: &str,
+        side: Side,
+        qty: f64,
+        filled_notional: f64,
+        reserve_release: Option<f64>,
+    ) -> Result<TradeRiskOutcome, RiskTradeError> {
+        validate_trade_identity(trade_id, order_id, token_id)?;
+        validate_trade_amounts(qty, filled_notional)?;
+        validate_reserve_release(reserve_release)?;
+
+        let mut state = self.state.write().unwrap();
+        let mut working_map = state
+            .trade_states
+            .get(token_id)
+            .cloned()
+            .unwrap_or_default();
+        let observation = working_map
+            .observe(trade_id, TradeStatus::Confirmed)
+            .map_err(|e| RiskTradeError::StateConflict(e.to_string()))?;
+
+        match observation {
+            TradeObservation::Duplicate(TradeStatus::Confirmed) => {
+                if state.pending_trades.contains_key(trade_id) {
+                    return Err(RiskTradeError::InternalInconsistency(format!(
+                        "trade_id={trade_id} 状态已 CONFIRMED 但 pending_trades 仍有残留"
+                    )));
+                }
+                Ok(TradeRiskOutcome::Duplicate)
+            }
+            TradeObservation::Confirmed | TradeObservation::FirstConfirmed => {
+                if let Some(pending) = state.pending_trades.get(trade_id).cloned() {
+                    pending_matches(
+                        &pending,
+                        trade_id,
+                        order_id,
+                        token_id,
+                        side,
+                        qty,
+                        filled_notional,
+                    )?;
+                    let Some(entry) = state.positions.get_mut(token_id) else {
+                        return Err(RiskTradeError::InternalInconsistency(format!(
+                            "trade_id={trade_id} 存在 pending 但 token={token_id} 缺少仓位条目"
+                        )));
+                    };
+                    remove_pending_from_entry(entry, &pending);
+                    apply_confirmed_to_entry(entry, side, qty, filled_notional);
+                    state.pending_trades.remove(trade_id);
+                    state.trade_states.insert(token_id.to_string(), working_map);
+                    Ok(TradeRiskOutcome::Applied)
+                } else {
+                    // 状态机显示 Matched→Confirmed 但无 pending：内部不一致，fail-closed。
+                    if matches!(observation, TradeObservation::Confirmed) {
+                        return Err(RiskTradeError::InternalInconsistency(format!(
+                            "trade_id={trade_id} 状态由 MATCHED→CONFIRMED 但缺少 pending_trades 记录"
+                        )));
+                    }
+                    // FirstConfirmed 且无 pending：首次直接 CONFIRMED 允许入账。
+                    let release_plan = match (side, reserve_release) {
+                        (Side::Buy, Some(x)) => {
+                            Some(plan_order_release(&state, order_id, token_id, x)?)
+                        }
+                        _ => None,
+                    };
+                    if let Some(plan) = release_plan {
+                        apply_order_release(&mut state, order_id, token_id, plan);
+                    }
+                    {
+                        let entry = state.positions.entry(token_id.to_string()).or_default();
+                        apply_confirmed_to_entry(entry, side, qty, filled_notional);
+                    }
+                    state.trade_states.insert(token_id.to_string(), working_map);
+                    Ok(TradeRiskOutcome::Applied)
+                }
+            }
+            other => Err(RiskTradeError::StateConflict(format!(
+                "trade_id={trade_id} 非法 CONFIRMED 观察结果: {other:?}"
+            ))),
+        }
+    }
+
+    /// NEX-003 Pass 1C：观察 FAILED（幂等冲销 pending 占位一次，不回滚 confirmed）。
+    ///
+    /// - `trade_id`/`token_id` 空 → `InvalidInput`；
+    /// - 已 confirmed → `StateConflict`（不冲销已确认事实，不改任何状态）；
+    /// - 有 pending（`Matched→Failed` 或状态被淘汰后的 `FirstFailed`）：移除 pending 并精确
+    ///   减去其 signed 占位，**不恢复已释放的 order reserve**，confirmed 不变；
+    ///   返回 `Released(pending)`；
+    /// - 无 pending 且 `FirstFailed`：仅登记 failed 终态 → `FailedNoop`；
+    /// - 重复 FAILED → `Duplicate`；状态机为 `Matched→Failed` 但无 pending → fail-closed；
+    /// - 所有错误分支在任何 mutation 前返回。
+    pub fn on_trade_failed(
+        &self,
+        trade_id: &str,
+        token_id: &str,
+    ) -> Result<TradeRiskOutcome, RiskTradeError> {
+        if trade_id.trim().is_empty() || token_id.trim().is_empty() {
+            return Err(RiskTradeError::InvalidInput(
+                "trade_id/token_id 不能为空".into(),
+            ));
+        }
+
+        let mut state = self.state.write().unwrap();
+        let mut working_map = state
+            .trade_states
+            .get(token_id)
+            .cloned()
+            .unwrap_or_default();
+        let observation = working_map
+            .observe(trade_id, TradeStatus::Failed)
+            .map_err(|e| RiskTradeError::StateConflict(e.to_string()))?;
+
+        match observation {
+            TradeObservation::Failed | TradeObservation::FirstFailed => {
+                if let Some(pending) = state.pending_trades.get(trade_id).cloned() {
+                    if pending.token_id != token_id {
+                        return Err(RiskTradeError::StateConflict(format!(
+                            "trade_id={trade_id} pending 归属 token={} 与传入 token={token_id} 不一致",
+                            pending.token_id
+                        )));
+                    }
+                    let Some(entry) = state.positions.get_mut(token_id) else {
+                        return Err(RiskTradeError::InternalInconsistency(format!(
+                            "trade_id={trade_id} 存在 pending 但 token={token_id} 缺少仓位条目"
+                        )));
+                    };
+                    remove_pending_from_entry(entry, &pending);
+                    state.pending_trades.remove(trade_id);
+                    state.trade_states.insert(token_id.to_string(), working_map);
+                    Ok(TradeRiskOutcome::Released(pending))
+                } else if matches!(observation, TradeObservation::Failed) {
+                    Err(RiskTradeError::InternalInconsistency(format!(
+                        "trade_id={trade_id} 状态由 MATCHED→FAILED 但缺少 pending_trades 记录"
+                    )))
+                } else {
+                    state.trade_states.insert(token_id.to_string(), working_map);
+                    Ok(TradeRiskOutcome::FailedNoop)
+                }
+            }
+            TradeObservation::Duplicate(TradeStatus::Failed) => {
+                if state.pending_trades.contains_key(trade_id) {
+                    return Err(RiskTradeError::InternalInconsistency(format!(
+                        "trade_id={trade_id} 状态已 FAILED 但 pending_trades 仍有残留"
+                    )));
+                }
+                Ok(TradeRiskOutcome::Duplicate)
+            }
+            other => Err(RiskTradeError::StateConflict(format!(
+                "trade_id={trade_id} 非法 FAILED 观察结果: {other:?}"
+            ))),
+        }
+    }
+
+    /// 只读查询 pending trade 占位。
+    pub fn pending_trade(&self, trade_id: &str) -> Option<PendingTrade> {
+        self.state.read().unwrap().pending_trades.get(trade_id).cloned()
+    }
+
+    /// 当前 pending trade 占位数量。
+    pub fn pending_trade_count(&self) -> usize {
+        self.state.read().unwrap().pending_trades.len()
+    }
+
+    /// 当前全市场 pending 占位名义净额（signed：Buy 正 / Sell 负）。
+    pub fn pending_exposure_total(&self) -> f64 {
+        self.state
+            .read()
+            .unwrap()
+            .positions
+            .values()
+            .map(|e| e.pending_notional)
+            .sum()
+    }
+
+    /// 指定 token 的 pending 占位 `(pending_qty, pending_notional)`（signed）。
+    pub fn market_pending_position(&self, token_id: &str) -> Option<(f64, f64)> {
+        self.state
+            .read()
+            .unwrap()
+            .positions
+            .get(token_id)
+            .map(|e| (e.pending_qty, e.pending_notional))
+    }
+
+    /// 只读查询订单级预留归属。
+    pub fn order_reserve(&self, order_id: &str) -> Option<OrderReserve> {
+        self.state.read().unwrap().order_reserves.get(order_id).cloned()
+    }
+
+    /// 只读查询订单级剩余预留额。
+    pub fn order_reserved(&self, order_id: &str) -> Option<f64> {
+        self.state
+            .read()
+            .unwrap()
+            .order_reserves
+            .get(order_id)
+            .map(|r| r.remaining_reserved)
+    }
+
+    /// 只读查询某 token 下某 trade 的生命周期状态（状态机已观察到的状态）。
+    pub fn trade_lifecycle_status(&self, token_id: &str, trade_id: &str) -> Option<TradeStatus> {
+        self.state
+            .read()
+            .unwrap()
+            .trade_states
+            .get(token_id)
+            .and_then(|m| m.get(trade_id))
     }
 }
 
@@ -1063,6 +1848,152 @@ impl RiskEngine {
         self.position_limits.rebuild_reserve(token_id, notional);
     }
 
+    // ========================================================================
+    // NEX-003 Pass 1C：order-level 预留 + Trade 三态风控（供 Stage 2 接线）
+    // ========================================================================
+
+    /// 原子「检查 + order-level 预留」（新路径入口，保留旧 [`Self::check_and_reserve`] 行为）。
+    ///
+    /// 与旧入口相同：输入校验 → 熔断 → Gas → 时间窗口 → 单市场上限 / 全局暴露上限 /
+    /// 集中度检查（committed 口径均计入 pending_notional signed 净额）；成功时在
+    /// 同一把写锁内同时增加 token `reserved` 与 `order_reserves[order_id]`。
+    /// 重复 `order_id`、上限/集中度/门槛失败均 fail-closed 且不产生任何预留。
+    pub fn check_and_reserve_order(
+        &self,
+        order_id: &str,
+        token_id: &str,
+        side: Side,
+        notional: f64,
+        limit_price: f64,
+        gas_gwei: u64,
+    ) -> ClobResult<()> {
+        if order_id.trim().is_empty() {
+            return Err(ClobError::OrderFailed("order_id 不能为空".into()));
+        }
+        if token_id.trim().is_empty() {
+            return Err(ClobError::OrderFailed("token_id 不能为空".into()));
+        }
+        // check_gates 校验 notional 与 limit_price 均为 finite>0，并检查熔断/Gas/时间窗口。
+        self.check_gates(token_id, side, notional, limit_price, gas_gwei)?;
+        self.position_limits
+            .check_and_reserve_order(order_id, token_id, side, notional, limit_price)
+    }
+
+    /// 只从指定订单的预留归属释放 notional（新路径；旧 [`Self::release_reserve`] 保持 legacy）。
+    ///
+    /// 订单不存在/超额/归属不符均 fail-closed 返回 [`RiskTradeError`]，不跨订单挪用；
+    /// 返回该订单释放后的剩余预留（全释放为 `0.0`，并移除订单条目）。
+    pub fn release_order_reserve(
+        &self,
+        order_id: &str,
+        token_id: &str,
+        notional: f64,
+    ) -> Result<f64, RiskTradeError> {
+        self.position_limits
+            .release_order_reserve(order_id, token_id, notional)
+    }
+
+    /// NEX-003 Pass 1C：MATCHED 乐观占位（不进入 confirmed 账本/已实现 PnL）。
+    ///
+    /// 语义详见 [`PositionLimits::on_trade_matched`]：
+    /// - Buy + reserve_release Some(x) 精确从该 order 预留释放 x（禁止 `.max(0)`/跨订单挪用）；
+    /// - None 保守持有预留；Sell 忽略 reserve_release、不触碰 reserved；
+    /// - 首次 MATCHED → `Applied`；同态重复 → `Duplicate`；CONFIRMED 后迟到 → `LateMatchedIgnored`；
+    /// - 冲突/非法输入/预留缺口全部 fail-closed 返回 Err 且不修改状态。
+    pub fn on_trade_matched(
+        &self,
+        trade_id: &str,
+        order_id: &str,
+        token_id: &str,
+        side: Side,
+        qty: f64,
+        filled_notional: f64,
+        reserve_release: Option<f64>,
+    ) -> Result<TradeRiskOutcome, RiskTradeError> {
+        self.position_limits.on_trade_matched(
+            trade_id,
+            order_id,
+            token_id,
+            side,
+            qty,
+            filled_notional,
+            reserve_release,
+        )
+    }
+
+    /// NEX-003 Pass 1C：CONFIRMED 转正（pending→confirmed）或首次直接 confirmed 入账。
+    ///
+    /// 语义详见 [`PositionLimits::on_trade_confirmed`]：有 pending 时先核对事实一致后
+    /// 在同一写锁内移除 pending 并写入 confirmed（不再释放预留，committed 守恒）；
+    /// 无 pending 的 FirstConfirmed 允许直接入账（Buy Some(release) 需精确释放 order reserve）。
+    pub fn on_trade_confirmed(
+        &self,
+        trade_id: &str,
+        order_id: &str,
+        token_id: &str,
+        side: Side,
+        qty: f64,
+        filled_notional: f64,
+        reserve_release: Option<f64>,
+    ) -> Result<TradeRiskOutcome, RiskTradeError> {
+        self.position_limits.on_trade_confirmed(
+            trade_id,
+            order_id,
+            token_id,
+            side,
+            qty,
+            filled_notional,
+            reserve_release,
+        )
+    }
+
+    /// NEX-003 Pass 1C：FAILED 幂等冲销 pending 占位一次（不冲销 confirmed、不恢复预留）。
+    ///
+    /// 语义详见 [`PositionLimits::on_trade_failed`]。
+    pub fn on_trade_failed(
+        &self,
+        trade_id: &str,
+        token_id: &str,
+    ) -> Result<TradeRiskOutcome, RiskTradeError> {
+        self.position_limits.on_trade_failed(trade_id, token_id)
+    }
+
+    /// 只读查询 pending trade 占位。
+    pub fn pending_trade(&self, trade_id: &str) -> Option<PendingTrade> {
+        self.position_limits.pending_trade(trade_id)
+    }
+
+    /// 当前 pending trade 占位数量。
+    pub fn pending_trade_count(&self) -> usize {
+        self.position_limits.pending_trade_count()
+    }
+
+    /// 当前全市场 pending 占位名义净额（signed：Buy 正 / Sell 负）。
+    pub fn pending_exposure_total(&self) -> f64 {
+        self.position_limits.pending_exposure_total()
+    }
+
+    /// 指定 token 的 pending 占位 `(pending_qty, pending_notional)`（signed）。
+    pub fn market_pending_position(&self, token_id: &str) -> Option<(f64, f64)> {
+        self.position_limits.market_pending_position(token_id)
+    }
+
+    /// 只读查询订单级预留归属。
+    pub fn order_reserve(&self, order_id: &str) -> Option<OrderReserve> {
+        self.position_limits.order_reserve(order_id)
+    }
+
+    /// 只读查询订单级剩余预留额。
+    pub fn order_reserved(&self, order_id: &str) -> Option<f64> {
+        self.position_limits.order_reserved(order_id)
+    }
+
+    /// 只读查询某 token 下某 trade 的生命周期状态。
+    pub fn trade_lifecycle_status(&self, token_id: &str, trade_id: &str) -> Option<TradeStatus> {
+        self.position_limits
+            .trade_lifecycle_status(token_id, trade_id)
+    }
+
     /// 公共门槛检查：输入校验 → 熔断 → Gas → 时间窗口。
     fn check_gates(
         &self,
@@ -1108,8 +2039,8 @@ impl RiskEngine {
 
     /// 集中度检查 (仅在总暴露 > 2 倍单市场上限时生效，避免空仓第一笔被拦截)。
     ///
-    /// R5-001：分母统一采用 committed 口径（filled + pending reserved），杜绝
-    /// 并发 pending 预留漏计导致的暴露低估。`already_reserved` 表明本单 notional
+    /// R5-001 / NEX-003：分母统一采用 committed 口径（filled + reserved + pending_notional signed 净额），杜绝
+    /// 并发 pending 预留/待确认占位漏计导致的暴露低估。`already_reserved` 表明本单 notional
     /// 是否已写入 `reserved`：
     /// - `check_and_reserve` 在预留之后调用 → `true`，本单已含在 committed 中，不再重复加；
     /// - `pre_check` 在预留之前调用 → `false`，本单尚未计入，需补 notional。
@@ -1122,7 +2053,8 @@ impl RiskEngine {
         notional: f64,
         already_reserved: bool,
     ) -> ClobResult<()> {
-        // A7：分子改用 committed（filled + reserved），与分母 committed_total 统一口径。
+        // A7 / NEX-003：分子改用 committed（filled + reserved + pending_notional signed 净额），
+        // 与分母 committed_total 统一口径。
         // `already_reserved=true` 表示本单 notional 已进入 reserved（Buy 预留后调用），
         // 此时不得再重复加 notional。
         let market_committed = self.position_limits.market_committed(token_id);
@@ -1232,10 +2164,25 @@ impl RiskEngine {
             .apply_fill_order(token_id, side, qty, filled_notional, reserve_release);
     }
 
-    /// B1：暴露当前全市场 committed（filled notional + pending reserved）口径，
-    /// 供成交/对账链路与测试断言预留释放是否精确。
+    /// B1 / NEX-003：暴露当前全市场 committed（filled notional + reserved + pending_notional signed 净额）口径，
+    /// 供成交/对账链路与测试断言预留释放/转正/冲销是否精确。
     pub fn committed_total(&self) -> f64 {
         self.position_limits.committed_total()
+    }
+
+    /// 当前全局 confirmed filled 暴露（不含 reserved / pending；既有快照口径）。
+    pub fn global_exposure(&self) -> f64 {
+        self.position_limits.global_exposure()
+    }
+
+    /// 指定 token 的 confirmed 仓位 `(qty, notional)`（不含 pending 占位）。
+    pub fn market_position(&self, token_id: &str) -> Option<(f64, f64)> {
+        self.position_limits.market_position(token_id)
+    }
+
+    /// 指定 token 的 committed 暴露（filled notional + reserved + pending_notional signed 净额）。
+    pub fn market_committed(&self, token_id: &str) -> f64 {
+        self.position_limits.market_committed(token_id)
     }
 
     /// P0-007B：对账恢复——以远端为权威重建指定市场仓位。
@@ -2084,6 +3031,685 @@ mod tests {
             engine.committed_total(),
             75.0,
             "reserved 40 保持不变 + filled 35"
+        );
+    }
+
+    // ========== NEX-003 Pass 1C：三态占位/转正/冲销 + order-level 预留守恒 ==========
+
+    #[test]
+    fn test_matched_buy_pending_then_confirmed_conserves_committed() {
+        let engine = make_engine();
+        engine
+            .check_and_reserve_order("ord-1", "tok-1", Side::Buy, 100.0, 1.0, 50)
+            .unwrap();
+        assert_eq!(engine.order_reserved("ord-1"), Some(100.0));
+        assert_eq!(engine.market_committed("tok-1"), 100.0);
+
+        // MATCHED: qty 40, filled_notional 38, release 40
+        let out = engine
+            .on_trade_matched("tr-1", "ord-1", "tok-1", Side::Buy, 40.0, 38.0, Some(40.0))
+            .unwrap();
+        assert_eq!(out, TradeRiskOutcome::Applied);
+        assert_eq!(engine.order_reserved("ord-1"), Some(60.0));
+        assert_eq!(engine.market_pending_position("tok-1"), Some((40.0, 38.0)));
+        assert_eq!(engine.pending_trade_count(), 1);
+        let pending = engine.pending_trade("tr-1").expect("pending 应存在");
+        assert_eq!(pending.order_id, "ord-1");
+        assert_eq!(pending.token_id, "tok-1");
+        assert_eq!(pending.side, Side::Buy);
+        assert_eq!(pending.qty, 40.0);
+        assert_eq!(pending.filled_notional, 38.0);
+        assert_eq!(pending.reserve_release, Some(40.0));
+        assert_eq!(engine.market_committed("tok-1"), 98.0); // reserved 60 + pending 38
+        assert_eq!(engine.committed_total(), 98.0);
+        assert_eq!(engine.pending_exposure_total(), 38.0);
+        // confirmed 口径未变
+        assert_eq!(engine.global_exposure(), 0.0);
+        assert_eq!(engine.market_position("tok-1"), Some((0.0, 0.0)));
+        assert_eq!(
+            engine.snapshot_positions().get("tok-1").copied().unwrap_or(0.0),
+            0.0
+        );
+        assert_eq!(
+            engine.trade_lifecycle_status("tok-1", "tr-1"),
+            Some(TradeStatus::Matched)
+        );
+
+        // 重复 MATCHED 幂等
+        let dup = engine
+            .on_trade_matched("tr-1", "ord-1", "tok-1", Side::Buy, 40.0, 38.0, Some(40.0))
+            .unwrap();
+        assert_eq!(dup, TradeRiskOutcome::Duplicate);
+        assert_eq!(engine.order_reserved("ord-1"), Some(60.0));
+        assert_eq!(engine.pending_trade_count(), 1);
+        assert_eq!(engine.market_committed("tok-1"), 98.0);
+
+        // CONFIRM：pending 清空、confirmed qty/notional 入库；不得再次释放预留
+        let conf = engine
+            .on_trade_confirmed("tr-1", "ord-1", "tok-1", Side::Buy, 40.0, 38.0, Some(40.0))
+            .unwrap();
+        assert_eq!(conf, TradeRiskOutcome::Applied);
+        assert!(engine.pending_trade("tr-1").is_none());
+        assert_eq!(engine.pending_trade_count(), 0);
+        assert_eq!(engine.market_pending_position("tok-1"), Some((0.0, 0.0)));
+        assert_eq!(engine.market_position("tok-1"), Some((40.0, 38.0)));
+        assert_eq!(engine.global_exposure(), 38.0);
+        assert_eq!(
+            engine.order_reserved("ord-1"),
+            Some(60.0),
+            "confirm 不得再次释放预留"
+        );
+        assert_eq!(
+            engine.market_committed("tok-1"),
+            98.0,
+            "pending→confirmed committed 守恒"
+        );
+        assert_eq!(engine.committed_total(), 98.0);
+        assert_eq!(engine.pending_exposure_total(), 0.0);
+        assert_eq!(
+            engine.trade_lifecycle_status("tok-1", "tr-1"),
+            Some(TradeStatus::Confirmed)
+        );
+
+        // 重复 CONFIRM 幂等
+        let dup_conf = engine
+            .on_trade_confirmed("tr-1", "ord-1", "tok-1", Side::Buy, 40.0, 38.0, Some(40.0))
+            .unwrap();
+        assert_eq!(dup_conf, TradeRiskOutcome::Duplicate);
+        assert_eq!(engine.market_position("tok-1"), Some((40.0, 38.0)));
+        assert_eq!(engine.order_reserved("ord-1"), Some(60.0));
+        assert_eq!(engine.committed_total(), 98.0);
+    }
+
+    #[test]
+    fn test_matched_to_failed_releases_pending_once_and_keeps_reserve() {
+        let engine = make_engine();
+        engine
+            .check_and_reserve_order("ord-f", "tok-f", Side::Buy, 100.0, 1.0, 50)
+            .unwrap();
+        engine
+            .on_trade_matched("tr-f", "ord-f", "tok-f", Side::Buy, 40.0, 38.0, Some(40.0))
+            .unwrap();
+        assert_eq!(engine.market_committed("tok-f"), 98.0);
+
+        match engine.on_trade_failed("tr-f", "tok-f").unwrap() {
+            TradeRiskOutcome::Released(p) => {
+                assert_eq!(p.trade_id, "tr-f");
+                assert_eq!(p.order_id, "ord-f");
+                assert_eq!(p.token_id, "tok-f");
+                assert_eq!(p.qty, 40.0);
+                assert_eq!(p.filled_notional, 38.0);
+            }
+            other => panic!("期望 Released，实际 {other:?}"),
+        }
+        assert!(engine.pending_trade("tr-f").is_none());
+        assert_eq!(engine.pending_trade_count(), 0);
+        assert_eq!(engine.market_pending_position("tok-f"), Some((0.0, 0.0)));
+        // 占位释放；不恢复已释放的 order reserve；confirmed 不变
+        assert_eq!(engine.order_reserved("ord-f"), Some(60.0));
+        assert_eq!(engine.market_position("tok-f"), Some((0.0, 0.0)));
+        assert_eq!(engine.global_exposure(), 0.0);
+        assert_eq!(engine.market_committed("tok-f"), 60.0);
+        assert_eq!(engine.committed_total(), 60.0);
+        assert_eq!(
+            engine.trade_lifecycle_status("tok-f", "tr-f"),
+            Some(TradeStatus::Failed)
+        );
+
+        // 重复 FAILED 幂等
+        assert_eq!(
+            engine.on_trade_failed("tr-f", "tok-f").unwrap(),
+            TradeRiskOutcome::Duplicate
+        );
+        assert_eq!(engine.order_reserved("ord-f"), Some(60.0));
+        assert_eq!(engine.market_committed("tok-f"), 60.0);
+
+        // FAILED 后 confirm / matched 必须 Err 且不改状态
+        let err = engine
+            .on_trade_confirmed("tr-f", "ord-f", "tok-f", Side::Buy, 40.0, 38.0, Some(40.0))
+            .unwrap_err();
+        assert!(matches!(err, RiskTradeError::StateConflict(_)), "err={err:?}");
+        assert_eq!(engine.market_position("tok-f"), Some((0.0, 0.0)));
+        assert_eq!(engine.order_reserved("ord-f"), Some(60.0));
+        assert_eq!(engine.pending_trade_count(), 0);
+        assert!(matches!(
+            engine.on_trade_matched("tr-f", "ord-f", "tok-f", Side::Buy, 40.0, 38.0, Some(40.0)),
+            Err(RiskTradeError::StateConflict(_))
+        ));
+    }
+
+    #[test]
+    fn test_order_level_reserve_never_crosses_orders_or_clamps_gap() {
+        let engine = make_engine();
+        engine
+            .check_and_reserve_order("ord-A", "tok", Side::Buy, 50.0, 1.0, 50)
+            .unwrap();
+        // 重复 order_id fail-closed 不重复累计
+        assert!(engine
+            .check_and_reserve_order("ord-A", "tok", Side::Buy, 10.0, 1.0, 50)
+            .is_err());
+        assert_eq!(engine.order_reserved("ord-A"), Some(50.0));
+        assert_eq!(engine.market_committed("tok"), 50.0);
+
+        engine
+            .check_and_reserve_order("ord-B", "tok", Side::Buy, 100.0, 1.0, 50)
+            .unwrap();
+        assert_eq!(engine.order_reserved("ord-B"), Some(100.0));
+        assert_eq!(engine.market_committed("tok"), 150.0);
+        assert_eq!(engine.committed_total(), 150.0);
+
+        // ord-A 请求释放 80 > A remaining 50：必须 Err，不得从 B 挪用，不得 clamp 成 70
+        let err = engine
+            .on_trade_matched("tr-A", "ord-A", "tok", Side::Buy, 80.0, 80.0, Some(80.0))
+            .unwrap_err();
+        match err {
+            RiskTradeError::InsufficientReserve {
+                ref order_id,
+                requested,
+                available,
+            } => {
+                assert_eq!(order_id, "ord-A");
+                assert!((requested - 80.0).abs() < 1e-12);
+                assert!((available - 50.0).abs() < 1e-12);
+            }
+            other => panic!("期望 InsufficientReserve，实际 {other:?}"),
+        }
+        assert_eq!(engine.order_reserved("ord-A"), Some(50.0));
+        assert_eq!(engine.order_reserved("ord-B"), Some(100.0));
+        assert_eq!(engine.market_committed("tok"), 150.0);
+        assert_eq!(engine.committed_total(), 150.0);
+        assert!(engine.pending_trade("tr-A").is_none());
+        assert_eq!(engine.pending_trade_count(), 0);
+        assert_eq!(engine.market_pending_position("tok"), Some((0.0, 0.0)));
+        assert_eq!(
+            engine.trade_lifecycle_status("tok", "tr-A"),
+            None,
+            "失败预留不得写入状态机"
+        );
+
+        // 取消/全释放 ord-A 后迟到 MATCHED：order reserve 不存在 → Err，committed 不变
+        assert_eq!(
+            engine.release_order_reserve("ord-A", "tok", 50.0).unwrap(),
+            0.0
+        );
+        assert!(engine.order_reserve("ord-A").is_none());
+        assert_eq!(engine.order_reserved("ord-B"), Some(100.0));
+        assert_eq!(engine.committed_total(), 100.0);
+        let err = engine
+            .on_trade_matched("tr-A2", "ord-A", "tok", Side::Buy, 10.0, 9.0, Some(10.0))
+            .unwrap_err();
+        assert!(
+            matches!(err, RiskTradeError::MissingOrderReserve { .. }),
+            "err={err:?}"
+        );
+        assert_eq!(engine.order_reserved("ord-B"), Some(100.0));
+        assert_eq!(engine.market_committed("tok"), 100.0);
+        assert_eq!(engine.pending_trade_count(), 0);
+        assert_eq!(engine.trade_lifecycle_status("tok", "tr-A2"), None);
+
+        // release_order_reserve 超额 / 错 token / 非法输入均 fail-closed 不改预留
+        engine
+            .check_and_reserve_order("ord-C", "tok", Side::Buy, 30.0, 1.0, 50)
+            .unwrap();
+        assert_eq!(engine.order_reserved("ord-C"), Some(30.0));
+        assert_eq!(
+            engine.release_order_reserve("ord-C", "tok", 10.0).unwrap(),
+            20.0
+        );
+        assert_eq!(engine.order_reserved("ord-C"), Some(20.0));
+        let err = engine.release_order_reserve("ord-C", "tok", 30.0).unwrap_err();
+        assert!(
+            matches!(err, RiskTradeError::InsufficientReserve { .. }),
+            "err={err:?}"
+        );
+        assert_eq!(engine.order_reserved("ord-C"), Some(20.0));
+        assert!(matches!(
+            engine.release_order_reserve("ord-C", "other-tok", 5.0),
+            Err(RiskTradeError::StateConflict(_))
+        ));
+        assert_eq!(engine.order_reserved("ord-C"), Some(20.0));
+        assert!(matches!(
+            engine.release_order_reserve("ord-C", "tok", f64::NAN),
+            Err(RiskTradeError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            engine.release_order_reserve("ord-C", "tok", 0.0),
+            Err(RiskTradeError::InvalidInput(_))
+        ));
+        assert_eq!(
+            engine
+                .release_order_reserve("missing", "tok", 1.0)
+                .unwrap_err(),
+            RiskTradeError::MissingOrderReserve {
+                order_id: "missing".into()
+            }
+        );
+        assert_eq!(engine.order_reserved("ord-C"), Some(20.0));
+        // 全释放后移除
+        assert_eq!(
+            engine.release_order_reserve("ord-C", "tok", 20.0).unwrap(),
+            0.0
+        );
+        assert!(engine.order_reserve("ord-C").is_none());
+        assert_eq!(engine.order_reserved("ord-B"), Some(100.0));
+        assert_eq!(engine.market_committed("tok"), 100.0);
+    }
+
+    #[test]
+    fn test_first_seen_confirmed_direct_and_duplicate() {
+        let engine = make_engine();
+        engine
+            .check_and_reserve_order("ord-d", "tok-d", Side::Buy, 100.0, 1.0, 50)
+            .unwrap();
+        let out = engine
+            .on_trade_confirmed("tr-d", "ord-d", "tok-d", Side::Buy, 40.0, 38.0, Some(40.0))
+            .unwrap();
+        assert_eq!(out, TradeRiskOutcome::Applied);
+        assert_eq!(engine.pending_trade_count(), 0);
+        assert_eq!(engine.order_reserved("ord-d"), Some(60.0));
+        assert_eq!(engine.market_position("tok-d"), Some((40.0, 38.0)));
+        assert_eq!(engine.market_committed("tok-d"), 98.0);
+        assert_eq!(
+            engine.trade_lifecycle_status("tok-d", "tr-d"),
+            Some(TradeStatus::Confirmed)
+        );
+        assert_eq!(
+            engine
+                .on_trade_confirmed("tr-d", "ord-d", "tok-d", Side::Buy, 40.0, 38.0, None)
+                .unwrap(),
+            TradeRiskOutcome::Duplicate
+        );
+        assert_eq!(engine.market_position("tok-d"), Some((40.0, 38.0)));
+        assert_eq!(engine.order_reserved("ord-d"), Some(60.0));
+
+        // first-seen CONFIRMED with None release：保守持有预留，直接 confirmed
+        let engine2 = make_engine();
+        engine2
+            .check_and_reserve_order("ord-d2", "tok-d2", Side::Buy, 50.0, 1.0, 50)
+            .unwrap();
+        assert_eq!(
+            engine2
+                .on_trade_confirmed("tr-d2", "ord-d2", "tok-d2", Side::Buy, 10.0, 9.0, None)
+                .unwrap(),
+            TradeRiskOutcome::Applied
+        );
+        assert_eq!(engine2.order_reserved("ord-d2"), Some(50.0));
+        assert_eq!(engine2.market_position("tok-d2"), Some((10.0, 9.0)));
+        assert_eq!(engine2.market_committed("tok-d2"), 59.0);
+
+        // missing order reserve / 超额：Err 不改状态
+        let engine3 = make_engine();
+        let err = engine3
+            .on_trade_confirmed("tr-x", "missing", "tok-x", Side::Buy, 1.0, 1.0, Some(1.0))
+            .unwrap_err();
+        assert!(
+            matches!(err, RiskTradeError::MissingOrderReserve { .. }),
+            "err={err:?}"
+        );
+        assert_eq!(engine3.trade_lifecycle_status("tok-x", "tr-x"), None);
+        assert_eq!(engine3.market_position("tok-x"), None);
+        assert_eq!(engine3.pending_trade_count(), 0);
+
+        engine3
+            .check_and_reserve_order("ord-small", "tok-x", Side::Buy, 10.0, 1.0, 50)
+            .unwrap();
+        let err = engine3
+            .on_trade_confirmed("tr-y", "ord-small", "tok-x", Side::Buy, 20.0, 20.0, Some(20.0))
+            .unwrap_err();
+        assert!(
+            matches!(err, RiskTradeError::InsufficientReserve { .. }),
+            "err={err:?}"
+        );
+        assert_eq!(engine3.order_reserved("ord-small"), Some(10.0));
+        assert_eq!(engine3.market_position("tok-x"), Some((0.0, 0.0)));
+        assert_eq!(engine3.market_committed("tok-x"), 10.0);
+        assert_eq!(engine3.trade_lifecycle_status("tok-x", "tr-y"), None);
+    }
+
+    #[test]
+    fn test_first_seen_failed_noop_duplicate_and_invalid_inputs() {
+        let engine = make_engine();
+        assert_eq!(
+            engine.on_trade_failed("tr-f", "tok-f").unwrap(),
+            TradeRiskOutcome::FailedNoop
+        );
+        assert_eq!(
+            engine.trade_lifecycle_status("tok-f", "tr-f"),
+            Some(TradeStatus::Failed)
+        );
+        assert_eq!(engine.pending_trade_count(), 0);
+        assert_eq!(engine.market_position("tok-f"), None);
+        assert_eq!(
+            engine.on_trade_failed("tr-f", "tok-f").unwrap(),
+            TradeRiskOutcome::Duplicate
+        );
+        // failed 后 confirm 拒绝，不改 confirmed
+        assert!(matches!(
+            engine.on_trade_confirmed("tr-f", "ord-f", "tok-f", Side::Buy, 1.0, 1.0, None),
+            Err(RiskTradeError::StateConflict(_))
+        ));
+        assert_eq!(engine.market_position("tok-f"), None);
+        assert_eq!(engine.pending_trade_count(), 0);
+
+        // 非法输入：任何 mutation 前返回；不污染状态机 / pending / 预留
+        let engine = make_engine();
+        engine
+            .check_and_reserve_order("ord-i", "tok-i", Side::Buy, 50.0, 1.0, 50)
+            .unwrap();
+        let before_committed = engine.committed_total();
+        for (qty, filled, release) in [
+            (f64::NAN, 10.0, None),
+            (0.0, 10.0, None),
+            (-1.0, 10.0, None),
+            (10.0, f64::NAN, None),
+            (10.0, -1.0, None),
+            (10.0, f64::INFINITY, None),
+            (10.0, 10.0, Some(0.0)),
+            (10.0, 10.0, Some(-1.0)),
+            (10.0, 10.0, Some(f64::NAN)),
+        ] {
+            assert!(
+                matches!(
+                    engine.on_trade_matched(
+                        "tr-i", "ord-i", "tok-i", Side::Buy, qty, filled, release
+                    ),
+                    Err(RiskTradeError::InvalidInput(_))
+                ),
+                "qty={qty} filled={filled} release={release:?}"
+            );
+            assert!(matches!(
+                engine.on_trade_confirmed(
+                    "tr-i", "ord-i", "tok-i", Side::Buy, qty, filled, release
+                ),
+                Err(RiskTradeError::InvalidInput(_))
+            ));
+        }
+        // 空身份字段
+        assert!(matches!(
+            engine.on_trade_matched("", "ord-i", "tok-i", Side::Buy, 1.0, 1.0, None),
+            Err(RiskTradeError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            engine.on_trade_matched("tr-i", " ", "tok-i", Side::Buy, 1.0, 1.0, None),
+            Err(RiskTradeError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            engine.on_trade_matched("tr-i", "ord-i", "", Side::Buy, 1.0, 1.0, None),
+            Err(RiskTradeError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            engine.on_trade_failed("", "tok-i"),
+            Err(RiskTradeError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            engine.on_trade_failed("tr-i", "  "),
+            Err(RiskTradeError::InvalidInput(_))
+        ));
+        assert_eq!(engine.pending_trade_count(), 0);
+        assert_eq!(engine.trade_lifecycle_status("tok-i", "tr-i"), None);
+        assert_eq!(engine.order_reserved("ord-i"), Some(50.0));
+        assert_eq!(engine.committed_total(), before_committed);
+    }
+
+    #[test]
+    fn test_pending_blocks_pre_check_and_reserve_then_failure_restores() {
+        let cfg = RiskConfig {
+            max_position_per_market: 100.0,
+            max_global_exposure: 1000.0,
+            ..Default::default()
+        };
+        let engine = RiskEngine::new(cfg);
+        engine
+            .check_and_reserve_order("ord-p", "tok-p", Side::Buy, 60.0, 1.0, 50)
+            .unwrap();
+        // MATCHED 全额释放预留（60），pending_notional=60 → committed=60
+        engine
+            .on_trade_matched("tr-p", "ord-p", "tok-p", Side::Buy, 60.0, 60.0, Some(60.0))
+            .unwrap();
+        assert_eq!(engine.order_reserved("ord-p"), None);
+        assert_eq!(engine.market_pending_position("tok-p"), Some((60.0, 60.0)));
+        assert_eq!(engine.market_committed("tok-p"), 60.0);
+        assert_eq!(engine.global_exposure(), 0.0, "pending 不进入 confirmed filled 口径");
+
+        // pre_check 与 check_and_reserve_order 都必须计入 pending 占位：60+50=110 > 100
+        let err = engine.pre_check("tok-p", Side::Buy, 50.0, 50.0, 50).unwrap_err();
+        assert!(err.to_string().contains("仓位硬限制"), "{err}");
+        let err = engine
+            .check_and_reserve_order("ord-p2", "tok-p", Side::Buy, 50.0, 1.0, 50)
+            .unwrap_err();
+        assert!(err.to_string().contains("仓位硬限制"), "{err}");
+        assert!(engine.order_reserve("ord-p2").is_none());
+        assert_eq!(engine.market_committed("tok-p"), 60.0);
+
+        // FAILED 释放 pending 后恢复可下单
+        engine.on_trade_failed("tr-p", "tok-p").unwrap();
+        assert_eq!(engine.market_committed("tok-p"), 0.0);
+        assert!(engine.pre_check("tok-p", Side::Buy, 50.0, 50.0, 50).is_ok());
+        assert!(engine
+            .check_and_reserve_order("ord-p2", "tok-p", Side::Buy, 50.0, 1.0, 50)
+            .is_ok());
+        assert_eq!(engine.order_reserved("ord-p2"), Some(50.0));
+
+        // 全局 cap 被 pending 占用：新 token 也受全局暴露上限约束
+        let cfg_g = RiskConfig {
+            max_position_per_market: 10_000.0,
+            max_global_exposure: 100.0,
+            ..Default::default()
+        };
+        let engine_g = RiskEngine::new(cfg_g);
+        engine_g
+            .check_and_reserve_order("og", "tg", Side::Buy, 80.0, 1.0, 50)
+            .unwrap();
+        engine_g
+            .on_trade_matched("tr-g", "og", "tg", Side::Buy, 80.0, 80.0, Some(80.0))
+            .unwrap();
+        assert_eq!(engine_g.pending_exposure_total(), 80.0);
+        let err = engine_g
+            .check_and_reserve_order("og2", "tg2", Side::Buy, 30.0, 1.0, 50)
+            .unwrap_err();
+        assert!(err.to_string().contains("全局暴露限制"), "{err}");
+        assert!(engine_g.order_reserve("og2").is_none());
+        assert_eq!(engine_g.committed_total(), 80.0);
+    }
+
+    #[test]
+    fn test_pending_counts_in_concentration_checks() {
+        let cfg = RiskConfig {
+            max_position_per_market: 5000.0,
+            max_global_exposure: 100_000.0,
+            max_concentration: 0.4,
+            ..Default::default()
+        };
+        let engine = RiskEngine::new(cfg);
+        // 其他市场已 confirmed 6000
+        engine.on_fill("other", Side::Buy, 6000.0, 6000.0, None);
+        // token "t" 预留 1500 后 MATCHED 全额释放 → pending_notional=1500
+        engine
+            .check_and_reserve_order("o-pend", "t", Side::Buy, 1500.0, 1.0, 50)
+            .unwrap();
+        engine
+            .on_trade_matched("tr-p", "o-pend", "t", Side::Buy, 100.0, 1500.0, Some(1500.0))
+            .unwrap();
+        assert_eq!(engine.order_reserved("o-pend"), None);
+        assert_eq!(engine.market_committed("t"), 1500.0);
+        assert_eq!(engine.committed_total(), 7500.0);
+        assert_eq!(engine.global_exposure(), 6000.0);
+
+        // 新 Buy 3000：单市场上限 1500+3000=4500<=5000；future_total=7500+3000=10500>2*5000
+        // 分子 4500 / 分母 10500 ≈ 42.9% > 40% → 仅因 pending 计入而拒绝
+        let err = engine.pre_check("t", Side::Buy, 3000.0, 3000.0, 50).unwrap_err();
+        assert!(err.to_string().contains("集中度限制"), "{err}");
+        let err = engine
+            .check_and_reserve_order("o-new", "t", Side::Buy, 3000.0, 1.0, 50)
+            .unwrap_err();
+        assert!(err.to_string().contains("集中度限制"), "{err}");
+        assert!(
+            engine.order_reserve("o-new").is_none(),
+            "集中度失败不得留下预留/归属"
+        );
+        assert_eq!(engine.market_committed("t"), 1500.0);
+        assert_eq!(engine.committed_total(), 7500.0);
+
+        // FAILED 冲销 pending 后恢复可下单
+        engine.on_trade_failed("tr-p", "t").unwrap();
+        assert_eq!(engine.market_committed("t"), 0.0);
+        assert_eq!(engine.committed_total(), 6000.0);
+        assert!(engine.pre_check("t", Side::Buy, 3000.0, 3000.0, 50).is_ok());
+        assert!(engine
+            .check_and_reserve_order("o-new", "t", Side::Buy, 3000.0, 1.0, 50)
+            .is_ok());
+        assert_eq!(engine.order_reserved("o-new"), Some(3000.0));
+        assert_eq!(engine.committed_total(), 9000.0);
+    }
+
+    #[test]
+    fn test_sell_trade_signed_pending_and_reserve_untouched() {
+        let engine = make_engine();
+        // 已 confirmed 持仓 10 @0.5 (notional 5)
+        engine.on_fill("tok-s", Side::Buy, 10.0, 5.0, None);
+        // 同 token 另一 Buy 订单有预留 30（Sell 不得触碰）
+        engine
+            .check_and_reserve_order("ord-buy", "tok-s", Side::Buy, 30.0, 1.0, 50)
+            .unwrap();
+        assert_eq!(engine.market_position("tok-s"), Some((10.0, 5.0)));
+        assert_eq!(engine.order_reserved("ord-buy"), Some(30.0));
+        assert_eq!(engine.market_committed("tok-s"), 35.0);
+
+        // Sell MATCHED：reserve_release Some(999) 被忽略（不要求 order 存在）
+        let out = engine
+            .on_trade_matched("tr-s", "ord-sell", "tok-s", Side::Sell, 4.0, 2.0, Some(999.0))
+            .unwrap();
+        assert_eq!(out, TradeRiskOutcome::Applied);
+        assert_eq!(engine.market_pending_position("tok-s"), Some((-4.0, -2.0)));
+        assert_eq!(engine.pending_exposure_total(), -2.0);
+        assert_eq!(engine.order_reserved("ord-buy"), Some(30.0));
+        assert_eq!(engine.market_committed("tok-s"), 33.0); // 5 + 30 - 2
+        assert_eq!(
+            engine.market_position("tok-s"),
+            Some((10.0, 5.0)),
+            "pending 不改 confirmed"
+        );
+
+        // Sell CONFIRMED：pending 清零；confirmed qty 10-4=6, notional 5-2=3；reserved 30 不变；committed 守恒 33
+        assert_eq!(
+            engine
+                .on_trade_confirmed("tr-s", "ord-sell", "tok-s", Side::Sell, 4.0, 2.0, Some(999.0))
+                .unwrap(),
+            TradeRiskOutcome::Applied
+        );
+        assert_eq!(engine.pending_trade_count(), 0);
+        assert_eq!(engine.market_pending_position("tok-s"), Some((0.0, 0.0)));
+        assert_eq!(engine.market_position("tok-s"), Some((6.0, 3.0)));
+        assert_eq!(engine.order_reserved("ord-buy"), Some(30.0));
+        assert_eq!(engine.market_committed("tok-s"), 33.0);
+
+        // Sell MATCHED→FAILED：signed 占位回滚到 0，confirmed/reserved 不变
+        assert_eq!(
+            engine
+                .on_trade_matched("tr-s2", "ord-sell2", "tok-s", Side::Sell, 3.0, 1.5, None)
+                .unwrap(),
+            TradeRiskOutcome::Applied
+        );
+        assert_eq!(engine.market_pending_position("tok-s"), Some((-3.0, -1.5)));
+        assert_eq!(engine.market_committed("tok-s"), 31.5); // 3 + 30 - 1.5
+        match engine.on_trade_failed("tr-s2", "tok-s").unwrap() {
+            TradeRiskOutcome::Released(p) => {
+                assert_eq!(p.side, Side::Sell);
+                assert_eq!(p.qty, 3.0);
+            }
+            other => panic!("期望 Released，实际 {other:?}"),
+        }
+        assert_eq!(engine.market_pending_position("tok-s"), Some((0.0, 0.0)));
+        assert_eq!(engine.market_position("tok-s"), Some((6.0, 3.0)));
+        assert_eq!(engine.order_reserved("ord-buy"), Some(30.0));
+        assert_eq!(engine.market_committed("tok-s"), 33.0);
+
+        // first-seen Sell CONFIRMED：直接扣减 confirmed（旧饱和语义），不触碰预留
+        assert_eq!(
+            engine
+                .on_trade_confirmed("tr-s3", "ord-sell3", "tok-s", Side::Sell, 2.0, 1.0, None)
+                .unwrap(),
+            TradeRiskOutcome::Applied
+        );
+        assert_eq!(engine.market_position("tok-s"), Some((4.0, 2.0)));
+        assert_eq!(engine.order_reserved("ord-buy"), Some(30.0));
+        assert_eq!(engine.market_committed("tok-s"), 32.0);
+    }
+
+    #[test]
+    fn test_confirm_pending_mismatch_fails_closed_without_state_change() {
+        let engine = make_engine();
+        engine
+            .check_and_reserve_order("ord-m", "tok-m", Side::Buy, 100.0, 1.0, 50)
+            .unwrap();
+        engine
+            .on_trade_matched("tr-m", "ord-m", "tok-m", Side::Buy, 40.0, 38.0, Some(40.0))
+            .unwrap();
+        let before_committed = engine.committed_total();
+        for (oid, side, qty, filled) in [
+            ("ord-m", Side::Buy, 41.0, 38.0),
+            ("ord-m", Side::Buy, 40.0, 39.0),
+            ("ord-other", Side::Buy, 40.0, 38.0),
+            ("ord-m", Side::Sell, 40.0, 38.0),
+        ] {
+            let err = engine
+                .on_trade_confirmed("tr-m", oid, "tok-m", side, qty, filled, None)
+                .unwrap_err();
+            assert!(
+                matches!(err, RiskTradeError::PendingMismatch { .. }),
+                "err={err:?}"
+            );
+        }
+        // 状态未变：pending 仍在，未 confirmed，预留未二次释放，committed 不变
+        assert!(engine.pending_trade("tr-m").is_some());
+        assert_eq!(engine.market_pending_position("tok-m"), Some((40.0, 38.0)));
+        assert_eq!(engine.market_position("tok-m"), Some((0.0, 0.0)));
+        assert_eq!(engine.order_reserved("ord-m"), Some(60.0));
+        assert_eq!(engine.committed_total(), before_committed);
+        assert_eq!(
+            engine.trade_lifecycle_status("tok-m", "tr-m"),
+            Some(TradeStatus::Matched)
+        );
+
+        // 重复 MATCHED 传不同事实也 fail-closed 不改状态
+        let err = engine
+            .on_trade_matched("tr-m", "ord-m", "tok-m", Side::Buy, 41.0, 38.0, Some(40.0))
+            .unwrap_err();
+        assert!(
+            matches!(err, RiskTradeError::PendingMismatch { .. }),
+            "err={err:?}"
+        );
+        assert_eq!(engine.committed_total(), before_committed);
+        assert_eq!(engine.pending_trade("tr-m").unwrap().qty, 40.0);
+        assert_eq!(
+            engine.trade_lifecycle_status("tok-m", "tr-m"),
+            Some(TradeStatus::Matched)
+        );
+    }
+
+    #[test]
+    fn test_late_matched_after_confirmed_ignored_in_risk() {
+        let engine = make_engine();
+        engine
+            .check_and_reserve_order("ord-l", "tok-l", Side::Buy, 100.0, 1.0, 50)
+            .unwrap();
+        engine
+            .on_trade_confirmed("tr-l", "ord-l", "tok-l", Side::Buy, 40.0, 38.0, Some(40.0))
+            .unwrap();
+        let before = engine.committed_total();
+        assert_eq!(
+            engine
+                .on_trade_matched("tr-l", "ord-l", "tok-l", Side::Buy, 40.0, 38.0, Some(40.0))
+                .unwrap(),
+            TradeRiskOutcome::LateMatchedIgnored
+        );
+        assert_eq!(engine.committed_total(), before);
+        assert_eq!(engine.market_position("tok-l"), Some((40.0, 38.0)));
+        assert_eq!(engine.pending_trade_count(), 0);
+        assert_eq!(engine.order_reserved("ord-l"), Some(60.0));
+        assert_eq!(
+            engine.trade_lifecycle_status("tok-l", "tr-l"),
+            Some(TradeStatus::Confirmed)
         );
     }
 }

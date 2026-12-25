@@ -19,6 +19,7 @@
 //! ```
 
 use crate::clob::auth::{create_l2_headers, L2HeaderArgs};
+use crate::fast::trade_lifecycle::{parse_trade_status, TradeStatus};
 use crate::types::clob_types::ApiKeyCreds;
 use ethers::signers::LocalWallet;
 use serde::Deserialize;
@@ -78,6 +79,13 @@ pub struct RemoteTrade {
 
     #[serde(default, rename = "assetId", alias = "asset_id")]
     pub asset_id: String,
+
+    /// 成交状态（官方字段 `status`；NEX-003 Stage 2A：真实透传，不再硬编码 MATCHED）。
+    ///
+    /// 合法值仅 `MATCHED` / `CONFIRMED` / `FAILED`；空/缺失/`MINED`/小写/未知由
+    /// [`RemoteTrade::trade_status`] fail-closed 拒绝。
+    #[serde(default, alias = "tradeStatus")]
+    pub status: String,
 }
 
 impl RemoteTrade {
@@ -89,6 +97,20 @@ impl RemoteTrade {
     /// 成交量（字符串或数字 → f64）。A4：非法/缺失/非有限值返回 `Err`。
     pub fn size(&self) -> Result<f64, String> {
         parse_json_f64(&self.size)
+    }
+
+    /// 解析真实成交状态（NEX-003 Stage 2A）。
+    ///
+    /// 复用 `fast::trade_lifecycle::parse_trade_status`：仅接受 trim 后精确的
+    /// `MATCHED` / `CONFIRMED` / `FAILED`；空/缺失/`MINED`/小写/未知一律 fail-closed 返回 `Err`，
+    /// 错误包含 trade id 与原始值，禁止默认成 `MATCHED`。
+    pub fn trade_status(&self) -> Result<TradeStatus, String> {
+        parse_trade_status(&self.status).map_err(|e| {
+            format!(
+                "恢复成交 status 非法 trade_id={:?} raw={:?}: {e}",
+                self.id, self.status
+            )
+        })
     }
 
     /// 该成交是否引用了指定订单（作为 taker 或 maker）。
@@ -233,6 +255,8 @@ pub enum RecoveryAction {
         price: f64,
         size: f64,
         trade_id: String,
+        /// NEX-003 Stage 2A：真实成交状态（来自 `/data/trades` 的 `status`，不再硬编码 MATCHED）
+        status: TradeStatus,
     },
     /// 订单已消失但非成交：标记终态，清除 pending
     MarkOrderNonFilled { order_id: String },
@@ -572,7 +596,19 @@ impl StateSync {
             let text = resp.text().await.map_err(|e| e.to_string())?;
             let (data, next) = parse_paginated::<RemoteTrade>(&text)?;
             for d in data {
-                if d.id.trim().is_empty() || all.iter().all(|x| x.id != d.id) {
+                let trade_id = d.id.trim();
+                let status = d.status.trim();
+                // 空 trade_id 保持既有行为：仍然收集（由 build_recovery_plan 跳过并 warn）。
+                if trade_id.is_empty() {
+                    all.push(d);
+                    continue;
+                }
+                // NEX-003 Stage 2A：按 (trade_id, status) 复合键去重，避免同一 trade 的
+                // 后续 CONFIRMED/FAILED 被单 trade_id 去重吞掉；同 id 同 status 跳过。
+                let dup = all
+                    .iter()
+                    .any(|x| x.id.trim() == trade_id && x.status.trim() == status);
+                if !dup {
                     all.push(d);
                 }
             }
@@ -960,9 +996,20 @@ pub fn find_trades_for_order<'a>(
         .collect()
 }
 
-/// 分类消失订单：有 trade 引用 → Filled；否则 → NonFilled。
+/// 分类消失订单：仅引用该订单且 status 为合法 `MATCHED` / `CONFIRMED` 的 trade 算 Filled。
+///
+/// NEX-003 Stage 2A：`FAILED` 或非法/缺失 status 的引用不算已成交（避免把失败/未知成交通知
+/// 误判为 Filled）；非法 status 的 fail-closed 由 [`build_recovery_plan`] 将对应订单放入
+/// `unresolved_orders` 处理。无有效成交引用 → NonFilled。
 pub fn classify_vanished_order(order_id: &str, trades: &[RemoteTrade]) -> OrderTerminalState {
-    if find_trade_for_order(order_id, trades).is_some() {
+    let has_effective_fill = trades.iter().any(|t| {
+        t.references_order(order_id)
+            && matches!(
+                t.trade_status(),
+                Ok(TradeStatus::Matched | TradeStatus::Confirmed)
+            )
+    });
+    if has_effective_fill {
         OrderTerminalState::Filled
     } else {
         OrderTerminalState::NonFilled
@@ -1021,7 +1068,8 @@ pub fn build_recovery_plan(
                     plan.actions
                         .push(RecoveryAction::MarkOrderNonFilled { order_id: order_id.clone() });
                 } else {
-                    // A4：任一笔匹配 trade 的 price/size 非法（缺失/null/非有限/非法字符串）
+                    // A4 / NEX-003 Stage 2A：任一笔匹配 trade 的 status/price/size 非法
+                    // （status 空/缺失/MINED/未知/小写，或 price/size 缺失/null/非有限/非法字符串）
                     // → 该订单**不得生成 MarkOrderFilled**，进入 unresolved（fail-closed）。
                     let mut order_actions = Vec::new();
                     let mut invalid = false;
@@ -1033,6 +1081,19 @@ pub fn build_recovery_plan(
                             );
                             continue;
                         }
+                        // 先严格解析真实 status；禁止默认 MATCHED。
+                        let status = match t.trade_status() {
+                            Ok(s) => s,
+                            Err(e) => {
+                                tracing::warn!(
+                                    "state_sync: 恢复成交 status 非法 order_id={} err={}",
+                                    order_id,
+                                    e
+                                );
+                                invalid = true;
+                                break;
+                            }
+                        };
                         let price = match t.price() {
                             Ok(p) => p,
                             Err(e) => {
@@ -1066,6 +1127,8 @@ pub fn build_recovery_plan(
                             price,
                             size,
                             trade_id: t.id.clone(),
+                            // NEX-003 Stage 2A：透传真实 status（MATCHED/CONFIRMED/FAILED 原样）
+                            status,
                         });
                     }
                     if invalid {
@@ -1605,6 +1668,7 @@ mod tests {
             price: serde_json::json!("0.5"),
             size: serde_json::json!("10"),
             asset_id: asset.to_string(),
+            status: "MATCHED".to_string(),
         }
     }
 
@@ -1644,6 +1708,7 @@ mod tests {
             price: serde_json::Value::Null,
             size: serde_json::Value::Null,
             asset_id: "tok-1".into(),
+            status: "MATCHED".into(),
         };
         assert!(empty.price().is_err() && empty.size().is_err());
     }
@@ -1728,6 +1793,7 @@ mod tests {
                 price,
                 size,
                 trade_id,
+                status,
             } => {
                 assert_eq!(order_id, "o1");
                 assert_eq!(token_id, "tok-1");
@@ -1735,6 +1801,7 @@ mod tests {
                 assert!((price - 0.5).abs() < 1e-9);
                 assert!((size - 10.0).abs() < 1e-9);
                 assert_eq!(trade_id, "t1");
+                assert_eq!(*status, TradeStatus::Matched);
             }
             other => panic!("期望 MarkOrderFilled，得到 {:?}", other),
         }
@@ -2020,16 +2087,215 @@ mod tests {
     #[test]
     fn test_remote_trade_parse_camelcase_and_snakecase() {
         // camelCase（CLOB 真实形态）
-        let camel = r#"{"id":"t1","takerOrderId":"o1","makerOrderId":"","side":"BUY","price":"0.5","size":"10","assetId":"tok-1"}"#;
+        let camel = r#"{"id":"t1","takerOrderId":"o1","makerOrderId":"","side":"BUY","price":"0.5","size":"10","assetId":"tok-1","status":"CONFIRMED"}"#;
         let t: RemoteTrade = serde_json::from_str(camel).unwrap();
         assert_eq!(t.taker_order_id, "o1");
         assert_eq!(t.asset_id, "tok-1");
+        assert_eq!(t.status, "CONFIRMED");
 
         // snake_case（Data API 兼容形态）
-        let snake = r#"{"id":"t1","taker_order_id":"o1","maker_order_id":"","side":"BUY","price":"0.5","size":"10","asset_id":"tok-1"}"#;
+        let snake = r#"{"id":"t1","taker_order_id":"o1","maker_order_id":"","side":"BUY","price":"0.5","size":"10","asset_id":"tok-1","status":"MATCHED"}"#;
         let t: RemoteTrade = serde_json::from_str(snake).unwrap();
         assert_eq!(t.taker_order_id, "o1");
         assert_eq!(t.asset_id, "tok-1");
+        assert_eq!(t.status, "MATCHED");
+    }
+
+    // ── NEX-003 Stage 2A：真实 trade.status 解析与透传 ──
+
+    #[test]
+    fn test_remote_trade_status_parse_valid_and_invalid() {
+        for (raw, expected) in [
+            ("MATCHED", TradeStatus::Matched),
+            ("CONFIRMED", TradeStatus::Confirmed),
+            ("FAILED", TradeStatus::Failed),
+            (" CONFIRMED ", TradeStatus::Confirmed),
+        ] {
+            let mut t = remote_trade("tr-st", "o1", "", "tok-1", "BUY");
+            t.status = raw.to_string();
+            assert_eq!(t.trade_status().unwrap(), expected);
+        }
+
+        // 缺失 status 字段（serde default → 空串）→ Err，不得默认 MATCHED
+        let missing: RemoteTrade = serde_json::from_str(
+            r#"{"id":"tr-missing","takerOrderId":"o1","makerOrderId":"","side":"BUY","price":"0.5","size":"10","assetId":"tok-1"}"#,
+        )
+        .unwrap();
+        assert_eq!(missing.status, "");
+        let err = missing.trade_status().unwrap_err();
+        assert!(err.contains("tr-missing"), "错误应含 trade id: {err}");
+
+        for raw in ["", "   ", "MINED", "matched", "Confirmed", "UNKNOWN"] {
+            let mut t = remote_trade("tr-bad", "o1", "", "tok-1", "BUY");
+            t.status = raw.to_string();
+            let err = t.trade_status().unwrap_err();
+            assert!(err.contains("tr-bad"), "raw={raw:?} err={err}");
+            if !raw.trim().is_empty() {
+                assert!(err.contains(raw), "错误应含原值 raw={raw:?} err={err}");
+            }
+            assert!(err.contains("invalid trade status"), "err={err}");
+        }
+        // 注意 "FAILED " 是合法状态（trim 后 FAILED）
+        let mut padded = remote_trade("tr-ok", "o1", "", "tok-1", "BUY");
+        padded.status = "FAILED ".into();
+        assert_eq!(padded.trade_status().unwrap(), TradeStatus::Failed);
+    }
+
+    #[test]
+    fn test_build_recovery_plan_invalid_status_goes_unresolved() {
+        let local_pos: HashMap<String, f64> = HashMap::new();
+        let remote_positions: Vec<RemotePosition> = Vec::new();
+        let local_pending: std::collections::HashSet<String> = ["o1".to_string()].into();
+        let remote_open: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        for bad_status in ["", "   ", "MINED", "matched", "UNKNOWN"] {
+            let mut bad = remote_trade("t1", "o1", "", "tok-1", "BUY");
+            bad.status = bad_status.to_string();
+            let plan = build_recovery_plan(
+                &local_pos,
+                &remote_positions,
+                &local_pending,
+                &remote_open,
+                Some(&[bad]),
+                1.0,
+            );
+            assert!(
+                plan.actions
+                    .iter()
+                    .all(|a| !matches!(a, RecoveryAction::MarkOrderFilled { .. })),
+                "status={bad_status:?} 不得生成 MarkOrderFilled"
+            );
+            assert!(
+                plan.unresolved_orders.contains(&"o1".to_string()),
+                "status={bad_status:?} 应进入 unresolved（fail-closed）"
+            );
+        }
+
+        // 同一订单多笔：任一笔 status 非法 → 整单不得生成任何 MarkOrderFilled，进 unresolved
+        let good = remote_trade("t1", "o1", "", "tok-1", "BUY");
+        let mut bad2 = remote_trade("t2", "o1", "", "tok-1", "BUY");
+        bad2.status = "MINED".into();
+        let plan = build_recovery_plan(
+            &local_pos,
+            &remote_positions,
+            &local_pending,
+            &remote_open,
+            Some(&[good, bad2]),
+            1.0,
+        );
+        assert!(
+            plan.actions
+                .iter()
+                .all(|a| !matches!(a, RecoveryAction::MarkOrderFilled { .. })),
+            "任一笔非法 status 必须整单 fail-closed"
+        );
+        assert!(plan.unresolved_orders.contains(&"o1".to_string()));
+    }
+
+    #[test]
+    fn test_build_recovery_plan_preserves_real_status_and_same_trade_transitions() {
+        let local_pos: HashMap<String, f64> = HashMap::new();
+        let remote_positions: Vec<RemotePosition> = Vec::new();
+        let local_pending: std::collections::HashSet<String> = ["o1".to_string()].into();
+        let remote_open: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        let mut t1_matched = remote_trade("t1", "o1", "", "tok-1", "BUY");
+        t1_matched.status = "MATCHED".into();
+        let mut t1_confirmed = remote_trade("t1", "o1", "", "tok-1", "BUY");
+        t1_confirmed.status = "CONFIRMED".into();
+        let mut t2_failed = remote_trade("t2", "o1", "", "tok-1", "BUY");
+        t2_failed.status = "FAILED".into();
+        // 同 trade id 的多条不同 status 都必须按 matched 顺序生成 action
+        let trades = vec![t1_matched, t1_confirmed, t2_failed];
+
+        let plan = build_recovery_plan(
+            &local_pos,
+            &remote_positions,
+            &local_pending,
+            &remote_open,
+            Some(&trades),
+            1.0,
+        );
+
+        assert!(plan.unresolved_orders.is_empty());
+        let observed: Vec<(String, TradeStatus)> = plan
+            .actions
+            .iter()
+            .filter_map(|a| match a {
+                RecoveryAction::MarkOrderFilled {
+                    trade_id, status, ..
+                } => Some((trade_id.clone(), *status)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            observed,
+            vec![
+                ("t1".to_string(), TradeStatus::Matched),
+                ("t1".to_string(), TradeStatus::Confirmed),
+                ("t2".to_string(), TradeStatus::Failed),
+            ],
+            "action 必须按原顺序携带真实 status，不得按单 trade_id 丢掉后续状态"
+        );
+    }
+
+    #[test]
+    fn test_classify_vanished_order_failed_only_is_nonfilled() {
+        let trades = vec![
+            {
+                let mut t = remote_trade("t-failed", "o-failed", "", "tok-1", "BUY");
+                t.status = "FAILED".into();
+                t
+            },
+            {
+                let mut t = remote_trade("t-invalid", "o-invalid", "", "tok-1", "BUY");
+                t.status = "MINED".into();
+                t
+            },
+            remote_trade("t-matched", "o-matched", "", "tok-1", "BUY"),
+            {
+                let mut t = remote_trade("t-confirmed", "o-confirmed", "", "tok-1", "BUY");
+                t.status = "CONFIRMED".into();
+                t
+            },
+            {
+                let mut t = remote_trade("t-mixed-failed", "o-mixed", "", "tok-1", "BUY");
+                t.status = "FAILED".into();
+                t
+            },
+            {
+                let mut t = remote_trade("t-mixed-confirmed", "o-mixed", "", "tok-1", "BUY");
+                t.status = "CONFIRMED".into();
+                t
+            },
+        ];
+        assert_eq!(
+            classify_vanished_order("o-failed", &trades),
+            OrderTerminalState::NonFilled,
+            "只有 FAILED 引用不得误判为 Filled"
+        );
+        assert_eq!(
+            classify_vanished_order("o-invalid", &trades),
+            OrderTerminalState::NonFilled,
+            "非法 status 引用不得误判为 Filled"
+        );
+        assert_eq!(
+            classify_vanished_order("o-matched", &trades),
+            OrderTerminalState::Filled
+        );
+        assert_eq!(
+            classify_vanished_order("o-confirmed", &trades),
+            OrderTerminalState::Filled
+        );
+        assert_eq!(
+            classify_vanished_order("o-mixed", &trades),
+            OrderTerminalState::Filled,
+            "存在 CONFIRMED 有效引用时为 Filled"
+        );
+        assert_eq!(
+            classify_vanished_order("o-none", &trades),
+            OrderTerminalState::NonFilled
+        );
     }
 
     // ── A3：分页 ──
@@ -2176,7 +2442,7 @@ mod tests {
             .and(path("/data/trades"))
             .and(query_param("next_cursor", "c2"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "data": [{"id":"t2","takerOrderId":"o2","makerOrderId":"","side":"BUY","price":"0.5","size":"10","assetId":"tok-1"}]
+                "data": [{"id":"t2","takerOrderId":"o2","makerOrderId":"","side":"BUY","price":"0.5","size":"10","assetId":"tok-1","status":"MATCHED"}]
             })))
             .mount(&server)
             .await;
@@ -2185,7 +2451,7 @@ mod tests {
             .and(query_param_is_missing("next_cursor"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "next_cursor": "c2",
-                "data": [{"id":"t1","takerOrderId":"o1","makerOrderId":"","side":"BUY","price":"0.5","size":"10","assetId":"tok-1"}]
+                "data": [{"id":"t1","takerOrderId":"o1","makerOrderId":"","side":"BUY","price":"0.5","size":"10","assetId":"tok-1","status":"MATCHED"}]
             })))
             .mount(&server)
             .await;
@@ -2193,6 +2459,57 @@ mod tests {
         let sync = test_sync_host(&server.uri());
         let trades = sync.fetch_trades().await.unwrap();
         assert_eq!(trades.len(), 2);
+    }
+
+    /// NEX-003 Stage 2A：同 trade_id 不同 status 不被单键去重吞掉；同态重复（同页/跨页）跳过。
+    #[tokio::test]
+    async fn test_fetch_trades_keeps_same_trade_id_different_statuses() {
+        use wiremock::matchers::{method, path, query_param, query_param_is_missing};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        // 第二页：tr-1 MATCHED 与第一页同态重复应跳过；tr-2 MATCHED 保留
+        Mock::given(method("GET"))
+            .and(path("/data/trades"))
+            .and(query_param("next_cursor", "c2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [
+                    {"id":"tr-1","takerOrderId":"o1","makerOrderId":"","side":"BUY","price":"0.5","size":"10","assetId":"tok-1","status":"MATCHED"},
+                    {"id":"tr-2","takerOrderId":"o2","makerOrderId":"","side":"BUY","price":"0.5","size":"10","assetId":"tok-1","status":"MATCHED"}
+                ]
+            })))
+            .mount(&server)
+            .await;
+        // 第一页：同 id 同页不同 status（MATCHED/CONFIRMED）都保留；同态重复跳过
+        Mock::given(method("GET"))
+            .and(path("/data/trades"))
+            .and(query_param_is_missing("next_cursor"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "next_cursor": "c2",
+                "data": [
+                    {"id":"tr-1","takerOrderId":"o1","makerOrderId":"","side":"BUY","price":"0.5","size":"10","assetId":"tok-1","status":"MATCHED"},
+                    {"id":"tr-1","takerOrderId":"o1","makerOrderId":"","side":"BUY","price":"0.5","size":"10","assetId":"tok-1","status":"CONFIRMED"},
+                    {"id":"tr-1","takerOrderId":"o1","makerOrderId":"","side":"BUY","price":"0.5","size":"10","assetId":"tok-1","status":"CONFIRMED"}
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let sync = test_sync_host(&server.uri());
+        let trades = sync.fetch_trades().await.unwrap();
+        let observed: Vec<(&str, &str)> = trades
+            .iter()
+            .map(|t| (t.id.as_str(), t.status.as_str()))
+            .collect();
+        assert_eq!(
+            observed,
+            vec![
+                ("tr-1", "MATCHED"),
+                ("tr-1", "CONFIRMED"),
+                ("tr-2", "MATCHED")
+            ],
+            "应按 (trade_id, status) 复合键去重：同 id 不同 status 均保留，同态重复跳过"
+        );
     }
 
     // ------------------------------------------------------------------

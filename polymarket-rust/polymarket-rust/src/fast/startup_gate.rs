@@ -12,7 +12,7 @@
 //! recovery 只验证并报告，不自动修复账务；未实现/无法验证的步骤以
 //! [`StepStatus::Failed`] 显式登记，绝不静默放行。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
@@ -26,10 +26,15 @@ use crate::fast::fill_projection::{
     FillProjectionRepo, ProjectedFill, ProjectionError, ProjectionReport,
 };
 use crate::fast::fill_wal::{
-    reconcile_token_completeness, FillFact, FillWal, IngestCompleteness, WalReplayReport,
+    reconcile_token_completeness, FillFact, FillWal, IngestCompleteness, LifecycleWalReplayReport,
+    TradeLifecycleFact, WalReplayReport,
 };
 use crate::fast::settlement_repo::SettlementRepo;
 use crate::fast::state_sync::RemoteTrade;
+use crate::fast::trade_lifecycle::TradeStatus;
+
+/// NEX-003：pending（MATCHED 未确认）trade 默认最大允许滞留秒数（超过则启动恢复 fail-closed Halt）。
+pub const DEFAULT_PENDING_MAX_AGE_SECS: u64 = 300;
 
 /// production READY 前必须具备的恢复步骤（不得缺失/重复/未知）。
 pub const REQUIRED_STEPS: [&str; 5] = [
@@ -432,11 +437,37 @@ pub struct StartupRecoveryResult {
     pub daily_pnl: Option<f64>,
 }
 
-/// T-22：执行三项启动恢复（验证并报告；任何不一致 fail-closed）。
+/// T-22：执行三项启动恢复（旧 legacy 入口，等价于 `run_startup_recovery_with_lifecycle(input, None, None, None)`）。
 pub async fn run_startup_recovery(input: &StartupRecoveryInput<'_>) -> StartupRecoveryResult {
+    run_startup_recovery_with_lifecycle(input, None, None, None).await
+}
+
+/// NEX-003 Stage 2C-2：带生命周期 WAL 的启动恢复（验证并报告；任何不一致 fail-closed）。
+///
+/// - `lifecycle` 为 `None` 或其 `records` 为空 → fill 投影恢复走旧 legacy 路径（行为不变）；
+/// - 否则 fill_projection 走 [`recover_fill_projection_with_lifecycle`]（pending 超龄检查 +
+///   lifecycle 对账 + `project_with_lifecycle` 投影 + post 验证）；
+/// - runtime_pnl / settlement 与旧入口完全一致；
+/// - `now_secs == None` 时使用当前 UTC Unix 秒。
+pub async fn run_startup_recovery_with_lifecycle(
+    input: &StartupRecoveryInput<'_>,
+    lifecycle: Option<&LifecycleWalReplayReport>,
+    pending_max_age_secs: Option<u64>,
+    now_secs: Option<u64>,
+) -> StartupRecoveryResult {
+    let now_secs = now_secs.unwrap_or_else(current_unix_secs);
     let fill_projection = match (input.projection_repo, input.wal_report) {
         (Some(repo), Some(report)) => {
-            recover_fill_projection(repo, report, input.account_id).await.0
+            recover_fill_projection_with_lifecycle(
+                repo,
+                report,
+                lifecycle,
+                input.account_id,
+                pending_max_age_secs,
+                now_secs,
+            )
+            .await
+            .0
         }
         _ => StepStatus::Failed(
             "未配置 PostgreSQL/FillWal，无法验证 fill 投影恢复（fail-closed）".into(),
@@ -466,6 +497,14 @@ pub async fn run_startup_recovery(input: &StartupRecoveryInput<'_>) -> StartupRe
         settlement,
         daily_pnl,
     }
+}
+
+/// 当前 UTC Unix 秒（仅用于 pending 超龄默认时钟；测试可注入 `now_secs`）。
+fn current_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 /// T-22-01：按 `(account_id, token_id)` 水位幂等补投影，并在成功后推进水位。
@@ -573,61 +612,7 @@ pub async fn reconcile_fill_completeness(
         let Some(row) = pg_map.get(key) else {
             continue;
         };
-        let mut fields = Vec::new();
-        if fact.side != row.side {
-            fields.push("side");
-        }
-        if fact.direction.as_deref().unwrap_or("") != row.direction {
-            fields.push("direction");
-        }
-        if fact.token_id != row.token_id {
-            fields.push("token_id");
-        }
-        if fact.client_order_id.as_deref().unwrap_or("") != row.client_order_id {
-            fields.push("client_order_id");
-        }
-        if fact.exchange_order_id != row.exchange_order_id {
-            fields.push("exchange_order_id");
-        }
-        // P2-1：limit_price 走 quantize(PRICE_SCALE) 比对；PG 为 NULL 而 WAL 有值 → 记不符，不得跳过。
-        match (
-            quantize(fact.limit_price, PRICE_SCALE, "limit_price"),
-            row.limit_price.as_deref(),
-        ) {
-            (Ok(v), Some(pg_v)) if v == pg_v => {}
-            _ => fields.push("limit_price"),
-        }
-        match quantize(fact.filled_price, PRICE_SCALE, "filled_price") {
-            Ok(v) if v == row.filled_price => {}
-            _ => fields.push("filled_price"),
-        }
-        match quantize(fact.size, SIZE_SCALE, "size") {
-            Ok(v) if v == row.size => {}
-            _ => fields.push("size"),
-        }
-        match quantize(fact.fee, FEE_SCALE, "fee") {
-            Ok(v) if v == row.fee => {}
-            _ => fields.push("fee"),
-        }
-        // P2-2：fee_rate_bps 比较使用 fill_identity::FEE_RATE_SCALE（=4，对应 NUMERIC(10,4)）；
-        // FEE_SCALE（=6）对应 fills.fee（NUMERIC(20,6)），FEE_RATE_SCALE（=4）对应 fills.fee_rate_bps（NUMERIC(10,4)），
-        // 两者单位同为 bps，仅小数标度不同，无换算系数。
-        // 四象限：(None, None) 通过；(Some(v), Some(pg_v)) 且量化后相等通过；(Some, None) / (None, Some) / 值不等 → 不符。
-        match (fact.fee_rate_bps, row.fee_rate_bps.as_deref()) {
-            (None, None) => {}
-            (Some(v), Some(pg_v)) => {
-                match quantize(v as f64, FEE_RATE_SCALE, "fee_rate_bps") {
-                    Ok(q) if q == pg_v => {}
-                    _ => fields.push("fee_rate_bps"),
-                }
-            }
-            (Some(_), None) | (None, Some(_)) => fields.push("fee_rate_bps"),
-        }
-        // P2-1：filled_at 禁止字符串比较，统一到 UTC 秒级精度（i64 epoch 秒）比对。
-        match i64::try_from(fact.filled_at) {
-            Ok(wal_secs) if wal_secs == row.filled_at => {}
-            _ => fields.push("filled_at"),
-        }
+        let fields = fill_fact_row_mismatches(fact, row);
         if !fields.is_empty() {
             field_mismatches.push(format!(
                 "{}/{}: {}",
@@ -646,6 +631,275 @@ pub async fn reconcile_fill_completeness(
         extra_in_pg,
         field_mismatches,
     })
+}
+
+/// 对单笔 WAL `FillFact` 与 PG `ProjectedFill` 做 12 字段关键字段比对
+/// （9 原字段 + `limit_price` + `filled_at` + `fee_rate_bps`）。
+///
+/// 旧 `reconcile_fill_completeness` 与 NEX-003 生命周期对账共用，避免口径漂移。
+/// 返回不一致字段名列表（顺序固定）。
+fn fill_fact_row_mismatches(fact: &FillFact, row: &ProjectedFill) -> Vec<&'static str> {
+    let mut fields = Vec::new();
+    if fact.side != row.side {
+        fields.push("side");
+    }
+    if fact.direction.as_deref().unwrap_or("") != row.direction {
+        fields.push("direction");
+    }
+    if fact.token_id != row.token_id {
+        fields.push("token_id");
+    }
+    if fact.client_order_id.as_deref().unwrap_or("") != row.client_order_id {
+        fields.push("client_order_id");
+    }
+    if fact.exchange_order_id != row.exchange_order_id {
+        fields.push("exchange_order_id");
+    }
+    // P2-1：limit_price 走 quantize(PRICE_SCALE) 比对；PG 为 NULL 而 WAL 有值 → 记不符，不得跳过。
+    match (
+        quantize(fact.limit_price, PRICE_SCALE, "limit_price"),
+        row.limit_price.as_deref(),
+    ) {
+        (Ok(v), Some(pg_v)) if v == pg_v => {}
+        _ => fields.push("limit_price"),
+    }
+    match quantize(fact.filled_price, PRICE_SCALE, "filled_price") {
+        Ok(v) if v == row.filled_price => {}
+        _ => fields.push("filled_price"),
+    }
+    match quantize(fact.size, SIZE_SCALE, "size") {
+        Ok(v) if v == row.size => {}
+        _ => fields.push("size"),
+    }
+    match quantize(fact.fee, FEE_SCALE, "fee") {
+        Ok(v) if v == row.fee => {}
+        _ => fields.push("fee"),
+    }
+    // P2-2：fee_rate_bps 比较使用 fill_identity::FEE_RATE_SCALE（=4，对应 NUMERIC(10,4)）；
+    // FEE_SCALE（=6）对应 fills.fee（NUMERIC(20,6)），FEE_RATE_SCALE（=4）对应 fills.fee_rate_bps（NUMERIC(10,4)），
+    // 两者单位同为 bps，仅小数标度不同，无换算系数。
+    // 四象限：(None, None) 通过；(Some(v), Some(pg_v)) 且量化后相等通过；(Some, None) / (None, Some) / 值不等 → 不符。
+    match (fact.fee_rate_bps, row.fee_rate_bps.as_deref()) {
+        (None, None) => {}
+        (Some(v), Some(pg_v)) => {
+            match quantize(v as f64, FEE_RATE_SCALE, "fee_rate_bps") {
+                Ok(q) if q == pg_v => {}
+                _ => fields.push("fee_rate_bps"),
+            }
+        }
+        (Some(_), None) | (None, Some(_)) => fields.push("fee_rate_bps"),
+    }
+    // P2-1：filled_at 禁止字符串比较，统一到 UTC 秒级精度（i64 epoch 秒）比对。
+    match i64::try_from(fact.filled_at) {
+        Ok(wal_secs) if wal_secs == row.filled_at => {}
+        _ => fields.push("filled_at"),
+    }
+    fields
+}
+
+/// NEX-003 Stage 2C-2：含生命周期状态的 WAL/lifecycle ↔ PG 双向核对。
+///
+/// - `lifecycle` 为 `None` 或其 `records` 为空 → 委托旧 [`reconcile_fill_completeness`]（legacy 兼容）；
+/// - 否则按 `lifecycle.latest_statuses`（过滤 account_id）与 WAL facts（account_id）逐 key 核对：
+///   * legacy facts（无 lifecycle 记录）→ 仍按旧 12 字段比对 PG fills，不要求 PG lifecycle 行；
+///     若 PG lifecycle 行存在且非 confirmed → `field_mismatches`；
+///   * lifecycle `Matched`/`Failed` → 要求 PG `fill_lifecycle.status` 一致（缺失→`missing_in_pg`；
+///     不一致→`field_mismatches`）；PG fills 存在该 trade → `field_mismatches`（非 confirmed 不得有真实 fill）；
+///   * lifecycle `Confirmed` → 要求 PG lifecycle confirmed（缺失→missing）且 PG fills 12 字段全部一致
+///     （缺失→missing；不一致→field_mismatches）；
+///   * lifecycle 中无对应 WAL fact：仅允许最终 `Failed`（first-seen FAILED，缺失 PG lifecycle 行→missing）；
+///     最终 `Matched`/`Confirmed` 缺 fact → `field_mismatches`（fail-closed 硬失败）；
+///   * PG 有但 WAL/lifecycle 都没有的 fills / fill_lifecycle 行 → `extra_in_pg`（不得删除）。
+///
+/// 硬失败由 [`FillReconciliation::has_hard_failure`] 判定；`missing_in_pg` 仅告警，随后由
+/// `project_with_lifecycle` 幂等补齐。
+pub async fn reconcile_fill_completeness_with_lifecycle(
+    repo: &FillProjectionRepo,
+    report: &WalReplayReport,
+    lifecycle: Option<&LifecycleWalReplayReport>,
+    account_id: &str,
+) -> Result<FillReconciliation, ProjectionError> {
+    let Some(lifecycle) = lifecycle.filter(|lc| !lc.records.is_empty()) else {
+        return reconcile_fill_completeness(repo, report, account_id).await;
+    };
+
+    let wal: Vec<&FillFact> = report
+        .facts
+        .iter()
+        .filter(|f| f.account_id == account_id)
+        .collect();
+    let pg: Vec<ProjectedFill> = repo.load_account_fills(account_id).await?;
+    let pg_lifecycle: HashMap<String, TradeStatus> =
+        repo.load_account_lifecycle(account_id).await?;
+    let lc_wal: BTreeMap<String, TradeStatus> = lifecycle
+        .latest_statuses
+        .iter()
+        .filter(|((acct, _), _)| acct.as_str() == account_id)
+        .map(|((_, trade_id), status)| (trade_id.clone(), *status))
+        .collect();
+
+    let mut wal_by_trade: BTreeMap<String, &FillFact> = BTreeMap::new();
+    let mut pg_fill_by_trade: BTreeMap<String, &ProjectedFill> = BTreeMap::new();
+    let mut groups: BTreeSet<String> = BTreeSet::new();
+    for fact in &wal {
+        wal_by_trade.insert(fact.trade_id.clone(), *fact);
+        groups.insert(fact.token_id.clone());
+    }
+    for row in &pg {
+        pg_fill_by_trade.insert(row.trade_id.clone(), row);
+        groups.insert(row.token_id.clone());
+    }
+
+    let mut missing_in_pg = Vec::new();
+    let mut extra_in_pg = Vec::new();
+    let mut field_mismatches = Vec::new();
+
+    // 1) WAL facts（按 lifecycle 最终状态或 legacy confirmed）
+    for (trade_id, fact) in &wal_by_trade {
+        let lc_status = lc_wal.get(trade_id).copied();
+        let effective = lc_status.unwrap_or(TradeStatus::Confirmed);
+        match effective {
+            TradeStatus::Confirmed => {
+                match pg_lifecycle.get(trade_id).copied() {
+                    None => {
+                        // 有 lifecycle 记录才要求 PG lifecycle 行；legacy facts 不要求。
+                        if lc_status.is_some() {
+                            missing_in_pg.push(format!("lifecycle:{trade_id}"));
+                        }
+                    }
+                    Some(TradeStatus::Confirmed) => {}
+                    Some(other) => field_mismatches.push(format!(
+                        "trade_id={trade_id}: lifecycle PG={} WAL={}",
+                        other.as_str(),
+                        TradeStatus::Confirmed.as_str()
+                    )),
+                }
+                match pg_fill_by_trade.get(trade_id) {
+                    None => missing_in_pg.push(format!("{}/{}", fact.token_id, trade_id)),
+                    Some(row) => {
+                        let fields = fill_fact_row_mismatches(fact, row);
+                        if !fields.is_empty() {
+                            field_mismatches.push(format!(
+                                "{}/{}: {}",
+                                fact.token_id,
+                                trade_id,
+                                fields.join(",")
+                            ));
+                        }
+                    }
+                }
+            }
+            TradeStatus::Matched | TradeStatus::Failed => {
+                match pg_lifecycle.get(trade_id).copied() {
+                    None => missing_in_pg.push(format!("lifecycle:{trade_id}")),
+                    Some(pg_status) if pg_status == effective => {}
+                    Some(pg_status) => field_mismatches.push(format!(
+                        "trade_id={trade_id}: lifecycle PG={} WAL={}",
+                        pg_status.as_str(),
+                        effective.as_str()
+                    )),
+                }
+                if pg_fill_by_trade.contains_key(trade_id) {
+                    field_mismatches.push(format!(
+                        "{}/{}: 非 confirmed lifecycle={} 但 PG fills 存在",
+                        fact.token_id,
+                        trade_id,
+                        effective.as_str()
+                    ));
+                }
+            }
+        }
+    }
+
+    // 2) lifecycle WAL 中无对应 WAL fact 的 key
+    for (trade_id, status) in &lc_wal {
+        if wal_by_trade.contains_key(trade_id) {
+            continue;
+        }
+        match status {
+            TradeStatus::Failed => {
+                match pg_lifecycle.get(trade_id).copied() {
+                    None => missing_in_pg.push(format!("lifecycle:{trade_id}")),
+                    Some(TradeStatus::Failed) => {}
+                    Some(other) => field_mismatches.push(format!(
+                        "trade_id={trade_id}: lifecycle PG={} WAL={}",
+                        other.as_str(),
+                        TradeStatus::Failed.as_str()
+                    )),
+                }
+                if pg_fill_by_trade.contains_key(trade_id) {
+                    field_mismatches.push(format!(
+                        "trade_id={trade_id}: lifecycle=failed 无 fact 但 PG fills 存在"
+                    ));
+                }
+            }
+            TradeStatus::Matched | TradeStatus::Confirmed => {
+                field_mismatches.push(format!(
+                    "trade_id={trade_id}: lifecycle={} 缺少对应 WAL FillFact（fail-closed）",
+                    status.as_str()
+                ));
+            }
+        }
+    }
+
+    // 3) PG 有但 WAL/lifecycle 都没有的行 → extra_in_pg（不得删除）
+    for (trade_id, row) in &pg_fill_by_trade {
+        if !wal_by_trade.contains_key(trade_id) && !lc_wal.contains_key(trade_id) {
+            extra_in_pg.push(format!("{}/{}", row.token_id, trade_id));
+        }
+    }
+    for trade_id in pg_lifecycle.keys() {
+        if !wal_by_trade.contains_key(trade_id) && !lc_wal.contains_key(trade_id) {
+            extra_in_pg.push(format!("lifecycle:{trade_id}"));
+        }
+    }
+
+    Ok(FillReconciliation {
+        groups: groups.len(),
+        wal_facts: wal.len(),
+        pg_fills: pg.len(),
+        missing_in_pg,
+        extra_in_pg,
+        field_mismatches,
+    })
+}
+
+/// 检查 pending（最终 lifecycle=Matched 且有 WAL FillFact）trade 是否超龄。
+///
+/// - 仅 `max_age_secs = Some(max)` 时检查；`age = now.saturating_sub(fact.filled_at)`；
+/// - `age > max` → `Err(详细原因)`（fail-closed，不投影/不自动转正/不冲销）；
+/// - 未超龄 / 非 Matched / 无 fact 的 lifecycle Matched（缺失事实由对账/投影 fail-closed）→ `Ok(())`。
+fn check_pending_trade_age(
+    report: &WalReplayReport,
+    lifecycle: &LifecycleWalReplayReport,
+    account_id: &str,
+    max_age_secs: Option<u64>,
+    now_secs: u64,
+) -> Result<(), String> {
+    let Some(max_age) = max_age_secs else {
+        return Ok(());
+    };
+    for fact in &report.facts {
+        if fact.account_id != account_id {
+            continue;
+        }
+        let key = (fact.account_id.clone(), fact.trade_id.clone());
+        let status = lifecycle
+            .latest_statuses
+            .get(&key)
+            .copied()
+            .unwrap_or(TradeStatus::Confirmed);
+        if status == TradeStatus::Matched {
+            let age = now_secs.saturating_sub(fact.filled_at);
+            if age > max_age {
+                return Err(format!(
+                    "pending trade 超龄 trade_id={} age={}s > max={}s（fail-closed：不自动转正/不冲销）",
+                    fact.trade_id, age, max_age
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `FillFact` 不携带 source seq，无法精确切片“超出水位”的单条事实；因此当 WAL
@@ -803,6 +1057,169 @@ pub async fn recover_fill_projection(
         report.watermarks.len(),
         advanced,
         skipped,
+        stats.inserted,
+        stats.idempotent
+    );
+    (StepStatus::Ok, stats)
+}
+
+/// NEX-003 Stage 2C-2：含生命周期 WAL 的 fill 投影恢复。
+///
+/// - `lifecycle` 为 `None` 或 `records` 为空 → 委托旧 [`recover_fill_projection`]（legacy 兼容）；
+/// - 否则：
+///   1. **pending 超龄检查（投影前 fail-closed）**：最终 lifecycle=`Matched` 的 fact，
+///      `age = now - filled_at`；`age > max`（`Some(max)`）→ `StepStatus::Failed`，不投影/不自动转正/不冲销；
+///   2. pre 对账用 [`reconcile_fill_completeness_with_lifecycle`]：硬失败 → Failed；missing → warn 后补齐；
+///   3. 总是调用 `repo.project_with_lifecycle(&account_facts, &account_lifecycle)`（Confirm/Failed
+///      可能只新增 lifecycle 记录而不改变 FillWal seq，不能依赖旧 fill 水位跳过）；
+///   4. 若 report 带该账户 per-token 水位则推进 `fill_ingest_state`（保持既有水位语义）；
+///   5. post 对账用 [`reconcile_fill_completeness_with_lifecycle`]；硬失败或 missing 非空 → Failed。
+pub async fn recover_fill_projection_with_lifecycle(
+    repo: &FillProjectionRepo,
+    report: &WalReplayReport,
+    lifecycle: Option<&LifecycleWalReplayReport>,
+    account_id: &str,
+    pending_max_age_secs: Option<u64>,
+    now_secs: u64,
+) -> (StepStatus, ProjectionReport) {
+    let Some(lifecycle) = lifecycle.filter(|lc| !lc.records.is_empty()) else {
+        return recover_fill_projection(repo, report, account_id).await;
+    };
+    let mut stats = ProjectionReport::default();
+
+    // 1) pending 超龄检查（在投影前 fail-closed）
+    if let Err(detail) =
+        check_pending_trade_age(report, lifecycle, account_id, pending_max_age_secs, now_secs)
+    {
+        tracing::error!("fill_projection_recovery(lifecycle): {detail}（FAIL-CLOSED）");
+        return (StepStatus::Failed(detail), stats);
+    }
+
+    // 2) pre reconcile（含 lifecycle/status）
+    let pre = match reconcile_fill_completeness_with_lifecycle(
+        repo,
+        report,
+        Some(lifecycle),
+        account_id,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StepStatus::Failed(format!(
+                    "WAL↔PG 生命周期完整性检查失败（fail-closed）: {e}"
+                )),
+                stats,
+            )
+        }
+    };
+    if pre.has_hard_failure() {
+        return (
+            StepStatus::Failed(format!(
+                "WAL↔PG 生命周期完整性检查失败（fail-closed）: {}",
+                pre.summary()
+            )),
+            stats,
+        );
+    }
+    if !pre.missing_in_pg.is_empty() {
+        tracing::warn!(
+            "fill completeness(lifecycle): WAL/lifecycle 有 {} 项 PG 无（告警后投影补齐）: {:?}",
+            pre.missing_in_pg.len(),
+            pre.missing_in_pg
+        );
+    }
+
+    // 3) 投影：总是执行（lifecycle Confirm/Failed 可能不改变 FillWal facts/seq）
+    let account_facts: Vec<FillFact> = report
+        .facts
+        .iter()
+        .filter(|f| f.account_id == account_id)
+        .cloned()
+        .collect();
+    let account_lifecycle: Vec<TradeLifecycleFact> = lifecycle
+        .records
+        .iter()
+        .filter(|r| r.account_id == account_id)
+        .cloned()
+        .collect();
+    match repo
+        .project_with_lifecycle(&account_facts, &account_lifecycle)
+        .await
+    {
+        Ok(r) => {
+            stats.inserted += r.inserted;
+            stats.idempotent += r.idempotent;
+            stats.orders_touched += r.orders_touched;
+        }
+        Err(e) => {
+            return (
+                StepStatus::Failed(format!(
+                    "WAL 生命周期投影失败（fail-closed，不自动修复）account={account_id}: {e}"
+                )),
+                stats,
+            )
+        }
+    }
+
+    // 4) 推进该账户 per-token 水位（report 携带水位时；保持既有 fill_ingest_state 语义）
+    let mut wm_keys: Vec<(String, String)> = report
+        .watermarks
+        .keys()
+        .filter(|(acct, _)| acct == account_id)
+        .cloned()
+        .collect();
+    wm_keys.sort();
+    for (acct, token) in wm_keys {
+        let Some(wm) = report.watermarks.get(&(acct.clone(), token.clone())) else {
+            continue;
+        };
+        if let Err(e) = repo
+            .advance_ingest_watermark(&acct, &token, wm.last_seq, &wm.last_trade_id)
+            .await
+        {
+            return (
+                StepStatus::Failed(format!("推进投影水位失败（fail-closed）: {e}")),
+                stats,
+            );
+        }
+    }
+
+    // 5) post reconcile
+    let post = match reconcile_fill_completeness_with_lifecycle(
+        repo,
+        report,
+        Some(lifecycle),
+        account_id,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StepStatus::Failed(format!(
+                    "WAL↔PG 生命周期完整性复查失败（fail-closed）: {e}"
+                )),
+                stats,
+            )
+        }
+    };
+    if post.has_hard_failure() || !post.missing_in_pg.is_empty() {
+        return (
+            StepStatus::Failed(format!(
+                "WAL↔PG 生命周期完整性复查未闭合（fail-closed）: {}",
+                post.summary()
+            )),
+            stats,
+        );
+    }
+
+    tracing::info!(
+        "fill_projection_recovery(lifecycle): account={}, wal_facts={}, pg_fills={}, inserted={}, idempotent={}",
+        account_id,
+        account_facts.len(),
+        post.pg_fills,
         stats.inserted,
         stats.idempotent
     );
@@ -1223,6 +1640,8 @@ mod tests {
             price: serde_json::json!("0.5"),
             size: serde_json::json!("1.0"),
             asset_id: "tok".into(),
+            // NEX-003 Stage 2A：RemoteTrade 新增 status 字段（测试构造最小适配）。
+            status: "MATCHED".into(),
         }
     }
 
@@ -2122,5 +2541,288 @@ mod tests {
             StepStatus::Failed(e) => assert!(e.contains("未完成 settlement"), "{e}"),
             other => panic!("PENDING + NULL 必须阻止 READY，实际 {other:?}"),
         }
+    }
+
+    // ========================================================================
+    // NEX-003 Stage 2C-2：生命周期对账 / pending 超龄 / 生命周期投影恢复
+    // ========================================================================
+
+    fn lifecycle_report(entries: &[(&str, &str, TradeStatus)]) -> LifecycleWalReplayReport {
+        let mut report = LifecycleWalReplayReport::default();
+        for (account, trade_id, status) in entries {
+            report
+                .latest_statuses
+                .insert((account.to_string(), trade_id.to_string()), *status);
+            report
+                .records
+                .push(crate::fast::fill_wal::TradeLifecycleFact::new(
+                    *account, *trade_id, *status,
+                ));
+        }
+        report.total_records = report.records.len();
+        report
+    }
+
+    #[test]
+    fn test_pending_trade_age_check_expired_and_within_limit() {
+        let account = "acct-age-pure";
+        let mut old_pending = t22_fact(account, "tok-age", "tr-age-old", 0.5);
+        old_pending.filled_at = 1_000;
+        let mut new_pending = t22_fact(account, "tok-age", "tr-age-new", 0.5);
+        new_pending.filled_at = 990;
+        let mut confirmed = t22_fact(account, "tok-age", "tr-age-conf", 0.5);
+        confirmed.filled_at = 100;
+        let mut report = WalReplayReport::default();
+        report.facts = vec![old_pending, new_pending, confirmed];
+        let lifecycle = lifecycle_report(&[
+            (account, "tr-age-old", TradeStatus::Matched),
+            (account, "tr-age-new", TradeStatus::Matched),
+            (account, "tr-age-conf", TradeStatus::Confirmed),
+        ]);
+
+        // age: old=10, new=20, max=100 → 未超龄
+        assert!(check_pending_trade_age(
+            &report,
+            &lifecycle,
+            account,
+            Some(100),
+            1_010
+        )
+        .is_ok());
+
+        // now=1_300 → old age=300 > 100（new=310 也超龄；按 facts 顺序先报 old）
+        let err = check_pending_trade_age(&report, &lifecycle, account, Some(100), 1_300)
+            .unwrap_err();
+        assert!(err.contains("超龄"), "{err}");
+        assert!(err.contains("trade_id=tr-age-old"), "{err}");
+
+        // now 很大但 max_age=None → 不检查
+        assert!(check_pending_trade_age(&report, &lifecycle, account, None, 9_999_999).is_ok());
+
+        // 其他账户不受影响
+        assert!(check_pending_trade_age(&report, &lifecycle, "other-account", Some(1), 9_999).is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_recover_fill_projection_with_lifecycle_expired_pending_fails_before_db() {
+        // 端口 1 不可达；若超龄检查在投影前 fail-closed，则不会尝试连接 PG。
+        let repo = FillProjectionRepo::from_conn_str(
+            "host=127.0.0.1 port=1 user=postgres dbname=postgres connect_timeout=1",
+            1,
+        )
+        .unwrap();
+        let account = "acct-age-db";
+        let mut fact = t22_fact(account, "tok-age-db", "tr-age-db", 0.5);
+        fact.filled_at = 1_000;
+        let mut report = WalReplayReport::default();
+        report.facts = vec![fact];
+        let lifecycle = lifecycle_report(&[(account, "tr-age-db", TradeStatus::Matched)]);
+
+        let (status, stats) = recover_fill_projection_with_lifecycle(
+            &repo,
+            &report,
+            Some(&lifecycle),
+            account,
+            Some(300),
+            1_301,
+        )
+        .await;
+        match &status {
+            StepStatus::Failed(e) => {
+                assert!(e.contains("pending trade 超龄"), "{e}");
+                assert!(e.contains("tr-age-db"), "{e}");
+            }
+            other => panic!("超龄 pending 必须 fail-closed，实际 {other:?}"),
+        }
+        assert_eq!(stats, ProjectionReport::default());
+    }
+
+    #[tokio::test]
+    async fn test_run_startup_recovery_legacy_wrapper_unchanged() {
+        let input = StartupRecoveryInput {
+            wal_report: None,
+            projection_repo: None,
+            settlement_repo: None,
+            account_id: "acct-legacy-wrapper",
+        };
+        let legacy = run_startup_recovery(&input).await;
+        assert!(matches!(legacy.fill_projection, StepStatus::Failed(_)));
+        assert!(matches!(legacy.runtime_pnl, StepStatus::Failed(_)));
+        assert!(matches!(legacy.settlement, StepStatus::Failed(_)));
+        assert_eq!(legacy.daily_pnl, None);
+
+        let empty_lifecycle = LifecycleWalReplayReport::default();
+        let new_wrapped = run_startup_recovery_with_lifecycle(
+            &input,
+            Some(&empty_lifecycle),
+            Some(DEFAULT_PENDING_MAX_AGE_SECS),
+            Some(1_700_000_000),
+        )
+        .await;
+        assert_eq!(new_wrapped.fill_projection, legacy.fill_projection);
+        assert_eq!(new_wrapped.runtime_pnl, legacy.runtime_pnl);
+        assert_eq!(new_wrapped.settlement, legacy.settlement);
+        assert_eq!(new_wrapped.daily_pnl, legacy.daily_pnl);
+    }
+
+    #[tokio::test]
+    async fn t22c2_lifecycle_projection_recovery_matched_confirmed_failed() {
+        let (_settlement, projection) = t22_setup().await;
+        let account = "acct-t22c2-flow";
+        let token = "tok-t22c2-flow";
+        let f_m = t22_fact(account, token, "tr-t22c2-m", 0.5);
+        let f_c = t22_fact(account, token, "tr-t22c2-c", 0.5);
+        let f_f = t22_fact(account, token, "tr-t22c2-f", 0.5);
+        let report = t22_wal_report(vec![f_m, f_c, f_f], 10);
+        let lifecycle = lifecycle_report(&[
+            (account, "tr-t22c2-m", TradeStatus::Matched),
+            (account, "tr-t22c2-c", TradeStatus::Confirmed),
+            (account, "tr-t22c2-f", TradeStatus::Failed),
+            (account, "tr-t22c2-first-fail", TradeStatus::Failed),
+        ]);
+
+        let (status, stats) = recover_fill_projection_with_lifecycle(
+            &projection,
+            &report,
+            Some(&lifecycle),
+            account,
+            Some(DEFAULT_PENDING_MAX_AGE_SECS),
+            1_700_000_100,
+        )
+        .await;
+        assert_eq!(status, StepStatus::Ok, "{status:?}");
+        assert_eq!(stats.inserted, 1, "仅 confirmed trade 插入 fills");
+        assert_eq!(stats.orders_touched, 1);
+
+        let loaded = projection.load_account_lifecycle(account).await.unwrap();
+        assert_eq!(loaded.get("tr-t22c2-m"), Some(&TradeStatus::Matched));
+        assert_eq!(loaded.get("tr-t22c2-c"), Some(&TradeStatus::Confirmed));
+        assert_eq!(loaded.get("tr-t22c2-f"), Some(&TradeStatus::Failed));
+        assert_eq!(
+            loaded.get("tr-t22c2-first-fail"),
+            Some(&TradeStatus::Failed)
+        );
+        let pg_fills = projection.load_account_fills(account).await.unwrap();
+        assert_eq!(pg_fills.len(), 1);
+        assert_eq!(pg_fills[0].trade_id, "tr-t22c2-c");
+
+        let rec = reconcile_fill_completeness_with_lifecycle(
+            &projection,
+            &report,
+            Some(&lifecycle),
+            account,
+        )
+        .await
+        .unwrap();
+        assert!(!rec.has_hard_failure(), "{}", rec.summary());
+        assert!(rec.missing_in_pg.is_empty(), "{}", rec.summary());
+
+        // 重复恢复幂等
+        let (status2, stats2) = recover_fill_projection_with_lifecycle(
+            &projection,
+            &report,
+            Some(&lifecycle),
+            account,
+            Some(DEFAULT_PENDING_MAX_AGE_SECS),
+            1_700_000_100,
+        )
+        .await;
+        assert_eq!(status2, StepStatus::Ok, "{status2:?}");
+        assert_eq!(stats2.inserted, 0);
+        assert_eq!(stats2.idempotent, 1);
+    }
+
+    #[tokio::test]
+    async fn t22c2_lifecycle_pending_over_age_halts_without_projection() {
+        let (_settlement, projection) = t22_setup().await;
+        let account = "acct-t22c2-age";
+        let fact = t22_fact(account, "tok-t22c2-age", "tr-t22c2-age", 0.5); // filled_at=1_700_000_000
+        let report = t22_wal_report(vec![fact], 1);
+        let lifecycle = lifecycle_report(&[(account, "tr-t22c2-age", TradeStatus::Matched)]);
+
+        let (status, stats) = recover_fill_projection_with_lifecycle(
+            &projection,
+            &report,
+            Some(&lifecycle),
+            account,
+            Some(300),
+            1_700_000_400, // age = 400 > 300
+        )
+        .await;
+        match &status {
+            StepStatus::Failed(e) => {
+                assert!(e.contains("超龄"), "{e}");
+                assert!(e.contains("tr-t22c2-age"), "{e}");
+            }
+            other => panic!("pending 超龄必须 fail-closed，实际 {other:?}"),
+        }
+        assert_eq!(stats, ProjectionReport::default());
+        assert!(projection
+            .load_account_lifecycle(account)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(projection.load_account_fills(account).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn t22c2_lifecycle_status_mismatch_fails_closed() {
+        let (_settlement, projection) = t22_setup().await;
+        let account = "acct-t22c2-mismatch";
+        let token = "tok-t22c2-mismatch";
+        let fact = t22_fact(account, token, "tr-t22c2-mis", 0.5);
+        let report = t22_wal_report(vec![fact], 1);
+
+        // 先以 confirmed WAL/lifecycle 投影
+        let lifecycle_conf = lifecycle_report(&[(account, "tr-t22c2-mis", TradeStatus::Confirmed)]);
+        let (st, _) = recover_fill_projection_with_lifecycle(
+            &projection,
+            &report,
+            Some(&lifecycle_conf),
+            account,
+            Some(DEFAULT_PENDING_MAX_AGE_SECS),
+            1_700_000_100,
+        )
+        .await;
+        assert_eq!(st, StepStatus::Ok, "{st:?}");
+
+        // WAL/lifecycle 改为 failed，但 PG 仍为 confirmed+fill → 硬失败（不得降级/覆盖）
+        let lifecycle_failed = lifecycle_report(&[(account, "tr-t22c2-mis", TradeStatus::Failed)]);
+        let rec = reconcile_fill_completeness_with_lifecycle(
+            &projection,
+            &report,
+            Some(&lifecycle_failed),
+            account,
+        )
+        .await
+        .unwrap();
+        assert!(rec.has_hard_failure(), "{}", rec.summary());
+        assert!(
+            rec.field_mismatches
+                .iter()
+                .any(|m| m.contains("lifecycle PG=CONFIRMED WAL=FAILED")),
+            "{}",
+            rec.summary()
+        );
+
+        let (st2, _) = recover_fill_projection_with_lifecycle(
+            &projection,
+            &report,
+            Some(&lifecycle_failed),
+            account,
+            Some(DEFAULT_PENDING_MAX_AGE_SECS),
+            1_700_000_100,
+        )
+        .await;
+        match &st2 {
+            StepStatus::Failed(e) => {
+                assert!(e.contains("完整性") || e.contains("生命周期"), "{e}")
+            }
+            other => panic!("lifecycle 状态不一致必须 fail-closed，实际 {other:?}"),
+        }
+        // 原 confirmed 投影未被覆盖
+        let loaded = projection.load_account_lifecycle(account).await.unwrap();
+        assert_eq!(loaded.get("tr-t22c2-mis"), Some(&TradeStatus::Confirmed));
+        assert_eq!(projection.load_account_fills(account).await.unwrap().len(), 1);
     }
 }

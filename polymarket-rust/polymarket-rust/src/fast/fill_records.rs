@@ -35,6 +35,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::fast::fill_identity::{
     fill_set_digest, quantize, CanonicalFill, FEE_RATE_SCALE, FEE_SCALE, PRICE_SCALE, SIZE_SCALE,
 };
+use crate::fast::trade_lifecycle::TradeStatus;
 
 /// 当前 unix 秒
 pub fn now_secs() -> u64 {
@@ -385,6 +386,14 @@ pub fn compute_pnl(
 ///   供 `list` / `stats` / `to_json` 输出「每笔成交」明细。
 /// - `orders`：订单级聚合，`order_id → OrderFill`，累计该订单所有 fill 的
 ///   成交量/加权平均价/手续费/滑点，供订单级 API（`get` / `settle` / `cancel`）使用。
+///
+/// ## Pending / Confirmed 双轨（NEX-003 Pass 1B）
+///
+/// - `pending`：仅由 [`Self::record_matched`] 写入的 MATCHED 占位，**不进入**
+///   `fills` / `orders` / `seen_trade_ids`，不影响 `list` / `len` / `is_empty` /
+///   `get` / `stats` / 结算 PnL / preview / commit / verify 的 confirmed 口径；
+/// - `fills` / `orders` / `seen_trade_ids`：仅 confirmed 入账（[`Self::confirm`] 或旧 [`Self::record`]）；
+/// - `failed_trades`：FAILED 终态集合；FAILED 幂等冲销一次，禁止复活为 pending/confirmed。
 #[derive(Debug, Default)]
 pub struct FillLedger {
     inner: RwLock<LedgerInner>,
@@ -395,15 +404,40 @@ struct LedgerInner {
     fills: HashMap<String, FillRecord>,
     orders: HashMap<String, OrderFill>,
     seen_trade_ids: HashSet<String>,
+    /// MATCHED 待确认占位（trade_id → FillRecord），与 confirmed 账本隔离。
+    pending: HashMap<String, FillRecord>,
+    /// 已 FAILED 的 trade_id（终态，幂等；禁止复活）。
+    failed_trades: HashSet<String>,
 }
 
-/// [`FillLedger::record`] 的结果。
+/// [`FillLedger::record`] / [`FillLedger::record_matched`] / [`FillLedger::confirm`] 的结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordOutcome {
-    /// 首次写入；`fills` / `orders` / `seen` 已在同一锁内更新。
+    /// 首次写入；`fills` / `orders` / `seen` 已在同一锁内更新（或 pending 首次占位）。
     Inserted,
     /// 同 `trade_id` 且事实一致；未重复累计订单聚合。
     Duplicate,
+}
+
+/// [`FillLedger::fail`] 的结果（NEX-003 Pass 1B）。
+#[derive(Debug, Clone)]
+pub enum FailOutcome {
+    /// 首次见到 FAILED 且无 pending：已登记 failed 终态，无记录被释放。
+    FirstSeen,
+    /// 存在 pending：已原子移除并登记 failed，返回释放的 pending 记录（供上层撤单/审计）。
+    Released(FillRecord),
+    /// 重复 FAILED：幂等，不再释放/生效。
+    Duplicate,
+}
+
+impl FailOutcome {
+    /// 若本次 FAILED 释放了 pending，返回被释放记录。
+    pub fn released(&self) -> Option<&FillRecord> {
+        match self {
+            FailOutcome::Released(rec) => Some(rec),
+            FailOutcome::FirstSeen | FailOutcome::Duplicate => None,
+        }
+    }
 }
 
 /// [`FillLedger::record`] 的拒绝原因。
@@ -540,54 +574,106 @@ impl FillLedger {
         Ok(applied)
     }
 
+    /// NEX-003 Stage 2C-2：按 WAL facts + 生命周期最终状态重建 `FillLedger`（含 pending）。
+    ///
+    /// - 无 lifecycle 记录的 facts 视为 legacy `Confirmed`；
+    /// - 按 facts 输入顺序：`Matched` → `record_matched`（pending）；`Confirmed` → `confirm`；
+    ///   最终 `Failed` → `fail(trade_id)`（有 fact 但最终 failed 直接登记 failed）；
+    /// - `latest_statuses` 中无对应 fact 的 key：最终 `Failed`（first-seen FAILED）→ `fail(trade_id)`；
+    ///   最终 `Matched`/`Confirmed` 缺 fact → `RecordError::Conflict { fields: ["lifecycle.fact"] }`
+    ///   （在任何 facts 应用前 fail-closed，缺失事实不得伪造 fill）；
+    /// - 幂等 Duplicate 不算错误；
+    /// - 返回值 `applied`：本次调用实际产生状态变更的次数（RecordOutcome::Inserted /
+    ///   FailOutcome::Released / FailOutcome::FirstSeen）。
+    pub fn rebuild_from_wal_with_lifecycle(
+        &self,
+        facts: &[crate::fast::fill_wal::FillFact],
+        latest_statuses: &HashMap<(String, String), TradeStatus>,
+    ) -> Result<usize, RecordError> {
+        let fact_keys: HashSet<(String, String)> = facts
+            .iter()
+            .map(|f| (f.account_id.clone(), f.trade_id.clone()))
+            .collect();
+
+        // 先 fail-closed 校验 lifecycle-only keys（避免缺失事实错误前已部分应用 facts）。
+        let mut lifecycle_only: Vec<((String, String), TradeStatus)> = latest_statuses
+            .iter()
+            .filter(|(key, _)| !fact_keys.contains(*key))
+            .map(|(key, status)| (key.clone(), *status))
+            .collect();
+        lifecycle_only.sort_by(|a, b| a.0.cmp(&b.0));
+        for ((_, trade_id), status) in &lifecycle_only {
+            if !matches!(status, TradeStatus::Failed) {
+                return Err(RecordError::Conflict {
+                    trade_id: trade_id.clone(),
+                    fields: vec!["lifecycle.fact"],
+                });
+            }
+        }
+
+        let mut applied = 0usize;
+        for fact in facts {
+            let key = (fact.account_id.clone(), fact.trade_id.clone());
+            let status = latest_statuses
+                .get(&key)
+                .copied()
+                .unwrap_or(TradeStatus::Confirmed);
+            match status {
+                TradeStatus::Matched => {
+                    let rec = FillRecord::from_fact(fact);
+                    match self.record_matched(rec)? {
+                        RecordOutcome::Inserted => applied += 1,
+                        RecordOutcome::Duplicate => {}
+                    }
+                }
+                TradeStatus::Confirmed => {
+                    let rec = FillRecord::from_fact(fact);
+                    match self.confirm(rec)? {
+                        RecordOutcome::Inserted => applied += 1,
+                        RecordOutcome::Duplicate => {}
+                    }
+                }
+                TradeStatus::Failed => match self.fail(&fact.trade_id)? {
+                    FailOutcome::Released(_) | FailOutcome::FirstSeen => applied += 1,
+                    FailOutcome::Duplicate => {}
+                },
+            }
+        }
+
+        for ((_, trade_id), _) in lifecycle_only {
+            match self.fail(&trade_id)? {
+                FailOutcome::Released(_) | FailOutcome::FirstSeen => applied += 1,
+                FailOutcome::Duplicate => {}
+            }
+        }
+        Ok(applied)
+    }
+
     /// 记录一笔成交（原子幂等）。
     ///
+    /// 旧接口：仍表示 **confirmed 入账**（向后兼容，旧 WAL v1 facts 直接 confirmed），
+    /// 与 [`Self::confirm`] 共用同一套语义（NEX-003 Pass 1B）：
     /// 1. **拒绝空 `trade_id`**（无法建立成交身份，禁止回退到 `order_id`）；
-    /// 2. 同 `trade_id` 且事实一致 → [`RecordOutcome::Duplicate`]，不重复累计订单聚合；
-    /// 3. 同 `trade_id` 但事实不一致 → [`RecordError::Conflict`]，不覆盖原成交；
-    /// 4. 首次写入时 `fills` / `orders` / `seen_trade_ids` 在同一把写锁内更新。
+    /// 2. 已 failed 的 trade 禁止复活/转正 → [`RecordError::Conflict`]；
+    /// 3. 同 `trade_id` 且事实一致 → [`RecordOutcome::Duplicate`]，不重复累计订单聚合；
+    /// 4. 同 `trade_id` 但事实不一致 → [`RecordError::Conflict`]，不覆盖原成交；
+    /// 5. 若存在 pending：先校验事实与 pending 一致（冲突不改状态），入账成功后在同一写锁内移除 pending；
+    /// 6. 首次写入时 `fills` / `orders` / `seen_trade_ids` 在同一把写锁内更新。
     pub fn record(&self, rec: FillRecord) -> Result<RecordOutcome, RecordError> {
-        if rec.trade_id.trim().is_empty() {
-            return Err(RecordError::EmptyTradeId);
-        }
-        // P1-07：字段级合法性（finite / 正数 / side / 时间）。
-        if !matches!(rec.side.as_str(), "BUY" | "SELL") {
-            return Err(RecordError::Invalid {
-                field: "side",
-                reason: rec.side.clone(),
-            });
-        }
-        if !rec.size.is_finite() || rec.size <= 0.0 {
-            return Err(RecordError::Invalid {
-                field: "size",
-                reason: rec.size.to_string(),
-            });
-        }
-        if !rec.filled_price.is_finite() || rec.filled_price <= 0.0 {
-            return Err(RecordError::Invalid {
-                field: "filled_price",
-                reason: rec.filled_price.to_string(),
-            });
-        }
-        if !rec.limit_price.is_finite() || rec.limit_price <= 0.0 {
-            return Err(RecordError::Invalid {
-                field: "limit_price",
-                reason: rec.limit_price.to_string(),
-            });
-        }
-        if !rec.fee.is_finite() || rec.fee < 0.0 {
-            return Err(RecordError::Invalid {
-                field: "fee",
-                reason: rec.fee.to_string(),
-            });
-        }
-        if rec.filled_at == 0 {
-            return Err(RecordError::Invalid {
-                field: "filled_at",
-                reason: "0".into(),
-            });
-        }
+        self.record_confirmed_checked(rec)
+    }
+
+    /// NEX-003 Pass 1B：记录 MATCHED（pending 占位，**不进入** confirmed 账本口径）。
+    ///
+    /// - 字段校验复用 [`Self::record`] 同一套规则；
+    /// - 已 confirmed：同事实 → `Duplicate`（不得降级为 pending）；异事实 → `Conflict`，不修改 confirmed；
+    /// - 已 failed：`Conflict`（不复活）；
+    /// - 已有 pending：同事实 → `Duplicate`；异事实 → `Conflict`（不覆盖 pending）；
+    /// - 否则首次插入 pending → `Inserted`。
+    pub fn record_matched(&self, rec: FillRecord) -> Result<RecordOutcome, RecordError> {
+        validate_fill_record(&rec)?;
         let mut inner = self.inner.write().unwrap();
+        // 已 confirmed：不得降级为 pending。
         if let Some(existing) = inner.fills.get(&rec.trade_id) {
             let fields = fact_mismatches(existing, &rec, true);
             if fields.is_empty() {
@@ -598,33 +684,130 @@ impl FillLedger {
                 fields,
             });
         }
-        // P1-07：订单聚合的 token/side 必须与成交一致（防止混单）。
-        if let Some(order) = inner.orders.get(&rec.order_id) {
-            let mut fields = Vec::new();
-            if order.token_id != rec.token_id {
-                fields.push("orders.token_id");
-            }
-            if order.side != rec.side {
-                fields.push("orders.side");
-            }
-            if !fields.is_empty() {
-                return Err(RecordError::Conflict {
-                    trade_id: rec.trade_id.clone(),
-                    fields,
-                });
-            }
+        // 已 failed：终态，禁止复活。
+        if inner.failed_trades.contains(&rec.trade_id) {
+            return Err(RecordError::Conflict {
+                trade_id: rec.trade_id.clone(),
+                fields: vec!["status"],
+            });
         }
-        match inner.orders.get_mut(&rec.order_id) {
-            Some(order) => order.accumulate(&rec),
-            None => {
-                inner
-                    .orders
-                    .insert(rec.order_id.clone(), OrderFill::from_fill(&rec));
+        if let Some(pending) = inner.pending.get(&rec.trade_id) {
+            let fields = fact_mismatches(pending, &rec, true);
+            if fields.is_empty() {
+                return Ok(RecordOutcome::Duplicate);
             }
+            return Err(RecordError::Conflict {
+                trade_id: rec.trade_id.clone(),
+                fields,
+            });
         }
-        inner.seen_trade_ids.insert(rec.trade_id.clone());
-        inner.fills.insert(rec.trade_id.clone(), rec);
+        inner.pending.insert(rec.trade_id.clone(), rec);
         Ok(RecordOutcome::Inserted)
+    }
+
+    /// NEX-003 Pass 1B：记录 CONFIRMED（pending → confirmed 转正，或首次直接 confirmed）。
+    ///
+    /// - 已 confirmed：同事实 → `Duplicate` / 异事实 → `Conflict`（不覆盖原成交）；
+    /// - 已 failed：`Conflict`（不转正）；
+    /// - 有 pending：先校验事实一致（冲突 → `Conflict` 且不改任何状态），确认成功才在同一写锁内移除 pending；
+    /// - 无 pending（首次直接见 CONFIRMED）：允许直接 confirmed 入账；
+    /// - 订单聚合 / 盈亏口径与旧 [`Self::record`] 完全一致。
+    pub fn confirm(&self, rec: FillRecord) -> Result<RecordOutcome, RecordError> {
+        self.record_confirmed_checked(rec)
+    }
+
+    /// 内部：confirmed 入账共享路径（`record` / `confirm` 共用，单次写锁、失败不部分修改）。
+    fn record_confirmed_checked(&self, rec: FillRecord) -> Result<RecordOutcome, RecordError> {
+        validate_fill_record(&rec)?;
+        let trade_id = rec.trade_id.clone();
+        let mut inner = self.inner.write().unwrap();
+
+        // 已 failed：终态，禁止转正/复活。
+        if inner.failed_trades.contains(&trade_id) {
+            return Err(RecordError::Conflict {
+                trade_id,
+                fields: vec!["status"],
+            });
+        }
+        // 有 pending：先校验事实一致；不一致直接 Conflict，不改 pending / confirmed。
+        if let Some(pending) = inner.pending.get(&trade_id) {
+            let fields = fact_mismatches(pending, &rec, true);
+            if !fields.is_empty() {
+                return Err(RecordError::Conflict { trade_id, fields });
+            }
+        }
+        // 确认入账：内部先检查 confirmed 冲突与订单 token/side 冲突，失败时不修改任何状态
+        //（因此 pending 也保持原样）。
+        let outcome = record_confirmed_locked(&mut inner, rec)?;
+        // 只有 confirmed 入账成功（Inserted 或 Duplicate）后才移除 pending。
+        inner.pending.remove(&trade_id);
+        Ok(outcome)
+    }
+
+    /// NEX-003 Pass 1B：记录 FAILED（幂等冲销一次）。
+    ///
+    /// - 已 confirmed → [`RecordError::Conflict`]（fail-closed，不冲销已确认事实）；
+    /// - 有 pending → 同一写锁内原子移除 pending 并登记 failed，返回 [`FailOutcome::Released`]（仅一次）；
+    /// - 已 failed → [`FailOutcome::Duplicate`] 幂等，不再释放；
+    /// - 首次见 FAILED 且无 pending → 仅登记 failed，返回 [`FailOutcome::FirstSeen`]。
+    pub fn fail(&self, trade_id: &str) -> Result<FailOutcome, RecordError> {
+        if trade_id.trim().is_empty() {
+            return Err(RecordError::EmptyTradeId);
+        }
+        let mut inner = self.inner.write().unwrap();
+        if inner.fills.contains_key(trade_id) {
+            return Err(RecordError::Conflict {
+                trade_id: trade_id.to_string(),
+                fields: vec!["status"],
+            });
+        }
+        if inner.failed_trades.contains(trade_id) {
+            return Ok(FailOutcome::Duplicate);
+        }
+        let released = inner.pending.remove(trade_id);
+        inner.failed_trades.insert(trade_id.to_string());
+        Ok(match released {
+            Some(rec) => FailOutcome::Released(rec),
+            None => FailOutcome::FirstSeen,
+        })
+    }
+
+    /// 只读查询某 `trade_id` 的 pending 占位记录。
+    pub fn pending_get(&self, trade_id: &str) -> Option<FillRecord> {
+        self.inner.read().unwrap().pending.get(trade_id).cloned()
+    }
+
+    /// 列出全部 pending 记录（按 `placed_at` / `trade_id` 升序，与 [`Self::list`] 相同排序）。
+    pub fn pending_list(&self) -> Vec<FillRecord> {
+        let mut v: Vec<FillRecord> = self
+            .inner
+            .read()
+            .unwrap()
+            .pending
+            .values()
+            .cloned()
+            .collect();
+        v.sort_by(|a, b| {
+            a.placed_at
+                .cmp(&b.placed_at)
+                .then_with(|| a.trade_id.cmp(&b.trade_id))
+        });
+        v
+    }
+
+    /// pending 占位数量。
+    pub fn pending_len(&self) -> usize {
+        self.inner.read().unwrap().pending.len()
+    }
+
+    /// 某 `trade_id` 是否处于 pending 占位状态。
+    pub fn has_pending(&self, trade_id: &str) -> bool {
+        self.inner.read().unwrap().pending.contains_key(trade_id)
+    }
+
+    /// 某 `trade_id` 是否已登记为 failed 终态。
+    pub fn has_failed(&self, trade_id: &str) -> bool {
+        self.inner.read().unwrap().failed_trades.contains(trade_id)
     }
 
     /// 获取订单级成交聚合。
@@ -778,6 +961,125 @@ impl FillLedger {
         Ok(())
     }
 
+    /// NEX-003 Stage 2C-2：逐 fact / lifecycle-only key 验证 `FillLedger` 最终状态与生命周期一致。
+    ///
+    /// - `Matched` → `has_pending(trade_id)` 且 `!has_trade(trade_id)`；
+    /// - `Confirmed`（含无 lifecycle 记录的 legacy）→ `has_trade(trade_id)` 且 `!has_pending(trade_id)`；
+    /// - `Failed` → `has_failed(trade_id)` 且 `!has_trade && !has_pending`；
+    /// - `latest_statuses` 中无 fact 的 `Failed` → 必须已登记 failed；`Matched`/`Confirmed` 缺 fact → `Err`；
+    /// - 额外校验 ledger 的 pending / fills / failed 集合与期望集合精确一致（防止额外残留）。
+    pub fn verify_lifecycle_matches_wal(
+        &self,
+        facts: &[crate::fast::fill_wal::FillFact],
+        latest_statuses: &HashMap<(String, String), TradeStatus>,
+    ) -> Result<(), String> {
+        let inner = self.inner.read().unwrap();
+        let mut errors: Vec<String> = Vec::new();
+        let mut fact_keys: HashSet<(String, String)> = HashSet::new();
+        let mut expected_pending: HashSet<String> = HashSet::new();
+        let mut expected_confirmed: HashSet<String> = HashSet::new();
+        let mut expected_failed: HashSet<String> = HashSet::new();
+
+        for fact in facts {
+            let key = (fact.account_id.clone(), fact.trade_id.clone());
+            fact_keys.insert(key.clone());
+            let trade_id = &fact.trade_id;
+            let status = latest_statuses
+                .get(&key)
+                .copied()
+                .unwrap_or(TradeStatus::Confirmed);
+            match status {
+                TradeStatus::Matched => {
+                    expected_pending.insert(trade_id.clone());
+                    if !inner.pending.contains_key(trade_id) || inner.fills.contains_key(trade_id) {
+                        errors.push(format!(
+                            "trade_id={trade_id} lifecycle=MATCHED 但 ledger 非 pending-only 状态（has_pending={}, has_trade={}）",
+                            inner.pending.contains_key(trade_id),
+                            inner.fills.contains_key(trade_id)
+                        ));
+                    }
+                }
+                TradeStatus::Confirmed => {
+                    expected_confirmed.insert(trade_id.clone());
+                    if !inner.fills.contains_key(trade_id) || inner.pending.contains_key(trade_id) {
+                        errors.push(format!(
+                            "trade_id={trade_id} lifecycle=CONFIRMED/legacy 但 ledger 非 confirmed-only 状态（has_trade={}, has_pending={}）",
+                            inner.fills.contains_key(trade_id),
+                            inner.pending.contains_key(trade_id)
+                        ));
+                    }
+                }
+                TradeStatus::Failed => {
+                    expected_failed.insert(trade_id.clone());
+                    if !inner.failed_trades.contains(trade_id)
+                        || inner.fills.contains_key(trade_id)
+                        || inner.pending.contains_key(trade_id)
+                    {
+                        errors.push(format!(
+                            "trade_id={trade_id} lifecycle=FAILED 但 ledger 状态不一致（has_failed={}, has_trade={}, has_pending={}）",
+                            inner.failed_trades.contains(trade_id),
+                            inner.fills.contains_key(trade_id),
+                            inner.pending.contains_key(trade_id)
+                        ));
+                    }
+                }
+            }
+        }
+
+        let mut lifecycle_only: Vec<((String, String), TradeStatus)> = latest_statuses
+            .iter()
+            .filter(|(key, _)| !fact_keys.contains(*key))
+            .map(|(key, status)| (key.clone(), *status))
+            .collect();
+        lifecycle_only.sort_by(|a, b| a.0.cmp(&b.0));
+        for ((_, trade_id), status) in lifecycle_only {
+            match status {
+                TradeStatus::Failed => {
+                    expected_failed.insert(trade_id.clone());
+                    if !inner.failed_trades.contains(&trade_id)
+                        || inner.fills.contains_key(&trade_id)
+                        || inner.pending.contains_key(&trade_id)
+                    {
+                        errors.push(format!(
+                            "trade_id={trade_id} lifecycle=FAILED(无 fact) 但 ledger 未登记 failed-only 状态"
+                        ));
+                    }
+                }
+                TradeStatus::Matched | TradeStatus::Confirmed => errors.push(format!(
+                    "trade_id={trade_id} lifecycle={} 缺少对应 WAL fact（fail-closed）",
+                    status.as_str()
+                )),
+            }
+        }
+
+        let pending_keys: HashSet<String> = inner.pending.keys().cloned().collect();
+        let fill_keys: HashSet<String> = inner.fills.keys().cloned().collect();
+        if pending_keys != expected_pending {
+            errors.push(format!(
+                "pending 集合不一致: ledger={:?} expected={:?}",
+                pending_keys, expected_pending
+            ));
+        }
+        if fill_keys != expected_confirmed {
+            errors.push(format!(
+                "fills 集合不一致: ledger={:?} expected={:?}",
+                fill_keys, expected_confirmed
+            ));
+        }
+        if inner.failed_trades != expected_failed {
+            errors.push(format!(
+                "failed 集合不一致: ledger={:?} expected={:?}",
+                inner.failed_trades, expected_failed
+            ));
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+
     /// 内存结算提交。必须在持久 D1 COMMIT 成功后调用。
     ///
     /// 只有在当前成交快照与 Preview **完全一致**（集合身份、关键字段、顺序、金额 bit）
@@ -895,6 +1197,96 @@ impl FillLedger {
             avg_slippage_pct,
         }
     }
+}
+
+/// 成交记录字段级校验（`record` / `record_matched` / `confirm` 共享，P1-07）。
+fn validate_fill_record(rec: &FillRecord) -> Result<(), RecordError> {
+    if rec.trade_id.trim().is_empty() {
+        return Err(RecordError::EmptyTradeId);
+    }
+    if !matches!(rec.side.as_str(), "BUY" | "SELL") {
+        return Err(RecordError::Invalid {
+            field: "side",
+            reason: rec.side.clone(),
+        });
+    }
+    if !rec.size.is_finite() || rec.size <= 0.0 {
+        return Err(RecordError::Invalid {
+            field: "size",
+            reason: rec.size.to_string(),
+        });
+    }
+    if !rec.filled_price.is_finite() || rec.filled_price <= 0.0 {
+        return Err(RecordError::Invalid {
+            field: "filled_price",
+            reason: rec.filled_price.to_string(),
+        });
+    }
+    if !rec.limit_price.is_finite() || rec.limit_price <= 0.0 {
+        return Err(RecordError::Invalid {
+            field: "limit_price",
+            reason: rec.limit_price.to_string(),
+        });
+    }
+    if !rec.fee.is_finite() || rec.fee < 0.0 {
+        return Err(RecordError::Invalid {
+            field: "fee",
+            reason: rec.fee.to_string(),
+        });
+    }
+    if rec.filled_at == 0 {
+        return Err(RecordError::Invalid {
+            field: "filled_at",
+            reason: "0".into(),
+        });
+    }
+    Ok(())
+}
+
+/// 在调用方已持有写锁时执行 confirmed 入账（`fills` / `orders` / `seen_trade_ids`）。
+///
+/// 所有可能失败的检查都在任何修改之前完成：冲突返回 `Err` 时不修改账本。
+fn record_confirmed_locked(
+    inner: &mut LedgerInner,
+    rec: FillRecord,
+) -> Result<RecordOutcome, RecordError> {
+    if let Some(existing) = inner.fills.get(&rec.trade_id) {
+        let fields = fact_mismatches(existing, &rec, true);
+        if fields.is_empty() {
+            return Ok(RecordOutcome::Duplicate);
+        }
+        return Err(RecordError::Conflict {
+            trade_id: rec.trade_id.clone(),
+            fields,
+        });
+    }
+    // P1-07：订单聚合的 token/side 必须与成交一致（防止混单）。
+    if let Some(order) = inner.orders.get(&rec.order_id) {
+        let mut fields = Vec::new();
+        if order.token_id != rec.token_id {
+            fields.push("orders.token_id");
+        }
+        if order.side != rec.side {
+            fields.push("orders.side");
+        }
+        if !fields.is_empty() {
+            return Err(RecordError::Conflict {
+                trade_id: rec.trade_id.clone(),
+                fields,
+            });
+        }
+    }
+    match inner.orders.get_mut(&rec.order_id) {
+        Some(order) => order.accumulate(&rec),
+        None => {
+            inner
+                .orders
+                .insert(rec.order_id.clone(), OrderFill::from_fill(&rec));
+        }
+    }
+    inner.seen_trade_ids.insert(rec.trade_id.clone());
+    inner.fills.insert(rec.trade_id.clone(), rec);
+    Ok(RecordOutcome::Inserted)
 }
 
 /// 比较同一 `trade_id` 的账务关键字段（不含 `placed_at`/`settled_at`/`pnl` 等
@@ -1966,5 +2358,642 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["tr-1", "tr-2", "tr-3"]
         );
+    }
+
+    // ── NEX-003 Pass 1B：FillLedger pending / confirmed 双轨 ──
+
+    fn pending_fixture(
+        order: &str,
+        trade: &str,
+        token: &str,
+        side: &str,
+        price: f64,
+        size: f64,
+    ) -> FillRecord {
+        let mut r = FillRecord::new(
+            order.to_string(),
+            token.to_string(),
+            side.to_string(),
+            price,
+            size,
+        );
+        r.trade_id = trade.to_string();
+        r.mark_filled(price, 0.0);
+        // mark_filled 会写入 now_secs()，这里固定为交易所时间以保证事实可比较。
+        r.filled_at = 1_700_000_100;
+        r
+    }
+
+    #[test]
+    fn test_record_matched_pending_isolated_from_confirmed_ledger() {
+        let ledger = FillLedger::new();
+        let rec = pending_fixture("o-pend", "tr-pend", "tok-p", "BUY", 0.5, 10.0);
+
+        assert_eq!(
+            ledger.record_matched(rec.clone()),
+            Ok(RecordOutcome::Inserted)
+        );
+        assert_eq!(
+            ledger.record_matched(rec.clone()),
+            Ok(RecordOutcome::Duplicate)
+        );
+
+        // pending 可见
+        assert_eq!(ledger.pending_len(), 1);
+        assert!(ledger.has_pending("tr-pend"));
+        let pending = ledger.pending_get("tr-pend").expect("pending 应可见");
+        assert_eq!(pending.trade_id, "tr-pend");
+        assert_eq!(pending.order_id, "o-pend");
+        assert_eq!(pending.filled_at, 1_700_000_100);
+        let plist = ledger.pending_list();
+        assert_eq!(plist.len(), 1);
+        assert_eq!(plist[0].trade_id, "tr-pend");
+
+        // 但完全不影响 confirmed 口径
+        assert!(!ledger.has_trade("tr-pend"));
+        assert_eq!(ledger.len(), 0);
+        assert!(ledger.is_empty());
+        assert!(ledger.list().is_empty());
+        assert!(ledger.get("o-pend").is_none());
+        assert!(ledger.existing_filled_at("tr-pend").is_none());
+        assert!(ledger.known_trade_matches(&rec).is_none());
+        let stats = ledger.stats();
+        assert_eq!(stats.total, 0);
+        assert_eq!(stats.settled, 0);
+        assert_eq!(stats.total_pnl, 0.0);
+        assert_eq!(ledger.to_json(), "[]");
+
+        // 预览/结算/verify 均不包含 pending
+        let preview = ledger.preview_settlement("tok-p", 1.0).unwrap();
+        assert!(preview.fills.is_empty());
+        assert_eq!(preview.total_pnl, 0.0);
+        assert_eq!(ledger.settle_by_token("tok-p", 1.0).unwrap(), 0);
+        assert!(!ledger.settle("o-pend", 1.0));
+        assert!(ledger.verify_matches_wal(&[]).is_ok());
+        assert!(!ledger.has_failed("tr-pend"));
+
+        // pending 事实冲突：Conflict 且不覆盖
+        let mut conflicting = rec.clone();
+        conflicting.filled_price = 0.55;
+        match ledger.record_matched(conflicting) {
+            Err(RecordError::Conflict { fields, .. }) => {
+                assert!(fields.contains(&"filled_price"), "fields={fields:?}")
+            }
+            other => panic!("期望 Conflict，实际 {other:?}"),
+        }
+        assert_eq!(ledger.pending_len(), 1);
+        assert!((ledger.pending_get("tr-pend").unwrap().filled_price - 0.5).abs() < 1e-12);
+
+        // 字段校验复用 record 规则
+        let mut invalid = rec.clone();
+        invalid.size = 0.0;
+        assert!(matches!(
+            ledger.record_matched(invalid),
+            Err(RecordError::Invalid { field: "size", .. })
+        ));
+        let mut empty = rec;
+        empty.trade_id = "  ".into();
+        assert_eq!(
+            ledger.record_matched(empty),
+            Err(RecordError::EmptyTradeId)
+        );
+        assert_eq!(ledger.pending_len(), 1);
+    }
+
+    #[test]
+    fn test_matched_to_confirmed_promotes_once_and_clears_pending() {
+        let ledger = FillLedger::new();
+        let rec = pending_fixture("o-prom", "tr-prom", "tok-prom", "BUY", 0.5, 10.0);
+
+        assert_eq!(
+            ledger.record_matched(rec.clone()),
+            Ok(RecordOutcome::Inserted)
+        );
+        assert_eq!(ledger.pending_len(), 1);
+
+        assert_eq!(ledger.confirm(rec.clone()), Ok(RecordOutcome::Inserted));
+        assert_eq!(ledger.pending_len(), 0);
+        assert!(!ledger.has_pending("tr-prom"));
+        assert!(ledger.pending_get("tr-prom").is_none());
+        assert!(ledger.pending_list().is_empty());
+
+        assert!(ledger.has_trade("tr-prom"));
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(ledger.list().len(), 1);
+        let agg = ledger.get("o-prom").expect("confirmed 后应出现订单聚合");
+        assert_eq!(agg.fill_count, 1);
+        assert!((agg.total_size - 10.0).abs() < 1e-12);
+        assert!((agg.avg_filled_price - 0.5).abs() < 1e-12);
+        assert_eq!(agg.status, FillStatus::Filled);
+        assert_eq!(ledger.stats().total, 1);
+
+        // 重复 confirm 幂等，不重复累计
+        assert_eq!(ledger.confirm(rec.clone()), Ok(RecordOutcome::Duplicate));
+        assert_eq!(ledger.len(), 1);
+        let agg = ledger.get("o-prom").unwrap();
+        assert_eq!(agg.fill_count, 1);
+        assert!((agg.total_size - 10.0).abs() < 1e-12);
+
+        // confirmed 后 record_matched 不得降级为 pending（同事实 Duplicate）
+        assert_eq!(
+            ledger.record_matched(rec.clone()),
+            Ok(RecordOutcome::Duplicate)
+        );
+        assert_eq!(ledger.pending_len(), 0);
+        assert_eq!(ledger.len(), 1);
+
+        // confirm 事实冲突 fail-closed，不改 confirmed / pending
+        let mut bad_confirm = rec.clone();
+        bad_confirm.filled_price = 0.52;
+        match ledger.confirm(bad_confirm) {
+            Err(RecordError::Conflict { fields, .. }) => {
+                assert!(fields.contains(&"filled_price"), "fields={fields:?}")
+            }
+            other => panic!("期望 Conflict，实际 {other:?}"),
+        }
+        // confirmed 后 record_matched 异事实也 Conflict，不变成 pending
+        let mut bad_matched = rec.clone();
+        bad_matched.filled_price = 0.53;
+        assert!(matches!(
+            ledger.record_matched(bad_matched),
+            Err(RecordError::Conflict { .. })
+        ));
+        assert_eq!(ledger.pending_len(), 0);
+        assert_eq!(ledger.len(), 1);
+        assert!((ledger.get("o-prom").unwrap().avg_filled_price - 0.5).abs() < 1e-12);
+
+        // 结算 PnL 口径正常：BUY 10 @ 0.5，outcome 1.0 → +5.0
+        let preview = ledger.preview_settlement("tok-prom", 1.0).unwrap();
+        assert_eq!(preview.fills.len(), 1);
+        assert!((preview.total_pnl - 5.0).abs() < 1e-9);
+        let (n, delta) = ledger
+            .settle_by_token_with_pnl("tok-prom", 1.0, 1_700_000_200)
+            .unwrap();
+        assert_eq!(n, 1);
+        assert!((delta - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_pending_confirm_fact_conflict_keeps_pending_and_ledger_unchanged() {
+        let ledger = FillLedger::new();
+        let rec = pending_fixture("o-pc", "tr-pc", "tok-pc", "BUY", 0.5, 10.0);
+        assert_eq!(
+            ledger.record_matched(rec.clone()),
+            Ok(RecordOutcome::Inserted)
+        );
+
+        // pending 与 confirm 事实不一致 → Conflict，pending 保留、confirmed 不写入
+        let mut bad = rec.clone();
+        bad.filled_price = 0.55;
+        match ledger.confirm(bad) {
+            Err(RecordError::Conflict { fields, .. }) => {
+                assert!(fields.contains(&"filled_price"), "fields={fields:?}")
+            }
+            other => panic!("期望 Conflict，实际 {other:?}"),
+        }
+        assert_eq!(ledger.pending_len(), 1);
+        assert!((ledger.pending_get("tr-pc").unwrap().filled_price - 0.5).abs() < 1e-12);
+        assert_eq!(ledger.len(), 0);
+        assert!(!ledger.has_trade("tr-pc"));
+        assert!(ledger.get("o-pc").is_none());
+
+        // 订单聚合冲突同样不得先移除 pending / 部分修改
+        let first = pending_fixture("o-shared", "tr-shared-1", "tok-s", "BUY", 0.5, 10.0);
+        ledger.record(first).unwrap(); // confirmed: o-shared BUY tok-s
+        let p2 = pending_fixture("o-shared", "tr-shared-2", "tok-s", "SELL", 0.5, 10.0);
+        assert_eq!(ledger.record_matched(p2).unwrap(), RecordOutcome::Inserted);
+        let c2 = pending_fixture("o-shared", "tr-shared-2", "tok-s", "SELL", 0.5, 10.0);
+        match ledger.confirm(c2) {
+            Err(RecordError::Conflict { fields, .. }) => {
+                assert!(fields.contains(&"orders.side"), "fields={fields:?}")
+            }
+            other => panic!("期望订单 side 冲突，实际 {other:?}"),
+        }
+        assert!(ledger.has_pending("tr-shared-2"), "确认失败不得移除 pending");
+        assert_eq!(ledger.get("o-shared").unwrap().fill_count, 1);
+    }
+
+    #[test]
+    fn test_matched_to_failed_releases_once_and_blocks_confirm_and_resurrection() {
+        let ledger = FillLedger::new();
+        let rec = pending_fixture("o-fail", "tr-fail", "tok-f", "BUY", 0.5, 10.0);
+        assert_eq!(
+            ledger.record_matched(rec.clone()),
+            Ok(RecordOutcome::Inserted)
+        );
+        assert_eq!(ledger.pending_len(), 1);
+
+        match ledger.fail("tr-fail") {
+            Ok(FailOutcome::Released(released)) => {
+                assert_eq!(released.trade_id, "tr-fail");
+                assert_eq!(released.order_id, "o-fail");
+                assert!((released.filled_price - 0.5).abs() < 1e-12);
+            }
+            other => panic!("期望 Released，实际 {other:?}"),
+        }
+        assert_eq!(ledger.pending_len(), 0);
+        assert!(!ledger.has_pending("tr-fail"));
+        assert!(ledger.has_failed("tr-fail"));
+        assert_eq!(ledger.len(), 0);
+        assert!(ledger.get("o-fail").is_none());
+
+        // 重复 FAILED 幂等，不再释放
+        match ledger.fail("tr-fail") {
+            Ok(FailOutcome::Duplicate) => {}
+            other => panic!("期望 Duplicate，实际 {other:?}"),
+        }
+        assert!(ledger.fail("tr-fail").unwrap().released().is_none());
+        assert_eq!(ledger.pending_len(), 0);
+        assert_eq!(ledger.len(), 0);
+
+        // FAILED 后 confirm / record_matched / 旧 record 全部 fail-closed，不复活
+        assert!(matches!(
+            ledger.confirm(rec.clone()),
+            Err(RecordError::Conflict { fields, .. }) if fields.contains(&"status")
+        ));
+        assert!(matches!(
+            ledger.record_matched(rec.clone()),
+            Err(RecordError::Conflict { .. })
+        ));
+        assert!(matches!(
+            ledger.record(rec.clone()),
+            Err(RecordError::Conflict { .. })
+        ));
+        assert_eq!(ledger.len(), 0);
+        assert_eq!(ledger.pending_len(), 0);
+        assert!(ledger.get("o-fail").is_none());
+        assert!(!ledger.has_trade("tr-fail"));
+        assert!(ledger.has_failed("tr-fail"));
+        assert!(ledger.verify_matches_wal(&[]).is_ok());
+    }
+
+    #[test]
+    fn test_first_seen_confirmed_and_failed_semantics() {
+        // 首次直接 CONFIRMED：允许，无 pending
+        let ledger = FillLedger::new();
+        let rec = pending_fixture("o-first-c", "tr-first-c", "tok-fc", "BUY", 0.5, 10.0);
+        assert_eq!(ledger.confirm(rec.clone()), Ok(RecordOutcome::Inserted));
+        assert_eq!(ledger.pending_len(), 0);
+        assert!(ledger.has_trade("tr-first-c"));
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(ledger.get("o-first-c").unwrap().fill_count, 1);
+        // 已 confirmed 后再 fail 必须拒绝且不冲销
+        assert!(matches!(
+            ledger.fail("tr-first-c"),
+            Err(RecordError::Conflict { fields, .. }) if fields.contains(&"status")
+        ));
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(ledger.get("o-first-c").unwrap().fill_count, 1);
+        assert!(!ledger.has_failed("tr-first-c"));
+
+        // 首次直接 FAILED：仅登记 failed，无 pending
+        let ledger2 = FillLedger::new();
+        assert!(matches!(
+            ledger2.fail("tr-first-f").unwrap(),
+            FailOutcome::FirstSeen
+        ));
+        assert!(ledger2.has_failed("tr-first-f"));
+        assert_eq!(ledger2.pending_len(), 0);
+        assert_eq!(ledger2.len(), 0);
+        assert!(matches!(
+            ledger2.fail("tr-first-f").unwrap(),
+            FailOutcome::Duplicate
+        ));
+        let rec_f = pending_fixture("o-first-f", "tr-first-f", "tok-ff", "BUY", 0.5, 10.0);
+        assert!(matches!(
+            ledger2.confirm(rec_f.clone()),
+            Err(RecordError::Conflict { fields, .. }) if fields.contains(&"status")
+        ));
+        assert!(matches!(
+            ledger2.record_matched(rec_f),
+            Err(RecordError::Conflict { .. })
+        ));
+        assert_eq!(ledger2.len(), 0);
+        assert_eq!(ledger2.pending_len(), 0);
+
+        // 空 trade_id 拒绝
+        let ledger3 = FillLedger::new();
+        assert!(matches!(
+            ledger3.fail(""),
+            Err(RecordError::EmptyTradeId)
+        ));
+        assert!(matches!(
+            ledger3.fail("   "),
+            Err(RecordError::EmptyTradeId)
+        ));
+        assert_eq!(ledger3.pending_len(), 0);
+        assert!(!ledger3.has_failed(""));
+    }
+
+    #[test]
+    fn test_legacy_record_honors_pending_and_failed_state() {
+        // 旧 record() 表示 confirmed：若同 trade 有 pending 且事实一致，应清 pending 并转正
+        let ledger = FillLedger::new();
+        let rec = pending_fixture("o-leg", "tr-leg", "tok-leg", "BUY", 0.5, 10.0);
+        assert_eq!(
+            ledger.record_matched(rec.clone()),
+            Ok(RecordOutcome::Inserted)
+        );
+        assert_eq!(ledger.record(rec.clone()), Ok(RecordOutcome::Inserted));
+        assert_eq!(ledger.pending_len(), 0);
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(ledger.get("o-leg").unwrap().fill_count, 1);
+
+        // pending 与旧 record 事实冲突：Conflict，pending 保留、confirmed 不写入
+        let rec2 = pending_fixture("o-leg2", "tr-leg2", "tok-leg2", "BUY", 0.5, 10.0);
+        assert_eq!(
+            ledger.record_matched(rec2.clone()),
+            Ok(RecordOutcome::Inserted)
+        );
+        let mut different = rec2.clone();
+        different.filled_price = 0.6;
+        assert!(matches!(
+            ledger.record(different),
+            Err(RecordError::Conflict { fields, .. }) if fields.contains(&"filled_price")
+        ));
+        assert!(ledger.has_pending("tr-leg2"));
+        assert!(!ledger.has_trade("tr-leg2"));
+
+        // failed 后旧 record 也不得复活
+        assert!(matches!(
+            ledger.fail("tr-first-f2").unwrap(),
+            FailOutcome::FirstSeen
+        ));
+        let rec3 = pending_fixture("o-leg3", "tr-first-f2", "tok-leg3", "BUY", 0.5, 10.0);
+        assert!(matches!(
+            ledger.record(rec3),
+            Err(RecordError::Conflict { fields, .. }) if fields.contains(&"status")
+        ));
+        assert_eq!(ledger.len(), 1);
+        assert!(ledger.get("o-leg3").is_none());
+    }
+
+    #[test]
+    fn test_concurrent_confirm_from_pending_inserts_once() {
+        let ledger = std::sync::Arc::new(FillLedger::new());
+        let rec = pending_fixture("o-cc", "tr-cc", "tok-cc", "BUY", 0.5, 10.0);
+        assert_eq!(
+            ledger.record_matched(rec.clone()),
+            Ok(RecordOutcome::Inserted)
+        );
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let l = ledger.clone();
+            let r = rec.clone();
+            handles.push(std::thread::spawn(move || l.confirm(r)));
+        }
+        let mut inserted = 0;
+        let mut duplicate = 0;
+        for h in handles {
+            match h.join().unwrap() {
+                Ok(RecordOutcome::Inserted) => inserted += 1,
+                Ok(RecordOutcome::Duplicate) => duplicate += 1,
+                Err(e) => panic!("unexpected error: {e}"),
+            }
+        }
+        assert_eq!(inserted, 1, "pending→confirmed 并发只允许一次转正");
+        assert_eq!(duplicate, 7);
+        assert_eq!(ledger.pending_len(), 0);
+        assert_eq!(ledger.len(), 1);
+        let agg = ledger.get("o-cc").unwrap();
+        assert_eq!(agg.fill_count, 1);
+        assert!((agg.total_size - 10.0).abs() < 1e-12);
+    }
+
+    // ── NEX-003 Stage 2C-2：lifecycle WAL 重建 / 校验 helpers ──
+
+    fn lifecycle_wal_fact(
+        account: &str,
+        trade: &str,
+        client: &str,
+        price: f64,
+        size: f64,
+    ) -> crate::fast::fill_wal::FillFact {
+        crate::fast::fill_wal::FillFact {
+            account_id: account.into(),
+            trade_id: trade.into(),
+            exchange_order_id: format!("ex-{trade}"),
+            client_order_id: Some(client.into()),
+            direction: Some("BUY_YES".into()),
+            token_id: format!("tok-{trade}"),
+            side: "BUY".into(),
+            limit_price: price,
+            filled_price: price,
+            size,
+            fee: 0.0,
+            fee_rate_bps: Some(0),
+            filled_at: 1_700_000_000,
+        }
+    }
+
+    #[test]
+    fn test_rebuild_from_wal_with_lifecycle_handles_all_statuses_and_legacy() {
+        let account = "acct-lc-rebuild";
+        let f_m = lifecycle_wal_fact(account, "tr-m", "cli-m", 0.5, 10.0);
+        let f_conf = lifecycle_wal_fact(account, "tr-conf", "cli-conf", 0.5, 10.0);
+        let f_fail = lifecycle_wal_fact(account, "tr-fail", "cli-fail", 0.5, 10.0);
+        let f_legacy = lifecycle_wal_fact(account, "tr-legacy", "cli-legacy", 0.5, 10.0);
+        let facts = vec![
+            f_m.clone(),
+            f_conf.clone(),
+            f_fail.clone(),
+            f_legacy.clone(),
+        ];
+        let mut statuses: HashMap<(String, String), TradeStatus> = HashMap::new();
+        statuses.insert((account.to_string(), "tr-m".to_string()), TradeStatus::Matched);
+        statuses.insert(
+            (account.to_string(), "tr-conf".to_string()),
+            TradeStatus::Confirmed,
+        );
+        statuses.insert(
+            (account.to_string(), "tr-fail".to_string()),
+            TradeStatus::Failed,
+        );
+        // tr-legacy 无 lifecycle 记录 → legacy Confirmed
+        statuses.insert(
+            (account.to_string(), "tr-first-fail".to_string()),
+            TradeStatus::Failed,
+        );
+
+        let ledger = FillLedger::new();
+        let applied = ledger
+            .rebuild_from_wal_with_lifecycle(&facts, &statuses)
+            .unwrap();
+        assert_eq!(applied, 5, "4 facts 首次应用 + 1 first-seen failed");
+        assert!(ledger.has_pending("tr-m"));
+        assert!(!ledger.has_trade("tr-m"));
+        assert!(!ledger.has_failed("tr-m"));
+        assert!(ledger.pending_get("tr-m").is_some());
+        assert!(ledger.has_trade("tr-conf"));
+        assert!(!ledger.has_pending("tr-conf"));
+        assert!(ledger.has_trade("tr-legacy"));
+        assert!(!ledger.has_pending("tr-legacy"));
+        assert!(ledger.has_failed("tr-fail"));
+        assert!(!ledger.has_trade("tr-fail"));
+        assert!(!ledger.has_pending("tr-fail"));
+        assert!(ledger.has_failed("tr-first-fail"));
+        assert!(!ledger.has_trade("tr-first-fail"));
+        assert_eq!(ledger.len(), 2, "confirmed: tr-conf + tr-legacy");
+        assert_eq!(ledger.pending_len(), 1);
+        assert!(ledger
+            .verify_lifecycle_matches_wal(&facts, &statuses)
+            .is_ok());
+
+        // 重复重建幂等：无新增应用、状态不变
+        let applied2 = ledger
+            .rebuild_from_wal_with_lifecycle(&facts, &statuses)
+            .unwrap();
+        assert_eq!(applied2, 0);
+        assert_eq!(ledger.len(), 2);
+        assert_eq!(ledger.pending_len(), 1);
+        assert!(ledger
+            .verify_lifecycle_matches_wal(&facts, &statuses)
+            .is_ok());
+    }
+
+    #[test]
+    fn test_rebuild_from_wal_with_lifecycle_transitions_pending_to_confirmed_or_failed() {
+        let account = "acct-lc-rebuild2";
+        let f1 = lifecycle_wal_fact(account, "tr-pc", "cli-pc", 0.5, 10.0);
+        let f2 = lifecycle_wal_fact(account, "tr-pf", "cli-pf", 0.5, 5.0);
+        let facts = vec![f1.clone(), f2.clone()];
+        let mut statuses: HashMap<(String, String), TradeStatus> = HashMap::new();
+        statuses.insert(
+            (account.to_string(), "tr-pc".to_string()),
+            TradeStatus::Confirmed,
+        );
+        statuses.insert(
+            (account.to_string(), "tr-pf".to_string()),
+            TradeStatus::Failed,
+        );
+
+        let ledger = FillLedger::new();
+        let applied = ledger
+            .rebuild_from_wal_with_lifecycle(&facts, &statuses)
+            .unwrap();
+        assert_eq!(applied, 2);
+        assert_eq!(ledger.len(), 1);
+        assert!(ledger.has_trade("tr-pc"));
+        assert!(!ledger.has_pending("tr-pc"));
+        assert!(ledger.has_failed("tr-pf"));
+        assert!(!ledger.has_trade("tr-pf"));
+        assert_eq!(ledger.pending_len(), 0);
+        assert!(ledger
+            .verify_lifecycle_matches_wal(&facts, &statuses)
+            .is_ok());
+    }
+
+    #[test]
+    fn test_rebuild_from_wal_with_lifecycle_rejects_missing_fact_confirmed_and_matched() {
+        let account = "acct-lc-missing";
+        let fact = lifecycle_wal_fact(account, "tr-ok", "cli-ok", 0.5, 1.0);
+        let mut statuses: HashMap<(String, String), TradeStatus> = HashMap::new();
+        statuses.insert((account.to_string(), "tr-ok".to_string()), TradeStatus::Matched);
+        statuses.insert(
+            (account.to_string(), "tr-no-fact-c".to_string()),
+            TradeStatus::Confirmed,
+        );
+        let ledger = FillLedger::new();
+        let err = ledger
+            .rebuild_from_wal_with_lifecycle(&[fact.clone()], &statuses)
+            .unwrap_err();
+        assert!(
+            matches!(err, RecordError::Conflict { ref fields, .. } if fields.contains(&"lifecycle.fact")),
+            "{err}"
+        );
+        // fail-closed 在应用任何 fact 之前返回
+        assert_eq!(ledger.pending_len(), 0);
+        assert_eq!(ledger.len(), 0);
+
+        for status in [TradeStatus::Matched, TradeStatus::Confirmed] {
+            let mut st: HashMap<(String, String), TradeStatus> = HashMap::new();
+            st.insert((account.to_string(), "tr-no-fact".to_string()), status);
+            let err = FillLedger::new()
+                .rebuild_from_wal_with_lifecycle(&[], &st)
+                .unwrap_err();
+            assert!(
+                matches!(err, RecordError::Conflict { ref fields, .. } if fields.contains(&"lifecycle.fact")),
+                "{err}"
+            );
+            let err_verify = FillLedger::new()
+                .verify_lifecycle_matches_wal(&[], &st)
+                .unwrap_err();
+            assert!(err_verify.contains("缺少对应 WAL fact"), "{err_verify}");
+        }
+    }
+
+    #[test]
+    fn test_verify_lifecycle_matches_wal_detects_state_mismatches() {
+        let account = "acct-lc-verify";
+        let fm = lifecycle_wal_fact(account, "tr-vm", "cli-vm", 0.5, 1.0);
+        let fc = lifecycle_wal_fact(account, "tr-vc", "cli-vc", 0.5, 1.0);
+        let ff = lifecycle_wal_fact(account, "tr-vf", "cli-vf", 0.5, 1.0);
+        let facts = vec![fm.clone(), fc.clone(), ff.clone()];
+
+        let mut good: HashMap<(String, String), TradeStatus> = HashMap::new();
+        good.insert((account.to_string(), "tr-vm".to_string()), TradeStatus::Matched);
+        good.insert(
+            (account.to_string(), "tr-vc".to_string()),
+            TradeStatus::Confirmed,
+        );
+        good.insert(
+            (account.to_string(), "tr-vf".to_string()),
+            TradeStatus::Failed,
+        );
+        good.insert(
+            (account.to_string(), "tr-first-fail".to_string()),
+            TradeStatus::Failed,
+        );
+        let ledger = FillLedger::new();
+        ledger
+            .rebuild_from_wal_with_lifecycle(&facts, &good)
+            .unwrap();
+        assert!(ledger.verify_lifecycle_matches_wal(&facts, &good).is_ok());
+
+        // Matched fact 却期望 Confirmed
+        let mut expected_conf = good.clone();
+        expected_conf.insert(
+            (account.to_string(), "tr-vm".to_string()),
+            TradeStatus::Confirmed,
+        );
+        assert!(ledger
+            .verify_lifecycle_matches_wal(&facts, &expected_conf)
+            .is_err());
+
+        // Confirmed fact 却期望 Matched
+        let mut expected_matched = good.clone();
+        expected_matched.insert(
+            (account.to_string(), "tr-vc".to_string()),
+            TradeStatus::Matched,
+        );
+        assert!(ledger
+            .verify_lifecycle_matches_wal(&facts, &expected_matched)
+            .is_err());
+
+        // Failed fact 却期望 Confirmed / Matched
+        for wrong in [TradeStatus::Confirmed, TradeStatus::Matched] {
+            let mut expected = good.clone();
+            expected.insert((account.to_string(), "tr-vf".to_string()), wrong);
+            assert!(ledger
+                .verify_lifecycle_matches_wal(&facts, &expected)
+                .is_err());
+        }
+
+        // ledger 多出 expected 没有的 failed（first-seen failed）→ 不符
+        let mut without_first_fail = good.clone();
+        without_first_fail.remove(&(account.to_string(), "tr-first-fail".to_string()));
+        assert!(ledger
+            .verify_lifecycle_matches_wal(&facts, &without_first_fail)
+            .is_err());
+
+        // expected 含 failed 但 ledger 未登记 → 不符
+        let ledger_no_fail = FillLedger::new();
+        let mut st: HashMap<(String, String), TradeStatus> = HashMap::new();
+        st.insert((account.to_string(), "tr-never".to_string()), TradeStatus::Failed);
+        let err = ledger_no_fail
+            .verify_lifecycle_matches_wal(&[], &st)
+            .unwrap_err();
+        assert!(err.contains("tr-never"), "{err}");
     }
 }

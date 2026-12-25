@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::fast::state_sync::RemoteTrade;
+use crate::fast::trade_lifecycle::TradeStatus;
 
 pub const WAL_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_WAL_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -686,6 +687,404 @@ fn collect_archive_and_active_paths(base: &Path, max_archives: usize) -> Vec<Pat
 }
 
 // ============================================================================
+// Trade 生命周期 WAL（NEX-003 Pass 1B）
+// ============================================================================
+//
+// 独立于既有 `FillWal`（成交事实 `FillFact`）的独立文件/数据结构：
+// 只记录 Trade 状态跃迁事实（`account_id` / `trade_id` / `status`），不改变旧 WAL 的
+// 任何字段、canonical JSON、checksum、schema version 或重放逻辑。
+// 记录格式仍为单行 JSON + `\n`：`v` / `seq` / `sha256` / `payload`。
+
+/// 生命周期 WAL 记录 schema 版本（与成交事实 WAL 的 [`WAL_SCHEMA_VERSION`] 独立）。
+pub const LIFECYCLE_WAL_SCHEMA_VERSION: u32 = 1;
+
+/// 单条 Trade 生命周期事实（生命周期 WAL payload）。
+///
+/// `status` 经 [`TradeStatus`] 的 serde 表示固定序列化为大写三态字符串
+/// （`MATCHED` / `CONFIRMED` / `FAILED`），未知/非法字符串反序列化即失败。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TradeLifecycleFact {
+    pub account_id: String,
+    pub trade_id: String,
+    pub status: TradeStatus,
+}
+
+impl TradeLifecycleFact {
+    pub fn new(
+        account_id: impl Into<String>,
+        trade_id: impl Into<String>,
+        status: TradeStatus,
+    ) -> Self {
+        Self {
+            account_id: account_id.into(),
+            trade_id: trade_id.into(),
+            status,
+        }
+    }
+
+    /// 校验必填身份字段非空（trim 后非空）。
+    pub fn validate(&self) -> Result<(), String> {
+        if self.account_id.trim().is_empty() {
+            return Err("account_id 不能为空".into());
+        }
+        if self.trade_id.trim().is_empty() {
+            return Err("trade_id 不能为空".into());
+        }
+        Ok(())
+    }
+
+    /// 确定性 payload JSON（字段顺序由结构体定义固定）。
+    pub fn canonical_json(&self) -> Result<String, String> {
+        serde_json::to_string(self).map_err(|e| format!("序列化 TradeLifecycleFact 失败: {e}"))
+    }
+
+    pub fn payload_sha256(&self) -> Result<String, String> {
+        let json = self.canonical_json()?;
+        Ok(sha256_hex(json.as_bytes()))
+    }
+}
+
+/// 生命周期 WAL 单行记录。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LifecycleWalRecord {
+    pub v: u32,
+    pub seq: u64,
+    pub sha256: String,
+    pub payload: TradeLifecycleFact,
+}
+
+/// 生命周期 WAL 严格重放报告。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LifecycleWalReplayReport {
+    /// 按文件顺序的有效生命周期事实（每条记录一次跃迁）。
+    pub records: Vec<TradeLifecycleFact>,
+    pub total_records: usize,
+    pub last_seq: u64,
+    /// 每个 `(account_id, trade_id)` 的最新状态。
+    pub latest_statuses: HashMap<(String, String), TradeStatus>,
+}
+
+/// 判断一次生命周期观察是否应追加到 WAL。
+///
+/// - `Ok(true)`：合法新状态/合法跃迁，应追加；
+/// - `Ok(false)`：幂等忽略（同态重复，或 `CONFIRMED` 后迟到 `MATCHED`），不追加；
+/// - `Err(reason)`：矛盾跃迁（fail-closed，不追加、不覆盖旧事实）。
+fn lifecycle_transition_allows_append(
+    current: Option<TradeStatus>,
+    incoming: TradeStatus,
+) -> Result<bool, String> {
+    match current {
+        None => Ok(true),
+        Some(c) if c == incoming => Ok(false),
+        Some(TradeStatus::Matched)
+            if matches!(incoming, TradeStatus::Confirmed | TradeStatus::Failed) =>
+        {
+            Ok(true)
+        }
+        Some(TradeStatus::Confirmed) if incoming == TradeStatus::Matched => Ok(false),
+        Some(c) => Err(format!("状态跃迁冲突: {c} -> {incoming}")),
+    }
+}
+
+/// 严格校验并重放单个生命周期 WAL 文件。
+///
+/// 校验项：UTF-8、末尾 `\n`、JSON 结构、未知版本、`seq` 从 1 连续递增、payload 身份非空、
+/// SHA-256 校验和、状态跃迁合法性。任何损坏/截断/校验和错误/矛盾或不应写入的重复记录
+/// 均 fail-closed 返回 `Err`。
+pub fn replay_lifecycle_wal(
+    path: impl AsRef<Path>,
+) -> Result<LifecycleWalReplayReport, WalReplayError> {
+    let path = path.as_ref();
+    let mut report = LifecycleWalReplayReport::default();
+    if !path.exists() {
+        return Ok(report);
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|mut f| f.read_to_end(&mut bytes))
+        .map_err(|e| WalReplayError::Io(format!("{}: {e}", path.display())))?;
+    if bytes.is_empty() {
+        return Ok(report);
+    }
+    if *bytes.last().unwrap() != b'\n' {
+        let line_count = bytes.iter().filter(|&&b| b == b'\n').count() + 1;
+        return Err(WalReplayError::TruncatedRecord {
+            line: line_count,
+            reason: "文件末尾缺少换行符（疑似半条写入/截断）".into(),
+        });
+    }
+    let content = String::from_utf8(bytes).map_err(|e| WalReplayError::CorruptRecord {
+        line: 1,
+        reason: format!("非合法 UTF-8: {e}"),
+    })?;
+
+    let mut expected_seq: u64 = 1;
+    // 当前状态对应的最近记录 seq（用于冲突报告）。
+    let mut status_seq: HashMap<(String, String), u64> = HashMap::new();
+
+    for (idx, raw_line) in content.split('\n').enumerate() {
+        let line_no = idx + 1;
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.is_empty() {
+            continue;
+        }
+        let rec: LifecycleWalRecord =
+            serde_json::from_str(line).map_err(|e| WalReplayError::CorruptRecord {
+                line: line_no,
+                reason: format!("JSON 解析失败: {e}"),
+            })?;
+
+        if rec.v != LIFECYCLE_WAL_SCHEMA_VERSION {
+            return Err(WalReplayError::CorruptRecord {
+                line: line_no,
+                reason: format!("不支持的生命周期 WAL 版本: {}", rec.v),
+            });
+        }
+        if rec.seq != expected_seq {
+            return Err(WalReplayError::CorruptRecord {
+                line: line_no,
+                reason: format!("seq 不连续: 期望 {expected_seq}，实际 {}", rec.seq),
+            });
+        }
+        rec.payload
+            .validate()
+            .map_err(|e| WalReplayError::CorruptRecord {
+                line: line_no,
+                reason: e,
+            })?;
+
+        let computed =
+            rec.payload
+                .payload_sha256()
+                .map_err(|e| WalReplayError::CorruptRecord {
+                    line: line_no,
+                    reason: e,
+                })?;
+        if computed != rec.sha256 {
+            return Err(WalReplayError::ChecksumMismatch {
+                line: line_no,
+                expected: rec.sha256,
+                actual: computed,
+            });
+        }
+
+        let key = (
+            rec.payload.account_id.clone(),
+            rec.payload.trade_id.clone(),
+        );
+        let current = report.latest_statuses.get(&key).copied();
+        match lifecycle_transition_allows_append(current, rec.payload.status) {
+            Ok(true) => {
+                report
+                    .latest_statuses
+                    .insert(key.clone(), rec.payload.status);
+                status_seq.insert(key, rec.seq);
+            }
+            Ok(false) => {
+                let first_seq = status_seq.get(&key).copied().unwrap_or(rec.seq);
+                return Err(WalReplayError::ConflictingDuplicate {
+                    trade_id: rec.payload.trade_id.clone(),
+                    first_seq,
+                    conflicting_seq: rec.seq,
+                    reason: format!(
+                        "生命周期 WAL 不应包含幂等忽略记录（{} -> {}）",
+                        current
+                            .map(|s| s.as_str())
+                            .unwrap_or("NONE"),
+                        rec.payload.status
+                    ),
+                });
+            }
+            Err(reason) => {
+                let first_seq = status_seq.get(&key).copied().unwrap_or(rec.seq);
+                return Err(WalReplayError::ConflictingDuplicate {
+                    trade_id: rec.payload.trade_id.clone(),
+                    first_seq,
+                    conflicting_seq: rec.seq,
+                    reason,
+                });
+            }
+        }
+
+        expected_seq += 1;
+        report.total_records += 1;
+        report.last_seq = rec.seq;
+        report.records.push(rec.payload);
+    }
+
+    Ok(report)
+}
+
+/// 独立 Trade 生命周期 WAL 写入器（NEX-003 Pass 1B）。
+///
+/// 只追加合法状态跃迁；同态重复与 `CONFIRMED` 后迟到 `MATCHED` 返回 `Ok(0)` 不写行；
+/// 矛盾跃迁返回 [`WalAppendError::Conflict`]。`fsync` / 写入失败回滚文件长度、不递增 seq。
+pub struct TradeLifecycleWal {
+    path: PathBuf,
+    inner: Mutex<LifecycleWalInner>,
+}
+
+struct LifecycleWalInner {
+    file: File,
+    next_seq: u64,
+    policy: SyncPolicy,
+    /// 已持久化状态索引：`(account_id, trade_id) -> 最新 TradeStatus`。
+    index: HashMap<(String, String), TradeStatus>,
+}
+
+impl TradeLifecycleWal {
+    pub fn open(path: impl Into<PathBuf>) -> Result<Self, String> {
+        let path = path.into();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("创建生命周期 WAL 目录失败 {}: {e}", parent.display()))?;
+            }
+        }
+        let report = replay_lifecycle_wal(&path)
+            .map_err(|e| format!("生命周期 WAL 启动校验失败: {e}"))?;
+
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|e| format!("打开生命周期 WAL 文件失败 {}: {e}", path.display()))?;
+        file.seek(SeekFrom::End(0))
+            .map_err(|e| format!("定位生命周期 WAL 文件末尾失败 {}: {e}", path.display()))?;
+
+        let index = report
+            .records
+            .iter()
+            .map(|f| {
+                (
+                    (f.account_id.clone(), f.trade_id.clone()),
+                    f.status,
+                )
+            })
+            .collect();
+
+        Ok(Self {
+            path,
+            inner: Mutex::new(LifecycleWalInner {
+                file,
+                next_seq: report.last_seq + 1,
+                policy: SyncPolicy::Os,
+                index,
+            }),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn set_sync_policy(&self, policy: SyncPolicy) {
+        self.inner.lock().unwrap().policy = policy;
+    }
+
+    /// 查询已持久化索引中的最新状态（只读内存索引，不读盘）。
+    pub fn latest_status(&self, account_id: &str, trade_id: &str) -> Option<TradeStatus> {
+        self.inner
+            .lock()
+            .unwrap()
+            .index
+            .get(&(account_id.to_string(), trade_id.to_string()))
+            .copied()
+    }
+
+    /// 追加一条生命周期事件并 `fsync`。
+    ///
+    /// 返回新记录的 `seq`；幂等忽略（同态重复 / `CONFIRMED` 后迟到 `MATCHED`）返回 `Ok(0)`。
+    /// 校验失败、矛盾跃迁、写入失败或 `fsync` 失败均返回 `Err`，且不污染文件/seq/索引。
+    pub fn append_event(&self, fact: &TradeLifecycleFact) -> Result<u64, WalAppendError> {
+        fact.validate().map_err(WalAppendError::Validation)?;
+        let sha256 = fact
+            .payload_sha256()
+            .map_err(WalAppendError::Validation)?;
+
+        let mut guard = self.inner.lock().unwrap();
+        let key = (fact.account_id.clone(), fact.trade_id.clone());
+        match lifecycle_transition_allows_append(guard.index.get(&key).copied(), fact.status) {
+            Ok(true) => {}
+            Ok(false) => return Ok(0),
+            Err(reason) => {
+                return Err(WalAppendError::Conflict(format!(
+                    "trade_id={} {reason}",
+                    fact.trade_id
+                )));
+            }
+        }
+
+        let seq = guard.next_seq;
+        let rec = LifecycleWalRecord {
+            v: LIFECYCLE_WAL_SCHEMA_VERSION,
+            seq,
+            sha256,
+            payload: fact.clone(),
+        };
+        let mut encoded = serde_json::to_vec(&rec)
+            .map_err(|e| WalAppendError::Validation(format!("序列化生命周期记录失败: {e}")))?;
+        encoded.push(b'\n');
+
+        let start_len = guard
+            .file
+            .metadata()
+            .map_err(|e| WalAppendError::Io(format!("读取生命周期 WAL 元数据失败: {e}")))?
+            .len();
+
+        if guard.policy == SyncPolicy::FailDiskFullOnce {
+            guard.policy = SyncPolicy::Os;
+            return Err(WalAppendError::DiskFull("模拟磁盘空间不足".into()));
+        }
+
+        guard
+            .file
+            .seek(SeekFrom::Start(start_len))
+            .map_err(|e| WalAppendError::Io(format!("定位生命周期 WAL 写入偏移失败: {e}")))?;
+
+        if let Err(e) = guard
+            .file
+            .write_all(&encoded)
+            .and_then(|_| guard.file.flush())
+        {
+            let _ = guard.file.set_len(start_len);
+            let _ = guard.file.seek(SeekFrom::Start(start_len));
+            return Err(WalAppendError::Io(format!("写入生命周期 WAL 失败: {e}")));
+        }
+
+        let sync_res = match guard.policy {
+            SyncPolicy::Os => guard.file.sync_all().map_err(|e| e.to_string()),
+            SyncPolicy::FailFsyncOnce => {
+                guard.policy = SyncPolicy::Os;
+                Err("模拟单次 fsync 失败".into())
+            }
+            SyncPolicy::FailFsyncAlways => Err("模拟持续 fsync 失败".into()),
+            SyncPolicy::FailDiskFullOnce => unreachable!(),
+        };
+
+        if let Err(reason) = sync_res {
+            guard.file.set_len(start_len).map_err(|e| {
+                WalAppendError::Io(format!("fsync 失败且回滚生命周期 WAL 长度失败: {e}"))
+            })?;
+            let _ = guard.file.seek(SeekFrom::Start(start_len));
+            return Err(WalAppendError::FsyncFailed(reason));
+        }
+
+        guard.index.insert(key, fact.status);
+        guard.next_seq += 1;
+        Ok(seq)
+    }
+
+    /// 严格重放当前生命周期 WAL 文件（持锁，与追加互斥）。
+    pub fn replay_all(&self) -> Result<LifecycleWalReplayReport, WalReplayError> {
+        let _guard = self.inner.lock().unwrap();
+        replay_lifecycle_wal(&self.path)
+    }
+}
+
+// ============================================================================
 // 摄取完整性判定（WAL 水位 vs 交易所对账）
 // ============================================================================
 
@@ -1001,6 +1400,8 @@ mod tests {
             price: serde_json::json!("0.5"),
             size: serde_json::json!("10.0"),
             asset_id: "tok-1".into(),
+            // NEX-003 Stage 2A：RemoteTrade 新增 status 字段（测试构造最小适配）。
+            status: "MATCHED".into(),
         }];
         assert!(
             reconcile_token_completeness("default", "tok-1", &rep, Ok(&remote_ok), true)
@@ -1016,6 +1417,8 @@ mod tests {
             price: serde_json::json!("0.5"),
             size: serde_json::json!("5.0"),
             asset_id: "tok-1".into(),
+            // NEX-003 Stage 2A：RemoteTrade 新增 status 字段（测试构造最小适配）。
+            status: "MATCHED".into(),
         });
         assert!(matches!(
             reconcile_token_completeness("default", "tok-1", &rep, Ok(&remote_gap), true),
@@ -1030,5 +1433,474 @@ mod tests {
             reconcile_token_completeness("default", "tok-1", &rep, Ok(&remote_ok), false),
             IngestCompleteness::Unknown { .. }
         ));
+    }
+
+    // ── NEX-003 Pass 1B：独立 Trade 生命周期 WAL ──
+
+    fn lc(account: &str, trade: &str, status: TradeStatus) -> TradeLifecycleFact {
+        TradeLifecycleFact::new(account, trade, status)
+    }
+
+    fn encode_lifecycle_line(seq: u64, fact: &TradeLifecycleFact) -> String {
+        let rec = LifecycleWalRecord {
+            v: LIFECYCLE_WAL_SCHEMA_VERSION,
+            seq,
+            sha256: fact.payload_sha256().unwrap(),
+            payload: fact.clone(),
+        };
+        format!("{}\n", serde_json::to_string(&rec).unwrap())
+    }
+
+    #[test]
+    fn test_lifecycle_wal_append_and_replay_transitions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trade_lifecycle.wal");
+        let wal = TradeLifecycleWal::open(&path).unwrap();
+        assert_eq!(wal.path(), path.as_path());
+
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-1", TradeStatus::Matched)).unwrap(),
+            1
+        );
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-1", TradeStatus::Confirmed)).unwrap(),
+            2
+        );
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-2", TradeStatus::Matched)).unwrap(),
+            3
+        );
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-2", TradeStatus::Failed)).unwrap(),
+            4
+        );
+        // 首次直接见 CONFIRMED / FAILED
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-3", TradeStatus::Confirmed)).unwrap(),
+            5
+        );
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-4", TradeStatus::Failed)).unwrap(),
+            6
+        );
+
+        let rep = wal.replay_all().unwrap();
+        assert_eq!(rep.total_records, 6);
+        assert_eq!(rep.records.len(), 6);
+        assert_eq!(rep.last_seq, 6);
+        let observed: Vec<(&str, TradeStatus)> = rep
+            .records
+            .iter()
+            .map(|r| (r.trade_id.as_str(), r.status))
+            .collect();
+        assert_eq!(
+            observed,
+            vec![
+                ("tr-1", TradeStatus::Matched),
+                ("tr-1", TradeStatus::Confirmed),
+                ("tr-2", TradeStatus::Matched),
+                ("tr-2", TradeStatus::Failed),
+                ("tr-3", TradeStatus::Confirmed),
+                ("tr-4", TradeStatus::Failed),
+            ]
+        );
+        let latest = |t: &str| rep.latest_statuses.get(&("acc".to_string(), t.to_string())).copied();
+        assert_eq!(latest("tr-1"), Some(TradeStatus::Confirmed));
+        assert_eq!(latest("tr-2"), Some(TradeStatus::Failed));
+        assert_eq!(latest("tr-3"), Some(TradeStatus::Confirmed));
+        assert_eq!(latest("tr-4"), Some(TradeStatus::Failed));
+        assert_eq!(rep.latest_statuses.len(), 4);
+        assert_eq!(wal.latest_status("acc", "tr-1"), Some(TradeStatus::Confirmed));
+        assert_eq!(wal.latest_status("acc", "missing"), None);
+
+        // 落盘格式：单行 JSON + `\n`，含 v/seq/sha256/payload，status 为大写三态字符串
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(content.matches('\n').count(), 6);
+        let first_line = content.lines().next().unwrap();
+        let v: serde_json::Value = serde_json::from_str(first_line).unwrap();
+        assert_eq!(v["v"].as_u64(), Some(LIFECYCLE_WAL_SCHEMA_VERSION as u64));
+        assert_eq!(v["seq"].as_u64(), Some(1));
+        assert_eq!(v["payload"]["account_id"], "acc");
+        assert_eq!(v["payload"]["trade_id"], "tr-1");
+        assert_eq!(v["payload"]["status"], "MATCHED");
+        assert_eq!(
+            v["sha256"].as_str().unwrap(),
+            lc("acc", "tr-1", TradeStatus::Matched).payload_sha256().unwrap()
+        );
+
+        // 重新 open：索引恢复，seq 连续接续
+        let reopened = TradeLifecycleWal::open(&path).unwrap();
+        assert_eq!(
+            reopened.latest_status("acc", "tr-2"),
+            Some(TradeStatus::Failed)
+        );
+        assert_eq!(
+            reopened.append_event(&lc("acc", "tr-5", TradeStatus::Matched)).unwrap(),
+            7
+        );
+    }
+
+    #[test]
+    fn test_lifecycle_wal_duplicate_and_late_matched_no_new_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lifecycle_dup.wal");
+        let wal = TradeLifecycleWal::open(&path).unwrap();
+
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-1", TradeStatus::Matched)).unwrap(),
+            1
+        );
+        let len_after_first = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-1", TradeStatus::Matched)).unwrap(),
+            0
+        );
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), len_after_first);
+
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-1", TradeStatus::Confirmed)).unwrap(),
+            2
+        );
+        let len_after_confirm = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-1", TradeStatus::Confirmed)).unwrap(),
+            0
+        );
+        // CONFIRMED 后迟到 MATCHED：幂等忽略，不写行
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-1", TradeStatus::Matched)).unwrap(),
+            0
+        );
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), len_after_confirm);
+
+        // 首次直接 CONFIRMED 后迟到 MATCHED 同样不写
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-2", TradeStatus::Confirmed)).unwrap(),
+            3
+        );
+        let len_after_direct = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-2", TradeStatus::Matched)).unwrap(),
+            0
+        );
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), len_after_direct);
+
+        // 首次 FAILED 同态重复
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-3", TradeStatus::Failed)).unwrap(),
+            4
+        );
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-3", TradeStatus::Failed)).unwrap(),
+            0
+        );
+
+        let rep = wal.replay_all().unwrap();
+        assert_eq!(rep.total_records, 4);
+        assert_eq!(rep.last_seq, 4);
+        let latest = |t: &str| rep.latest_statuses.get(&("acc".to_string(), t.to_string())).copied();
+        assert_eq!(latest("tr-1"), Some(TradeStatus::Confirmed));
+        assert_eq!(latest("tr-2"), Some(TradeStatus::Confirmed));
+        assert_eq!(latest("tr-3"), Some(TradeStatus::Failed));
+        assert_eq!(std::fs::read_to_string(&path).unwrap().matches('\n').count(), 4);
+
+        // 幂等调用不推进 seq
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-4", TradeStatus::Matched)).unwrap(),
+            5
+        );
+    }
+
+    #[test]
+    fn test_lifecycle_wal_conflict_errors_without_polluting_file_or_seq() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lifecycle_conflict.wal");
+        let wal = TradeLifecycleWal::open(&path).unwrap();
+
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-1", TradeStatus::Matched)).unwrap(),
+            1
+        );
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-1", TradeStatus::Confirmed)).unwrap(),
+            2
+        );
+        let len_before = std::fs::metadata(&path).unwrap().len();
+
+        // CONFIRMED -> FAILED 矛盾跃迁
+        let err = wal
+            .append_event(&lc("acc", "tr-1", TradeStatus::Failed))
+            .unwrap_err();
+        assert!(
+            matches!(err, WalAppendError::Conflict(ref m) if m.contains("tr-1")),
+            "err={err:?}"
+        );
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), len_before);
+        assert_eq!(wal.latest_status("acc", "tr-1"), Some(TradeStatus::Confirmed));
+        assert_eq!(std::fs::read_to_string(&path).unwrap().matches('\n').count(), 2);
+
+        // FAILED -> MATCHED / CONFIRMED 矛盾跃迁
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-2", TradeStatus::Failed)).unwrap(),
+            3
+        );
+        let len_after_failed = std::fs::metadata(&path).unwrap().len();
+        assert!(matches!(
+            wal.append_event(&lc("acc", "tr-2", TradeStatus::Matched)),
+            Err(WalAppendError::Conflict(_))
+        ));
+        assert!(matches!(
+            wal.append_event(&lc("acc", "tr-2", TradeStatus::Confirmed)),
+            Err(WalAppendError::Conflict(_))
+        ));
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), len_after_failed);
+        assert_eq!(wal.latest_status("acc", "tr-2"), Some(TradeStatus::Failed));
+
+        // 首次 CONFIRMED 后 FAILED 矛盾
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-3", TradeStatus::Confirmed)).unwrap(),
+            4
+        );
+        assert!(matches!(
+            wal.append_event(&lc("acc", "tr-3", TradeStatus::Failed)),
+            Err(WalAppendError::Conflict(_))
+        ));
+
+        // 校验失败（空 account/trade）不写、不推进
+        let len_before_validation = std::fs::metadata(&path).unwrap().len();
+        assert!(matches!(
+            wal.append_event(&lc("", "tr-x", TradeStatus::Matched)),
+            Err(WalAppendError::Validation(_))
+        ));
+        assert!(matches!(
+            wal.append_event(&lc("acc", "   ", TradeStatus::Matched)),
+            Err(WalAppendError::Validation(_))
+        ));
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), len_before_validation);
+        assert_eq!(wal.latest_status("", "tr-x"), None);
+
+        let seq = wal
+            .append_event(&lc("acc", "tr-5", TradeStatus::Matched))
+            .unwrap();
+        assert_eq!(seq, 5, "错误调用不得推进 seq");
+        let rep = wal.replay_all().unwrap();
+        assert_eq!(rep.total_records, 5);
+        assert_eq!(rep.last_seq, 5);
+        let latest = |t: &str| rep.latest_statuses.get(&("acc".to_string(), t.to_string())).copied();
+        assert_eq!(latest("tr-1"), Some(TradeStatus::Confirmed));
+        assert_eq!(latest("tr-2"), Some(TradeStatus::Failed));
+        assert_eq!(latest("tr-3"), Some(TradeStatus::Confirmed));
+    }
+
+    #[test]
+    fn test_lifecycle_wal_replay_rejects_tampering_and_bad_sequences() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lifecycle_good.wal");
+        let wal = TradeLifecycleWal::open(&path).unwrap();
+        wal.append_event(&lc("acc", "tr-1", TradeStatus::Matched))
+            .unwrap();
+        wal.append_event(&lc("acc", "tr-1", TradeStatus::Confirmed))
+            .unwrap();
+        drop(wal);
+        let good = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(good.lines().count(), 2);
+
+        let write_case = |name: &str, content: &[u8]| -> PathBuf {
+            let p = dir.path().join(name);
+            std::fs::write(&p, content).unwrap();
+            p
+        };
+
+        // checksum 不匹配：篡改 payload.status 但保留旧 sha256
+        let tampered = good.replace("\"status\":\"CONFIRMED\"", "\"status\":\"FAILED\"");
+        assert_ne!(tampered, good);
+        let p = write_case("bad_checksum.wal", tampered.as_bytes());
+        assert!(matches!(
+            replay_lifecycle_wal(&p),
+            Err(WalReplayError::ChecksumMismatch { line: 2, .. })
+        ));
+
+        // 截断：缺少末尾换行
+        let mut truncated = good.clone().into_bytes();
+        truncated.pop();
+        let p = write_case("truncated.wal", &truncated);
+        assert!(matches!(
+            replay_lifecycle_wal(&p),
+            Err(WalReplayError::TruncatedRecord { line: 2, .. })
+        ));
+
+        // 非 UTF-8
+        let p = write_case("bad_utf8.wal", &[0xff, 0xfe, b'\n']);
+        assert!(matches!(
+            replay_lifecycle_wal(&p),
+            Err(WalReplayError::CorruptRecord { line: 1, .. })
+        ));
+
+        // seq 不连续（首行 seq 1 -> 2）
+        let bad_seq = good.replacen("\"seq\":1", "\"seq\":2", 1);
+        assert_ne!(bad_seq, good);
+        let p = write_case("bad_seq.wal", bad_seq.as_bytes());
+        match replay_lifecycle_wal(&p) {
+            Err(WalReplayError::CorruptRecord { line: 1, reason }) => {
+                assert!(reason.contains("seq"), "reason={reason}")
+            }
+            other => panic!("期望 seq 不连续 CorruptRecord，实际 {other:?}"),
+        }
+
+        // 未知版本（v 1 -> 99）
+        let bad_version = good.replacen("\"v\":1", "\"v\":99", 1);
+        assert_ne!(bad_version, good);
+        let p = write_case("bad_version.wal", bad_version.as_bytes());
+        match replay_lifecycle_wal(&p) {
+            Err(WalReplayError::CorruptRecord { line: 1, reason }) => {
+                assert!(reason.contains("版本"), "reason={reason}")
+            }
+            other => panic!("期望未知版本 CorruptRecord，实际 {other:?}"),
+        }
+
+        // 未知 status（MINED）→ 反序列化失败
+        let bad_status = good.replace("\"status\":\"MATCHED\"", "\"status\":\"MINED\"");
+        assert_ne!(bad_status, good);
+        let p = write_case("bad_status.wal", bad_status.as_bytes());
+        assert!(matches!(
+            replay_lifecycle_wal(&p),
+            Err(WalReplayError::CorruptRecord { line: 1, .. })
+        ));
+
+        // 打开已损坏文件必须 fail-closed
+        let p = write_case("open_bad_checksum.wal", tampered.as_bytes());
+        assert!(TradeLifecycleWal::open(&p).is_err());
+    }
+
+    #[test]
+    fn test_lifecycle_wal_replay_rejects_conflicting_and_duplicate_records() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 矛盾跃迁：MATCHED -> CONFIRMED -> FAILED（checksum/seq 全部合法）
+        let conflicting = format!(
+            "{}{}{}",
+            encode_lifecycle_line(1, &lc("acc", "tr-1", TradeStatus::Matched)),
+            encode_lifecycle_line(2, &lc("acc", "tr-1", TradeStatus::Confirmed)),
+            encode_lifecycle_line(3, &lc("acc", "tr-1", TradeStatus::Failed)),
+        );
+        let p = dir.path().join("conflict.wal");
+        std::fs::write(&p, conflicting).unwrap();
+        match replay_lifecycle_wal(&p) {
+            Err(WalReplayError::ConflictingDuplicate {
+                trade_id,
+                first_seq,
+                conflicting_seq,
+                reason,
+            }) => {
+                assert_eq!(trade_id, "tr-1");
+                assert_eq!(first_seq, 2);
+                assert_eq!(conflicting_seq, 3);
+                assert!(
+                    reason.contains("CONFIRMED") && reason.contains("FAILED"),
+                    "reason={reason}"
+                );
+            }
+            other => panic!("期望 ConflictingDuplicate，实际 {other:?}"),
+        }
+
+        // 同态重复行：MATCHED -> CONFIRMED -> CONFIRMED
+        let duplicate = format!(
+            "{}{}{}",
+            encode_lifecycle_line(1, &lc("acc", "tr-1", TradeStatus::Matched)),
+            encode_lifecycle_line(2, &lc("acc", "tr-1", TradeStatus::Confirmed)),
+            encode_lifecycle_line(3, &lc("acc", "tr-1", TradeStatus::Confirmed)),
+        );
+        let p = dir.path().join("duplicate.wal");
+        std::fs::write(&p, duplicate).unwrap();
+        assert!(matches!(
+            replay_lifecycle_wal(&p),
+            Err(WalReplayError::ConflictingDuplicate {
+                conflicting_seq: 3,
+                ..
+            })
+        ));
+
+        // CONFIRMED 后迟到 MATCHED 也不应出现在持久 WAL 中
+        let late = format!(
+            "{}{}",
+            encode_lifecycle_line(1, &lc("acc", "tr-1", TradeStatus::Confirmed)),
+            encode_lifecycle_line(2, &lc("acc", "tr-1", TradeStatus::Matched)),
+        );
+        let p = dir.path().join("late.wal");
+        std::fs::write(&p, late).unwrap();
+        assert!(matches!(
+            replay_lifecycle_wal(&p),
+            Err(WalReplayError::ConflictingDuplicate {
+                conflicting_seq: 2,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn test_lifecycle_wal_failure_rolls_back_without_polluting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lifecycle_fail.wal");
+        let wal = TradeLifecycleWal::open(&path).unwrap();
+
+        // fsync 单次失败：回滚文件长度、不递增 seq、不更新索引
+        wal.set_sync_policy(SyncPolicy::FailFsyncOnce);
+        let err = wal
+            .append_event(&lc("acc", "tr-1", TradeStatus::Matched))
+            .unwrap_err();
+        assert!(matches!(err, WalAppendError::FsyncFailed(_)), "err={err:?}");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        assert_eq!(wal.latest_status("acc", "tr-1"), None);
+        assert_eq!(wal.replay_all().unwrap().total_records, 0);
+
+        // 策略已恢复 Os：重试同笔得到 seq=1
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-1", TradeStatus::Matched)).unwrap(),
+            1
+        );
+        let len_one = std::fs::metadata(&path).unwrap().len();
+
+        // 磁盘满（模拟）：不写入、不推进 seq
+        wal.set_sync_policy(SyncPolicy::FailDiskFullOnce);
+        let err = wal
+            .append_event(&lc("acc", "tr-1", TradeStatus::Confirmed))
+            .unwrap_err();
+        assert!(matches!(err, WalAppendError::DiskFull(_)), "err={err:?}");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), len_one);
+        assert_eq!(wal.latest_status("acc", "tr-1"), Some(TradeStatus::Matched));
+        let rep = wal.replay_all().unwrap();
+        assert_eq!(rep.total_records, 1);
+        assert_eq!(rep.last_seq, 1);
+
+        // FailFsyncAlways：已有记录场景写失败回滚到 len_one，不污染
+        wal.set_sync_policy(SyncPolicy::FailFsyncAlways);
+        let err = wal
+            .append_event(&lc("acc", "tr-1", TradeStatus::Confirmed))
+            .unwrap_err();
+        assert!(matches!(err, WalAppendError::FsyncFailed(_)), "err={err:?}");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), len_one);
+        let rep = wal.replay_all().unwrap();
+        assert_eq!(rep.total_records, 1);
+        assert_eq!(rep.last_seq, 1);
+        assert_eq!(
+            rep.latest_statuses
+                .get(&("acc".to_string(), "tr-1".to_string())),
+            Some(&TradeStatus::Matched)
+        );
+
+        // 恢复 Os 后可正常追加 Confirmed，seq 必须接着 2
+        wal.set_sync_policy(SyncPolicy::Os);
+        assert_eq!(
+            wal.append_event(&lc("acc", "tr-1", TradeStatus::Confirmed)).unwrap(),
+            2
+        );
+        let rep = wal.replay_all().unwrap();
+        assert_eq!(rep.total_records, 2);
+        assert_eq!(rep.last_seq, 2);
+        assert_eq!(
+            rep.latest_statuses
+                .get(&("acc".to_string(), "tr-1".to_string())),
+            Some(&TradeStatus::Confirmed)
+        );
     }
 }

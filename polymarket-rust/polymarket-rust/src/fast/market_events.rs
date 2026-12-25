@@ -21,10 +21,11 @@
 
 use crate::clob::auth::{create_l2_headers, L2HeaderArgs};
 use crate::fast::state_sync::{PaginatedResponse, MAX_PAGINATION_PAGES};
+use crate::fast::trade_lifecycle::{parse_trade_status, BoundedTradeStateMap, TradeStatus};
 use crate::types::clob_types::{ApiKeyCreds, OrderBookSummary};
 use ethers::signers::LocalWallet;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 use std::time::Duration;
@@ -38,33 +39,9 @@ pub const DEFAULT_POLL_INTERVAL_TRADE: Duration = Duration::from_secs(2);
 pub const DEFAULT_POLL_INTERVAL_ORDER: Duration = Duration::from_secs(5);
 pub const DEFAULT_POLL_INTERVAL_BOOK: Duration = Duration::from_secs(1);
 pub const EVENT_CHANNEL_CAPACITY: usize = 256;
-pub const MAX_KNOWN_TRADE_IDS_PER_TOKEN: usize = 4096;
-
-/// 每个 token 的有界已知成交 ID 集合（FIFO 淘汰最老项，避免 >500 时 `clear()` 清空全部近期去重记忆）。
-#[derive(Debug, Default)]
-struct BoundedTradeIdSet {
-    order: VecDeque<String>,
-    set: HashSet<String>,
-}
-
-impl BoundedTradeIdSet {
-    fn contains(&self, id: &str) -> bool {
-        self.set.contains(id)
-    }
-
-    fn insert(&mut self, id: String) {
-        if id.is_empty() || self.set.contains(&id) {
-            return;
-        }
-        while self.order.len() >= MAX_KNOWN_TRADE_IDS_PER_TOKEN {
-            if let Some(oldest) = self.order.pop_front() {
-                self.set.remove(&oldest);
-            }
-        }
-        self.set.insert(id.clone());
-        self.order.push_back(id);
-    }
-}
+/// 每个 token 有界保存的已知 trade 状态数上限（NEX-003：定义在 [`crate::fast::trade_lifecycle`]，
+/// 此处重导出保持既有公共路径 `market_events::MAX_KNOWN_TRADE_IDS_PER_TOKEN` 不变）。
+pub use crate::fast::trade_lifecycle::MAX_KNOWN_TRADE_IDS_PER_TOKEN;
 
 fn encode_query_component(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -136,7 +113,7 @@ pub struct TradeEvent {
     pub trader_side: String,
     /// 归属方地址（owner）
     pub owner: String,
-    /// 成交状态（MATCHED / MINED 等）
+    /// 成交状态（NEX-003：已规范化为 `MATCHED` / `CONFIRMED` / `FAILED`）
     pub status: String,
 }
 
@@ -221,7 +198,7 @@ struct TradeApiResponse {
     #[serde(default)]
     #[serde(rename = "makerOrders")]
     maker_orders: Vec<MakerOrderRef>,
-    /// 成交状态（MATCHED / MINED 等）
+    /// 成交状态（MATCHED / CONFIRMED / FAILED；缺失/空/未知由 `poll_trades` fail-closed）
     #[serde(default)]
     status: String,
     #[serde(default)]
@@ -285,8 +262,9 @@ pub struct MarketEventPoller {
     host: String,
     /// 事件广播通道
     tx: broadcast::Sender<MarketEvent>,
-    /// 上次轮询的快照（用于去重，FIFO 有界保留近期 ID）
-    last_trade_ids: RwLock<HashMap<String, BoundedTradeIdSet>>,
+    /// 上次轮询的成交状态（NEX-003：按 token 的 `trade_id -> TradeStatus` 有界 FIFO 状态表，
+    /// 用于 `(trade_id, status)` 复合键去重与生命周期跃迁）
+    last_trade_states: RwLock<HashMap<String, BoundedTradeStateMap>>,
     last_order_snapshot: RwLock<HashMap<String, Vec<OpenOrderSnapshot>>>,
     /// 轮询统计
     poll_count: AtomicU64,
@@ -314,7 +292,7 @@ impl MarketEventPoller {
             client,
             host: host.to_string(),
             tx,
-            last_trade_ids: RwLock::new(HashMap::new()),
+            last_trade_states: RwLock::new(HashMap::new()),
             last_order_snapshot: RwLock::new(HashMap::new()),
             poll_count: AtomicU64::new(0),
             event_count: AtomicU64::new(0),
@@ -348,12 +326,15 @@ impl MarketEventPoller {
     /// 1. 兼容 `PaginatedResponse<TradeApiResponse>` 包装对象与顶层数组两种响应形态；
     /// 2. 支持 `next_cursor` 游标分页（URL 编码），检测游标停滞/循环与页数超限并 fail-closed；
     /// 3. 任意中间分页 HTTP/解析失败立即返回 `Err`（不由前序成功页静默掩盖）；
-    /// 4. 跨分页与近期历史使用有界 FIFO 集合去重，消除 `> 500` 直接 `clear()` 造成的去重失忆。
+    /// 4. 跨分页与近期历史使用按 token 的有界 FIFO 状态表 [`BoundedTradeStateMap`] 对
+    ///    `(trade_id, status)` 复合键去重并驱动生命周期跃迁（NEX-003），消除 `> 500`
+    ///    直接 `clear()` 造成的去重失忆；同轮分页同态重复跳过、同 trade 不同状态都保留处理；
+    /// 5. 状态解析失败（空 / `MINED` / 小写 / 未知）或矛盾跃迁（如 `CONFIRMED → FAILED`）
+    ///    一律 fail-closed 返回 `Err`：本轮不提交任何持久状态变更，也不返回部分事件。
     pub async fn poll_trades(&self, token_id: &str) -> Result<Vec<TradeEvent>, String> {
         let mut raw_trades: Vec<TradeApiResponse> = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen_cursors: HashSet<String> = HashSet::new();
-        let mut poll_seen_ids: HashSet<String> = HashSet::new();
         let mut finished = false;
 
         for _ in 0..MAX_PAGINATION_PAGES {
@@ -391,14 +372,9 @@ impl MarketEventPoller {
 
             let text = resp.text().await.map_err(|e| e.to_string())?;
             let (page_trades, next_cursor) = parse_trades_page(&text)?;
-            for t in page_trades {
-                let trimmed_id = t.id.trim();
-                if !trimmed_id.is_empty() && !poll_seen_ids.insert(trimmed_id.to_string()) {
-                    // 同一轮分页中重复出现的 trade_id 幂等跳过
-                    continue;
-                }
-                raw_trades.push(t);
-            }
+            // 分页收集保持原样；同轮重复与状态跃迁统一在下方按 (trade_id, status)
+            // 复合键与生命周期状态机处理（NEX-003）。
+            raw_trades.extend(page_trades);
 
             match next_cursor {
                 Some(next) => {
@@ -418,13 +394,23 @@ impl MarketEventPoller {
             return Err("trades pagination 超出最大页数（fail-closed）".into());
         }
 
-        let last_ids = self.last_trade_ids.read().unwrap();
-        let known = last_ids.get(token_id);
+        // NEX-003 Pass 1A：trade 生命周期状态机 + (trade_id, status) 复合键去重。
+        //
+        // 原子性：HTTP 分页完成后再持写锁，在本 token 的状态表副本上顺序观察所有 raw trades；
+        // 任意一条 InvalidStatus / Conflict 都立即返回 Err，副本直接丢弃、不写回持久 map、
+        // 不返回任何部分事件（fail-closed）。全部成功后才一次性提交该 token 状态表。
+        let mut all_states = self.last_trade_states.write().unwrap();
+        let mut working = all_states.get(token_id).cloned().unwrap_or_default();
+        // 同一轮分页内按 (trade_id, status) 复合键幂等去重：同态重复跳过；
+        // 同一 trade 的不同状态（如 MATCHED → CONFIRMED）都保留处理。
+        let mut round_seen: HashSet<(String, TradeStatus)> = HashSet::new();
         let mut new_events = Vec::new();
 
         for t in raw_trades {
-            // 成交 identity 缺失时无法安全幂等，拒绝进入真实成交链。
-            if t.id.trim().is_empty() {
+            let trade_id = t.id.trim();
+            // 成交 identity 缺失时无法安全幂等，拒绝进入真实成交链（保持原行为：
+            // 空/空白 id 在 parse 状态之前跳过，不因空 status 报错，也不写入状态表）。
+            if trade_id.is_empty() {
                 tracing::warn!(
                     "market_events: 丢弃缺少 trade_id 的成交响应 token_id={}",
                     token_id
@@ -432,15 +418,22 @@ impl MarketEventPoller {
                 continue;
             }
 
-            // 去重
-            if let Some(known_set) = known {
-                if known_set.contains(&t.id) {
-                    continue;
-                }
+            // NEX-003：状态解析失败 fail-closed（绝不当作 MATCHED），整轮报错且不提交任何状态。
+            let status = parse_trade_status(&t.status).map_err(|e| {
+                format!(
+                    "market_events: trade 状态无效 token_id={} trade_id={}: {e}",
+                    token_id, trade_id
+                )
+            })?;
+
+            // 同轮复合键去重（同一 trade_id 同态重复跳过；不同状态都进入状态机）。
+            if !round_seen.insert((trade_id.to_string(), status)) {
+                continue;
             }
 
             // P0-013：按 trader_side 正确归属「我的订单 ID」。无法安全归属则跳过
             //（宁可漏记，不可把成交错误归属到别的订单导致 RiskEngine/FillLedger 错误记账）。
+            // 无法归属的成交保持旧行为：跳过且不写入 seen / 状态表。
             let order_id = match attribute_order(
                 &t.trader_side,
                 &t.taker_order_id,
@@ -484,6 +477,29 @@ impl MarketEventPoller {
                 }
             };
 
+            // 状态机观察只能发生在归属/数值校验通过之后：被跳过（归属失败/非法数值）
+            // 的成交不写入状态表，与旧行为一致（后续轮次仍会重新尝试）。
+            let observation = working.observe(trade_id, status).map_err(|e| {
+                format!(
+                    "market_events: trade 生命周期状态冲突 token_id={} trade_id={}: {e}",
+                    token_id, trade_id
+                )
+            })?;
+
+            if observation.is_late_matched_ignored() {
+                // CONFIRMED 后迟到的 MATCHED：幂等丢弃、状态保持 CONFIRMED，仅告警。
+                tracing::warn!(
+                    "market_events: 忽略 CONFIRMED 后迟到的 MATCHED token_id={} trade_id={}",
+                    token_id,
+                    trade_id
+                );
+                continue;
+            }
+            if !observation.should_emit() {
+                // Duplicate：同态重复幂等丢弃。
+                continue;
+            }
+
             let event = TradeEvent {
                 token_id: token_id.to_string(),
                 trade_id: t.id.clone(),
@@ -497,22 +513,17 @@ impl MarketEventPoller {
                 maker_order_id: t.maker_order_id.clone(),
                 trader_side: t.trader_side.clone(),
                 owner: t.owner.clone(),
-                status: t.status.clone(),
+                // NEX-003：输出规范化后的三态字符串（MATCHED / CONFIRMED / FAILED）
+                status: status.as_str().to_string(),
             };
 
             new_events.push(event);
         }
 
-        // 更新已知 trade ids（有界 FIFO，跨越 500 边界不清空）
+        // 全部观察成功才提交该 token 的状态表；无事件时（空页 / 全部重复或迟到忽略 /
+        // 全部无法归属）不新建空条目，保持既有 `monitored_markets` 统计语义。
         if !new_events.is_empty() {
-            drop(last_ids);
-            let mut ids = self.last_trade_ids.write().unwrap();
-            let entry = ids.entry(token_id.to_string()).or_default();
-            for e in &new_events {
-                if !e.trade_id.is_empty() {
-                    entry.insert(e.trade_id.clone());
-                }
-            }
+            all_states.insert(token_id.to_string(), working);
         }
 
         Ok(new_events)
@@ -762,7 +773,7 @@ impl MarketEventPoller {
         EventStats {
             poll_count: self.poll_count.load(Ordering::Relaxed),
             event_count: self.event_count.load(Ordering::Relaxed),
-            monitored_markets: self.last_trade_ids.read().unwrap().len(),
+            monitored_markets: self.last_trade_states.read().unwrap().len(),
             settled_markets: self.settled_markets.read().unwrap().len(),
         }
     }
@@ -1029,7 +1040,8 @@ mod tests {
                 "size": "10",
                 "createdAt": "1700000000",
                 "takerOrderId": "o-valid",
-                "traderSide": "TAKER"
+                "traderSide": "TAKER",
+                "status": "MATCHED"
             }
         ]);
 
@@ -1079,6 +1091,7 @@ mod tests {
                 "createdAt": "1700000000",
                 "takerOrderId": "o-taker",
                 "traderSide": "MAKER",
+                "status": "MATCHED",
                 "makerOrders": [
                     {"orderId": "o-mine", "makerAddress": "0xMe"},
                     {"orderId": "o-other", "makerAddress": "0xOther"}
@@ -1479,7 +1492,7 @@ mod tests {
 
     // ── MT-P3-01 / OBS-FILL-03：poll_trades 分页、包装、游标与 500 边界 ──
 
-    fn trade_json(id: &str, order_id: &str) -> serde_json::Value {
+    fn trade_json_with_status(id: &str, order_id: &str, status: &str) -> serde_json::Value {
         serde_json::json!({
             "id": id,
             "side": "BUY",
@@ -1488,7 +1501,25 @@ mod tests {
             "createdAt": "1700000100",
             "takerOrderId": order_id,
             "traderSide": "TAKER",
-            "status": "MATCHED"
+            "status": status
+        })
+    }
+
+    fn trade_json(id: &str, order_id: &str) -> serde_json::Value {
+        trade_json_with_status(id, order_id, "MATCHED")
+    }
+
+    /// 构造一条缺少 `status` 字段的成交（用于验证缺失 status 也必须 fail-closed）；
+    /// 空 id 场景不会走到 status 解析，沿用此 helper 亦不影响原语义。
+    fn trade_json_without_status(id: &str, order_id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "side": "BUY",
+            "price": "0.5",
+            "size": "10",
+            "createdAt": "1700000100",
+            "takerOrderId": order_id,
+            "traderSide": "TAKER"
         })
     }
 
@@ -1599,5 +1630,456 @@ mod tests {
             "超过 500 条后不得清空去重集合导致重复发射，实际重复 {} 条",
             second.len()
         );
+    }
+
+    // ── NEX-003 Pass 1A：trade 生命周期状态机 + (trade_id, status) 复合键去重 ──
+
+    /// 顺序挂载 `/data/trades` 响应：`bodies` 中每个响应仅被消费一次，
+    /// `tail` 作为之后所有请求的兜底响应。
+    async fn mount_trade_sequence(
+        server: &wiremock::MockServer,
+        bodies: Vec<serde_json::Value>,
+        tail: serde_json::Value,
+    ) {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        for body in bodies {
+            Mock::given(method("GET"))
+                .and(path("/data/trades"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .up_to_n_times(1)
+                .mount(server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/data/trades"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(tail))
+            .mount(server)
+            .await;
+    }
+
+    fn trade_pairs(events: &[TradeEvent]) -> Vec<(&str, &str)> {
+        events
+            .iter()
+            .map(|e| (e.trade_id.as_str(), e.status.as_str()))
+            .collect()
+    }
+
+    /// 同 trade 跨 poll：MATCHED → CONFIRMED → 重复 CONFIRMED（0 条）。
+    #[tokio::test]
+    async fn test_poll_trades_status_progression_matched_confirmed_duplicate() {
+        let server = wiremock::MockServer::start().await;
+        mount_trade_sequence(
+            &server,
+            vec![
+                serde_json::json!([trade_json_with_status("tr-1", "ord-1", "MATCHED")]),
+                serde_json::json!([trade_json_with_status("tr-1", "ord-1", "CONFIRMED")]),
+            ],
+            serde_json::json!([trade_json_with_status("tr-1", "ord-1", "CONFIRMED")]),
+        )
+        .await;
+
+        let poller = MarketEventPoller::new(&server.uri());
+
+        let first = poller.poll_trades("tok-lc").await.unwrap();
+        assert_eq!(trade_pairs(&first), vec![("tr-1", "MATCHED")]);
+
+        let second = poller.poll_trades("tok-lc").await.unwrap();
+        assert_eq!(trade_pairs(&second), vec![("tr-1", "CONFIRMED")]);
+
+        let third = poller.poll_trades("tok-lc").await.unwrap();
+        assert!(
+            third.is_empty(),
+            "重复 CONFIRMED 应幂等丢弃，实际 {:?}",
+            trade_pairs(&third)
+        );
+        assert_eq!(
+            poller
+                .last_trade_states
+                .read()
+                .unwrap()
+                .get("tok-lc")
+                .and_then(|m| m.get("tr-1")),
+            Some(TradeStatus::Confirmed)
+        );
+    }
+
+    /// 同一响应分页含同 trade 的 MATCHED 与 CONFIRMED：两条状态事件都产出；
+    /// 同态重复页仍跳过。
+    #[tokio::test]
+    async fn test_poll_trades_pagination_keeps_same_trade_status_transitions() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        // 第二页（next_cursor=p2）：tr-1 CONFIRMED 与第一页同态重复应跳过；tr-2 MATCHED 保留
+        Mock::given(method("GET"))
+            .and(path("/data/trades"))
+            .and(query_param("token_id", "tok-lc2"))
+            .and(query_param("next_cursor", "p2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [
+                    trade_json_with_status("tr-1", "ord-1", "CONFIRMED"),
+                    trade_json_with_status("tr-2", "ord-2", "MATCHED")
+                ],
+                "next_cursor": ""
+            })))
+            .mount(&server)
+            .await;
+        // 第一页：同一 trade 的 MATCHED 与 CONFIRMED 都必须保留处理
+        Mock::given(method("GET"))
+            .and(path("/data/trades"))
+            .and(query_param("token_id", "tok-lc2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [
+                    trade_json_with_status("tr-1", "ord-1", "MATCHED"),
+                    trade_json_with_status("tr-1", "ord-1", "CONFIRMED")
+                ],
+                "next_cursor": "p2"
+            })))
+            .mount(&server)
+            .await;
+
+        let poller = MarketEventPoller::new(&server.uri());
+        let events = poller.poll_trades("tok-lc2").await.unwrap();
+        assert_eq!(
+            trade_pairs(&events),
+            vec![
+                ("tr-1", "MATCHED"),
+                ("tr-1", "CONFIRMED"),
+                ("tr-2", "MATCHED")
+            ],
+            "同 trade 的 MATCHED→CONFIRMED 不得被单 trade_id 去重吞掉；同态重复页应跳过"
+        );
+    }
+
+    /// 首次直接见 CONFIRMED 允许；CONFIRMED 后迟到 MATCHED 返回 0 条且状态不回退。
+    #[tokio::test]
+    async fn test_poll_trades_late_matched_after_confirmed_ignored_state_not_regressed() {
+        let server = wiremock::MockServer::start().await;
+        mount_trade_sequence(
+            &server,
+            vec![
+                serde_json::json!([trade_json_with_status("tr-1", "ord-1", "CONFIRMED")]),
+                serde_json::json!([trade_json_with_status("tr-1", "ord-1", "MATCHED")]),
+            ],
+            serde_json::json!([trade_json_with_status("tr-1", "ord-1", "CONFIRMED")]),
+        )
+        .await;
+
+        let poller = MarketEventPoller::new(&server.uri());
+
+        let first = poller.poll_trades("tok-late").await.unwrap();
+        assert_eq!(trade_pairs(&first), vec![("tr-1", "CONFIRMED")]);
+
+        // CONFIRMED 后迟到 MATCHED：0 条（LateMatchedIgnored + warn），状态保持 CONFIRMED
+        let late = poller.poll_trades("tok-late").await.unwrap();
+        assert!(late.is_empty(), "CONFIRMED 后迟到 MATCHED 不得产出事件");
+        assert_eq!(
+            poller
+                .last_trade_states
+                .read()
+                .unwrap()
+                .get("tok-late")
+                .and_then(|m| m.get("tr-1")),
+            Some(TradeStatus::Confirmed),
+            "状态必须保持 CONFIRMED"
+        );
+
+        // 后续重复 CONFIRMED 仍被幂等丢弃（证明状态未回退成 MATCHED）
+        let dup = poller.poll_trades("tok-late").await.unwrap();
+        assert!(dup.is_empty(), "后续重复 CONFIRMED 应仍为 Duplicate");
+    }
+
+    /// 未知/空/缺失/MINED/小写 status：poll_trades Err，且不提交本轮任何状态（无部分事件）。
+    #[tokio::test]
+    async fn test_poll_trades_invalid_status_fails_closed_without_partial_commit() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let invalid_trades = vec![
+            (
+                "empty",
+                trade_json_with_status("tr-bad", "ord-bad", ""),
+            ),
+            (
+                "missing",
+                trade_json_without_status("tr-bad", "ord-bad"),
+            ),
+            (
+                "MINED",
+                trade_json_with_status("tr-bad", "ord-bad", "MINED"),
+            ),
+            (
+                "lowercase",
+                trade_json_with_status("tr-bad", "ord-bad", "matched"),
+            ),
+            (
+                "unknown",
+                trade_json_with_status("tr-bad", "ord-bad", "PENDING"),
+            ),
+        ];
+
+        for (label, bad) in invalid_trades {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/data/trades"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    trade_json("tr-ok", "ord-ok"), // 合法且排在前面：不得被部分提交
+                    bad
+                ])))
+                .mount(&server)
+                .await;
+
+            let poller = MarketEventPoller::new(&server.uri());
+            let err = poller
+                .poll_trades("tok-inv")
+                .await
+                .expect_err(&format!("{label}: 应 fail-closed"))
+                .to_string();
+            assert!(
+                err.contains("invalid trade status"),
+                "{label}: 实际错误 {err}"
+            );
+            assert!(
+                poller.last_trade_states.read().unwrap().is_empty(),
+                "{label}: 不得提交本轮任何状态"
+            );
+            assert_eq!(poller.stats().monitored_markets, 0, "{label}");
+        }
+    }
+
+    /// 矛盾跃迁（MATCHED→CONFIRMED 后 FAILED）：Err，状态 map 不变（后续重复 CONFIRMED 仍 Duplicate）。
+    #[tokio::test]
+    async fn test_poll_trades_conflict_fails_closed_and_state_unchanged() {
+        let server = wiremock::MockServer::start().await;
+        mount_trade_sequence(
+            &server,
+            vec![
+                serde_json::json!([trade_json_with_status("tr-1", "ord-1", "MATCHED")]),
+                serde_json::json!([trade_json_with_status("tr-1", "ord-1", "CONFIRMED")]),
+                serde_json::json!([trade_json_with_status("tr-1", "ord-1", "FAILED")]),
+            ],
+            serde_json::json!([trade_json_with_status("tr-1", "ord-1", "CONFIRMED")]),
+        )
+        .await;
+
+        let poller = MarketEventPoller::new(&server.uri());
+        assert_eq!(
+            trade_pairs(&poller.poll_trades("tok-cf").await.unwrap()),
+            vec![("tr-1", "MATCHED")]
+        );
+        assert_eq!(
+            trade_pairs(&poller.poll_trades("tok-cf").await.unwrap()),
+            vec![("tr-1", "CONFIRMED")]
+        );
+
+        let err = poller.poll_trades("tok-cf").await.unwrap_err();
+        assert!(err.contains("conflict"), "实际错误: {err}");
+        assert_eq!(
+            poller
+                .last_trade_states
+                .read()
+                .unwrap()
+                .get("tok-cf")
+                .and_then(|m| m.get("tr-1")),
+            Some(TradeStatus::Confirmed)
+        );
+
+        let after = poller.poll_trades("tok-cf").await.unwrap();
+        assert!(
+            after.is_empty(),
+            "冲突后状态应仍为 CONFIRMED（后续重复 CONFIRMED 应被幂等丢弃）"
+        );
+    }
+
+    /// 首次直接见 FAILED 允许并产出 1 条；MATCHED→FAILED 正常产出；
+    /// FAILED→CONFIRMED / FAILED→MATCHED 矛盾跃迁报错且状态不变。
+    #[tokio::test]
+    async fn test_poll_trades_first_failed_and_matched_to_failed() {
+        // 首次直接见 FAILED
+        let server_direct = wiremock::MockServer::start().await;
+        mount_trade_sequence(
+            &server_direct,
+            vec![
+                serde_json::json!([trade_json_with_status("tr-f", "ord-f", "FAILED")]),
+                serde_json::json!([trade_json_with_status("tr-f", "ord-f", "FAILED")]),
+            ],
+            serde_json::json!([trade_json_with_status("tr-f", "ord-f", "CONFIRMED")]),
+        )
+        .await;
+        let poller_direct = MarketEventPoller::new(&server_direct.uri());
+        assert_eq!(
+            trade_pairs(&poller_direct.poll_trades("tok-f").await.unwrap()),
+            vec![("tr-f", "FAILED")]
+        );
+        assert!(
+            poller_direct.poll_trades("tok-f").await.unwrap().is_empty(),
+            "重复 FAILED 应幂等丢弃"
+        );
+        let err = poller_direct.poll_trades("tok-f").await.unwrap_err();
+        assert!(err.contains("conflict"), "FAILED→CONFIRMED 应报冲突: {err}");
+        assert_eq!(
+            poller_direct
+                .last_trade_states
+                .read()
+                .unwrap()
+                .get("tok-f")
+                .and_then(|m| m.get("tr-f")),
+            Some(TradeStatus::Failed)
+        );
+
+        // MATCHED → FAILED
+        let server_mf = wiremock::MockServer::start().await;
+        mount_trade_sequence(
+            &server_mf,
+            vec![
+                serde_json::json!([trade_json_with_status("tr-mf", "ord-mf", "MATCHED")]),
+                serde_json::json!([trade_json_with_status("tr-mf", "ord-mf", "FAILED")]),
+                serde_json::json!([trade_json_with_status("tr-mf", "ord-mf", "FAILED")]),
+            ],
+            serde_json::json!([trade_json_with_status("tr-mf", "ord-mf", "MATCHED")]),
+        )
+        .await;
+        let poller_mf = MarketEventPoller::new(&server_mf.uri());
+        assert_eq!(
+            trade_pairs(&poller_mf.poll_trades("tok-mf").await.unwrap()),
+            vec![("tr-mf", "MATCHED")]
+        );
+        assert_eq!(
+            trade_pairs(&poller_mf.poll_trades("tok-mf").await.unwrap()),
+            vec![("tr-mf", "FAILED")]
+        );
+        assert!(poller_mf.poll_trades("tok-mf").await.unwrap().is_empty());
+        let err = poller_mf.poll_trades("tok-mf").await.unwrap_err();
+        assert!(err.contains("conflict"), "FAILED→MATCHED 应报冲突: {err}");
+        assert_eq!(
+            poller_mf
+                .last_trade_states
+                .read()
+                .unwrap()
+                .get("tok-mf")
+                .and_then(|m| m.get("tr-mf")),
+            Some(TradeStatus::Failed)
+        );
+    }
+
+    /// 冲突轮内前序合法变更也不得提交（整轮 work-copy 原子回滚）。
+    #[tokio::test]
+    async fn test_poll_trades_conflict_rolls_back_whole_round() {
+        let server = wiremock::MockServer::start().await;
+        mount_trade_sequence(
+            &server,
+            vec![
+                // 首轮：tr-a 首次 MATCHED；tr-b 首次直接 CONFIRMED
+                serde_json::json!([
+                    trade_json_with_status("tr-a", "ord-a", "MATCHED"),
+                    trade_json_with_status("tr-b", "ord-b", "CONFIRMED")
+                ]),
+                // 次轮：tr-a 先正常升级 CONFIRMED，随后 tr-b CONFIRMED→FAILED 冲突
+                serde_json::json!([
+                    trade_json_with_status("tr-a", "ord-a", "CONFIRMED"),
+                    trade_json_with_status("tr-b", "ord-b", "FAILED")
+                ]),
+                // 失败轮后 tr-a 仍应为 MATCHED，因此此处 CONFIRMED 必须再次产出 1 条
+                serde_json::json!([trade_json_with_status("tr-a", "ord-a", "CONFIRMED")]),
+            ],
+            // 末轮 tr-b FAILED 仍应冲突（证明 tr-b 状态仍为 CONFIRMED）
+            serde_json::json!([trade_json_with_status("tr-b", "ord-b", "FAILED")]),
+        )
+        .await;
+
+        let poller = MarketEventPoller::new(&server.uri());
+        let first = poller.poll_trades("tok-rb").await.unwrap();
+        assert_eq!(
+            trade_pairs(&first),
+            vec![("tr-a", "MATCHED"), ("tr-b", "CONFIRMED")]
+        );
+
+        // 第二轮失败：整轮不提交
+        let err = poller.poll_trades("tok-rb").await.unwrap_err();
+        assert!(err.contains("conflict"), "实际错误: {err}");
+        {
+            let states = poller.last_trade_states.read().unwrap();
+            let m = states.get("tok-rb").unwrap();
+            assert_eq!(
+                m.get("tr-a"),
+                Some(TradeStatus::Matched),
+                "冲突轮的部分变更不得提交"
+            );
+            assert_eq!(m.get("tr-b"), Some(TradeStatus::Confirmed));
+            assert_eq!(m.len(), 2);
+        }
+
+        // tr-a CONFIRMED 再次产出 → 证明失败轮未提交 tr-a 的升级
+        let retry = poller.poll_trades("tok-rb").await.unwrap();
+        assert_eq!(trade_pairs(&retry), vec![("tr-a", "CONFIRMED")]);
+
+        // tr-b FAILED 仍冲突 → 证明 tr-b 状态仍为 CONFIRMED
+        let err = poller.poll_trades("tok-rb").await.unwrap_err();
+        assert!(err.contains("conflict"), "实际错误: {err}");
+        assert_eq!(poller.stats().monitored_markets, 1);
+    }
+
+    /// 无法归属的成交：合法 status 仍按旧行为跳过且不写入状态表；
+    /// status 未知时（解析先于归属）仍必须 fail-closed 报错。
+    #[tokio::test]
+    async fn test_poll_trades_unattributable_skipped_without_state_and_bad_status_still_errors() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let bad_attr = |status: &str| -> serde_json::Value {
+            serde_json::json!({
+                "id": "tr-u",
+                "side": "BUY",
+                "price": "0.5",
+                "size": "10",
+                "createdAt": "1700000100",
+                "takerOrderId": "ord-u",
+                "traderSide": "UNKNOWN",
+                "status": status
+            })
+        };
+
+        // 1) 合法状态但无法归属：跳过、不写入 seen；下一轮可归属时仍作为首次产出事件
+        let server = MockServer::start().await;
+        mount_trade_sequence(
+            &server,
+            vec![serde_json::json!([bad_attr("MATCHED")])],
+            serde_json::json!([trade_json("tr-u", "ord-u")]),
+        )
+        .await;
+        let poller = MarketEventPoller::new(&server.uri());
+        assert!(
+            poller.poll_trades("tok-u").await.unwrap().is_empty(),
+            "无法归属的成交应跳过"
+        );
+        assert!(
+            poller
+                .last_trade_states
+                .read()
+                .unwrap()
+                .get("tok-u")
+                .and_then(|m| m.get("tr-u"))
+                .is_none(),
+            "无法归属的成交不得写入 seen"
+        );
+        let retried = poller.poll_trades("tok-u").await.unwrap();
+        assert_eq!(trade_pairs(&retried), vec![("tr-u", "MATCHED")]);
+
+        // 2) 无法归属 + 未知 status：状态解析先行，仍必须 fail-closed 报错
+        let server_bad = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/data/trades"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!([bad_attr("MINED")])),
+            )
+            .mount(&server_bad)
+            .await;
+        let poller_bad = MarketEventPoller::new(&server_bad.uri());
+        let err = poller_bad.poll_trades("tok-u").await.unwrap_err();
+        assert!(err.contains("invalid trade status"), "实际错误: {err}");
+        assert!(poller_bad.last_trade_states.read().unwrap().is_empty());
     }
 }

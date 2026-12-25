@@ -20,6 +20,7 @@
 //! - [`market_events`] —— MarketEvents：实时市场事件抓取（成交/订单簿/结算）
 //! - [`state_sync`] —— StateSync：本地账簿与链上定期对账，断线自动恢复
 //! - [`fill_records`] —— FillLedger：成交记录账簿（下单/成交/结算完整生命周期字段）
+//! - [`trade_lifecycle`] —— TradeLifecycle：Trade 三态生命周期状态机 + 有界 FIFO 状态表（NEX-003）
 
 pub mod condition_resolution;
 pub mod daemon;
@@ -49,6 +50,7 @@ pub mod settlement_repo;
 pub mod signing_cache;
 pub mod startup_gate;
 pub mod state_sync;
+pub mod trade_lifecycle;
 pub mod trading_gate;
 pub mod tx_lifecycle;
 pub mod uma_monitor;
