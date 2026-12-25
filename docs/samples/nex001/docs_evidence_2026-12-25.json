@@ -1,0 +1,89 @@
+{
+  "meta": {
+    "task": "NEX-001 Step 1 rerun - official docs direct-fetch evidence (metadata + excerpts only; raw bodies not committed)",
+    "generated_utc": "2026-12-25T12:51:33Z",
+    "head_commit": "8facac082cc9b87e1b9cd591f73b7a13ea3cd012",
+    "proxy": "http://127.0.0.1:7897",
+    "curl_template": "curl.exe -x http://127.0.0.1:7897 -sS --max-time 60 -o <raw sidecar> -w \"%{http_code}\" \"<URL>\"",
+    "raw_sidecar_dir": "C:\\Users\\32389\\AppData\\Local\\Temp\\opencode\\nex001_rerun_20261225",
+    "note": "Excerpts are short quotes extracted from the raw sidecars fetched at the listed UTC times, with markdown/HTML markup markers normalized and whitespace collapsed; sha256 is over the raw sidecar bytes as fetched through the proxy. No excerpt is a live re-check after that time."
+  },
+  "docs": [
+    {
+      "key": "contracts",
+      "url": "https://docs.polymarket.com/resources/contracts",
+      "method": "GET",
+      "start_utc": "2026-12-25T12:48:40Z",
+      "end_utc": "2026-12-25T12:48:41Z",
+      "http_status": 200,
+      "curl_exit": 0,
+      "raw_bytes": 293620,
+      "raw_sha256": "1bf5b34b121bab8c8013b06ff0e790cc7aa165f0c62844b4526bf5b56a063866",
+      "raw_sidecar": "doc_contracts.html",
+      "excerpts": [
+        "CTF Exchange -> 0xE111180000d2663C0091e4f400237545B87B996B (badge: Poly v2)",
+        "Neg Risk CTF Exchange -> 0xe2222d279d744050d28e00520010520000310F59 (badge: Poly v2)",
+        "ExchangeV3 -> 0xe3333700cA9d93003F00f0F71f8515005F6c00Aa (badge: Poly v2)",
+        "PositionManager -> 0x006F54F7f9A22e0000CC2AB60031000000ae9fEF (badge: Poly v2)",
+        "pUSD CollateralToken proxy -> 0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB"
+      ]
+    },
+    {
+      "key": "v2_migration",
+      "url": "https://docs.polymarket.com/v2-migration.md",
+      "method": "GET",
+      "start_utc": "2026-12-25T12:48:41Z",
+      "end_utc": "2026-12-25T12:48:41Z",
+      "http_status": 200,
+      "curl_exit": 0,
+      "raw_bytes": 23866,
+      "raw_sha256": "2846fde7314a3ed3ebaf169955252e260817a2c34c5bd0848bc697f9c96e64fe",
+      "raw_sidecar": "doc_v2_migration.md",
+      "excerpts": [
+        "CLOB V2 is live as of April 28, 2026. Legacy V1 SDKs and V1-signed orders are no longer supported on production.",
+        "Production URL: CLOB V2 now runs at https://clob.polymarket.com. The pre-cutover https://clob-v2.polymarket.com testing host is no longer the integration target for production clients.",
+        "The signed struct drops taker, expiration, nonce, and feeRateBps, and adds timestamp, metadata, and builder.",
+        "EIP-712 exchange domain version bumped from \"1\" to \"2\".",
+        "Only the Exchange domain changes. The ClobAuthDomain used for L1 API authentication stays at version \"1\" - L1/L2 auth is identical in V2.",
+        "expiration is still present in the POST /order wire body for GTD/order-expiry handling, but it is not part of the V2 EIP-712 signed struct."
+      ]
+    },
+    {
+      "key": "api_integrations",
+      "url": "https://docs.polymarket.com/migrate/polymarket-v2/api-integrations.md",
+      "method": "GET",
+      "start_utc": "2026-12-25T12:48:41Z",
+      "end_utc": "2026-12-25T12:48:41Z",
+      "http_status": 200,
+      "curl_exit": 0,
+      "raw_bytes": 5523,
+      "raw_sha256": "500f12e0b034ee1d3af8c45ebd5145449e23c7372b0e1294b2b5ba193be57389",
+      "raw_sidecar": "doc_api_integrations.md",
+      "excerpts": [
+        "Choose the ID field by version, even when both fields are present: version \"v2\" -> positionIds (array of decimal strings); \"v1\" -> clobTokenIds (JSON-encoded array of decimal strings).",
+        "V2 orders settle through ExchangeV3.",
+        "V2 Order Domain: {name: \"Polymarket CTF Exchange\", version: \"3\", chainId: 137, verifyingContract: \"0xe3333700cA9d93003F00f0F71f8515005F6c00Aa\"}",
+        "Keep the CTFExchangeV2 signed order structure, set order.tokenId to the V2 position ID, and re-sign. Submit through your existing order flow. CTF orders retain their exchange and domain version \"2\".",
+        "Fetch the order book using the asset ID selected earlier: curl \"https://clob.polymarket.com/book?token_id=<ASSET_ID>\""
+      ]
+    },
+    {
+      "key": "onchain_position_data",
+      "url": "https://docs.polymarket.com/resources/onchain-position-data.md",
+      "method": "GET",
+      "start_utc": "2026-12-25T12:48:41Z",
+      "end_utc": "2026-12-25T12:48:42Z",
+      "http_status": 200,
+      "curl_exit": 0,
+      "raw_bytes": 13909,
+      "raw_sha256": "f72f2de530f95f59ccbae7de352ebf4584ef87554df1f39555f4030b1a222bb6",
+      "raw_sidecar": "doc_onchain_position_data.md",
+      "excerpts": [
+        "Use the market version returned by Gamma to select the correct section below. Field presence is not a reliable discriminator because a CTF market can also appear as a leg in a PositionManager workflow.",
+        "table: Gamma version \"v2\" -> Position system Polymarket V2, Outcome positionId, ERC-1155 ledger PositionManager, Exchange domain version \"3\"",
+        "table: Gamma version \"v1\" -> Position system CTF, Outcome tokenId, ERC-1155 ledger Conditional Tokens, Exchange domain version \"2\"",
+        "Record the exchange address or EIP-712 domain version \"3\" with each order."
+      ]
+    }
+  ]
+}

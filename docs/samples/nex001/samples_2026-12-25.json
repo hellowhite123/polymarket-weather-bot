@@ -1,0 +1,127 @@
+{
+  "meta": {
+    "task": "NEX-001 Step 1 rerun (read-only comparison evidence refresh)",
+    "generated_utc": "2026-12-25T12:51:33Z",
+    "head_commit": "8facac082cc9b87e1b9cd591f73b7a13ea3cd012",
+    "proxy": "http://127.0.0.1:7897",
+    "listing_url": "https://gamma-api.polymarket.com/markets?tag_id=84&limit=100&order=createdAt&ascending=false",
+    "listing_fetched_utc": "2026-12-25T12:47:54Z->2026-12-25T12:47:56Z",
+    "listing_http_status": 200,
+    "listing_curl_exit": 0,
+    "listing_count": 100,
+    "listing_all_version_v2": true,
+    "listing_createdAt_min": "2026-12-25T09:56:12.105557Z",
+    "listing_createdAt_max": "2026-12-25T12:09:03.036461Z",
+    "listing_field_counts": {
+      "negRisk_true": 88,
+      "negRisk_false": 12,
+      "tick_0.01": 88,
+      "tick_0.001": 12,
+      "orderMinSize_5": 100,
+      "active_closed_false_accepting_enable": 100,
+      "positionIds_eq_clobTokenIds_after_json_decode": 100
+    },
+    "field_notes": "clobTokenIds/outcomes kept verbatim as Gamma JSON-encoded strings; positionIds kept verbatim as the JSON array Gamma returned. No field was rewritten.",
+    "raw_listing_sha256": "4a71539eacb1d0f1329c86d127dde793a58832123b5e9e6fcb6e9b18c9712ad6",
+    "raw_listing_bytes": 1295001,
+    "public_data_only": true,
+    "secrets_included": false
+  },
+  "samples": {
+    "A": {
+      "id": "8034230",
+      "slug": "where-will-it-rain-on-december-26-2026-san-antonio-tx",
+      "question": "Will it rain in San Antonio, TX on December 26?",
+      "createdAt": "2026-12-25T12:09:03.036461Z",
+      "endDate": "2026-12-27T19:00:00Z",
+      "conditionId": "0x01b690f6ff88232a94e2f6ef9d03a15e2c000000000000000000000000000000",
+      "version": "v2",
+      "negRisk": false,
+      "clobTokenIds": "[\"774879524904388337151778292565431549868888086105402274518091310521703727104\", \"774879524904388337151778292565431549868888086105402274518091310521703727105\"]",
+      "positionIds": [
+        "774879524904388337151778292565431549868888086105402274518091310521703727104",
+        "774879524904388337151778292565431549868888086105402274518091310521703727105"
+      ],
+      "outcomes": "[\"Yes\", \"No\"]",
+      "orderPriceMinTickSize": 0.001,
+      "orderMinSize": 5,
+      "active": true,
+      "closed": false,
+      "acceptingOrders": true,
+      "enableOrderBook": true
+    },
+    "B": {
+      "id": "8034226",
+      "slug": "where-will-it-rain-on-december-26-2026-new-orleans-la",
+      "question": "Will it rain in New Orleans, LA on December 26?",
+      "createdAt": "2026-12-25T12:09:02.167614Z",
+      "endDate": "2026-12-27T19:00:00Z",
+      "conditionId": "0x01636d58b13d4fd40d6088800bf3f264f5000000000000000000000000000000",
+      "version": "v2",
+      "negRisk": false,
+      "clobTokenIds": "[\"627985389488931166724042848259250056706550208457576144888882558405999329280\", \"627985389488931166724042848259250056706550208457576144888882558405999329281\"]",
+      "positionIds": [
+        "627985389488931166724042848259250056706550208457576144888882558405999329280",
+        "627985389488931166724042848259250056706550208457576144888882558405999329281"
+      ],
+      "outcomes": "[\"Yes\", \"No\"]",
+      "orderPriceMinTickSize": 0.01,
+      "orderMinSize": 5,
+      "active": true,
+      "closed": false,
+      "acceptingOrders": true,
+      "enableOrderBook": true
+    },
+    "C": {
+      "id": "8033444",
+      "slug": "lowest-temperature-in-sao-paulo-on-december-27-2026-26corhigher",
+      "question": "Will the lowest temperature in Sao Paulo be 26°C or higher on December 27?",
+      "createdAt": "2026-12-25T09:58:33.323168Z",
+      "endDate": "2026-12-27T12:00:00Z",
+      "conditionId": "0x0278e3a1564c581ac67f671cdc60fb540e000b00000000000000000000000a00",
+      "version": "v2",
+      "negRisk": true,
+      "clobTokenIds": "[\"1118218391000337014234108169333651362112404954256467076568728700812953389568\", \"1118218391000337014234108169333651362112404954256467076568728700812953389569\"]",
+      "positionIds": [
+        "1118218391000337014234108169333651362112404954256467076568728700812953389568",
+        "1118218391000337014234108169333651362112404954256467076568728700812953389569"
+      ],
+      "outcomes": "[\"Yes\", \"No\"]",
+      "orderPriceMinTickSize": 0.01,
+      "orderMinSize": 5,
+      "active": true,
+      "closed": false,
+      "acceptingOrders": true,
+      "enableOrderBook": true
+    }
+  },
+  "cross_checks": {
+    "A": {
+      "single_market_url": "https://gamma-api.polymarket.com/markets/8034230",
+      "listing_matches_single_market": true,
+      "yes_token": "774879524904388337151778292565431549868888086105402274518091310521703727104",
+      "no_token": "774879524904388337151778292565431549868888086105402274518091310521703727105",
+      "yes_token_is_asset_id_of_book_sample": true,
+      "positionIds_equals_clobTokenIds_in_this_sample": true,
+      "note": "Equality holds for this sample only; NOT a global invariant and NOT on-chain verification."
+    },
+    "B": {
+      "single_market_url": "https://gamma-api.polymarket.com/markets/8034226",
+      "listing_matches_single_market": true,
+      "yes_token": "627985389488931166724042848259250056706550208457576144888882558405999329280",
+      "no_token": "627985389488931166724042848259250056706550208457576144888882558405999329281",
+      "yes_token_is_asset_id_of_book_sample": true,
+      "positionIds_equals_clobTokenIds_in_this_sample": true,
+      "note": "Equality holds for this sample only; NOT a global invariant and NOT on-chain verification."
+    },
+    "C": {
+      "single_market_url": "https://gamma-api.polymarket.com/markets/8033444",
+      "listing_matches_single_market": true,
+      "yes_token": "1118218391000337014234108169333651362112404954256467076568728700812953389568",
+      "no_token": "1118218391000337014234108169333651362112404954256467076568728700812953389569",
+      "yes_token_is_asset_id_of_book_sample": true,
+      "positionIds_equals_clobTokenIds_in_this_sample": true,
+      "note": "Equality holds for this sample only; NOT a global invariant and NOT on-chain verification."
+    }
+  }
+}
