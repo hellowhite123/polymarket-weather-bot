@@ -45,7 +45,7 @@
 - **Rust 测试**：`cargo test --target x86_64-pc-windows-msvc`（历史基线 337 passed / 0 failed）
 - **Python venv**：`C:\Users\32389\.workbuddy\binaries\python\envs\default\Scripts\python.exe`
 - **Python 依赖**：`python -m pip install -r requirements-dev.txt`（含 pytest / pytest-asyncio）
-- **Python 测试**：`python -m pytest -q`（基线 103 passed / 0 failed / 0 error）
+- **Python 测试**：`python -m pytest -q --ignore=db/tests`（现行基线 169 passed / 0 failed）；另跑 `pytest -q db/tests/test_migration_checksums.py`（1 passed，16/16 LF 哈希）。全量 `python -m pytest -q` 目前因本地 `testing.postgresql` / `initdb.exe` 路径换行环境问题在 `db/tests` setup 报错（环境边界，非代码失败；不声称通过）。
   - `test_grpc.py` 的 async 用例已纳入 pytest（TST-001：改用 session 级 event loop 解决 grpc.aio 挂起）；脚本 runner `python test_grpc.py` 亦全绿。
 - 验收：Rust 编译 0 error；Python `pytest` 全绿；改动前先 `git status` 确认无在途未提交工作。
 
@@ -57,6 +57,7 @@
 - **风控两阶段**：预检（熔断 / 结算 / 亏损）→ 仓位 → 后检（仓位 / 暴露）。
 - 滑点：`|成交价 - 下单价| / 下单价`（始终 ≥0）；手续费 `fee_rate_bps` 默认 0。
 - Welford 在线算法滚动 μ/σ（O(1) 内存）；IQR 离群点检测仅用于温度（降水零膨胀，不适用）。
+- **SQL 迁移行尾**：仓库 `.gitattributes` 强制 `*.sql text eol=lf`；新增/修改迁移必须为 LF，并运行 `pytest -q db/tests/test_migration_checksums.py` 核对 CHECKSUMS（LF 哈希，16/16）。
 
 ## Polymarket CLOB 认证（切勿用错）
 - **L1 EIP-712 domain**：4 字段结构，含 `address verifyingContract`（verifyingContract 编码为 32 字节 0）。
