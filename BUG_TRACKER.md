@@ -7,32 +7,61 @@
 
 > **编号勘误（2026-12-27）**：`P0-RISK-003` 历史上同时指代**两个不同 Finding** ——「盘中平仓（SELL Fill）Realized PnL 缺失」（顶部条目，🔴 **OPEN**，**仍用 `P0-RISK-003`**）与「Gas 费保护被硬编码 `0` 绕过」（✅ **VERIFIED**，**现更正为 `P0-GAS-001`**，历史别名 `P0-RISK-003(Gas)`）。二者**同号不同义**；本勘误仅统一 Gas 条目编号，**不改动任何 Finding 的状态与级别**。
 
-## 〇、当前总体裁决（2026-10-14 最新）
+## 〇、当前总体裁决（2026-12-27 快照）
 
-> 🔴 **LIVE = NO-GO** ｜ 终审基线 `7c75285` / `a2dde81`
+> 📌 **快照日期：2026-12-27**（基线 HEAD `0d4e75f`，分支 `feature/trading-database`）。本块仅为**导航摘要**：**各 Finding 的权威状态以其条目正文为准**；本块与正文冲突时**以正文为准**。
+> 🔴 **LIVE = NO-GO** ｜ 最新登记条目见「§49」（2026-12-18～12-27）与「§50」（2026-12-27）
 
 | 阻塞类别 | 编号 | 状态 |
 |---------|------|------|
 | **P0 硬阻塞（新增）** | **P0-BUYNO-001** BUY_NO 概率/市价二次取反 + 限价错位 | ✅ **VERIFIED（2026-12-08，T-18 主体 + T-19 残留补齐 + 独立复审；Kelly 解析解精确命中、BUY_YES 黄金样本逐字节、四策略产出点全部换算）** |
 | **P0 硬阻塞（新增）** | **P0-GAMMA-001** Gamma 字段 JSON 字符串解析失败 + 静默 Mock 回退 | ✅ **VERIFIED（2026-12-08，T-16 修复 + 独立复审；76 测试 + 7 项针对断言实测通过）** |
 | **P0 硬阻塞（新增）** | **P0-FORECAST-001** 非降水指标返回物理量而非 [0,1] 概率 | ✅ **VERIFIED（2026-12-08，T-17 方案 D 修复 + 独立复审；属性断言独立复现全绿、概率语义数学抽查一致）** |
-| P0 硬阻塞（延续） | **P0-RISK-001** 日亏熔断生产零调用 | 🔴 **PARTIAL — M1 进程内接线 IMPLEMENTED（2026-10-17）**；生产结算源（UMA）& 跨重启持久化仍 BLOCKED（见二-F） |
+| P0 硬阻塞（延续） | **P0-RISK-001** 日亏熔断生产零调用 | 🔴 **PARTIAL — M1 进程内接线 IMPLEMENTED（2026-10-17）**；**跨重启持久化子项已解除 BLOCKED**（2026-12-10，MT-P3-04 判 FIXED，见 §46）；**生产结算源（UMA）仍 BLOCKED**（见二-F、§46） |
 | P0 硬阻塞（延续） | **P0-RISK-002** 结算窗口未注册 + 未知即放行 | 🔴 OPEN（见二-F） |
-| P0 硬阻塞（新登记） | **P0-RISK-003** 盘中平仓（SELL Fill）Realized PnL 缺失 | 🔴 OPEN（2026-10-17 新登记；先设计，**不混入 M1**） |
-| P0 硬阻塞（新登记） | **P0-RISK-004** Settlement Poller Pre-settlement Bypasses PnL Risk Accounting | ✅ **VERIFIED（仅代码级预结算旁路，2026-12-08 独立判定）**；**生产结算源仍未接通（依赖 C 线 UMA + B 线 C2/C3），该部分仍 BLOCKED**（见二-F、报告 `PHASE3_ROUND11_VERIFIED4_REVIEW_2026-12-08.md`） |
-| **P0/P1 候选（本轮新登记·未施工）** | **OBS-FILL-01 ~ OBS-FILL-06** Fill 事实源缺失 / 冷启动无法重建逐笔 Fill / 结算错误传播缺失 / D1 事务边界 / 启动 Ready 门禁 / 成交分页与费用与方向来源 | 🟠 **CANDIDATE — 设计方向已批准（Round 06），本轮仅审查登记、未施工、未验证；最终级别以影响分析与独立验证为准**（见二-H） |
+| P0 硬阻塞（新登记） | **P0-RISK-003[Intraday]** 盘中平仓（SELL Fill）Realized PnL 缺失 | 🔴 OPEN（2026-10-17 新登记；先设计，**不混入 M1**）｜⚠️ 同号不同义：Gas 费硬编码绕过为 **`P0-GAS-001`**（✅ **VERIFIED**，2026-12-08），见顶部编号勘误 |
+| P0 硬阻塞（新登记） | **P0-RISK-004** Settlement Poller Pre-settlement Bypasses PnL Risk Accounting | ✅ **VERIFIED（仅代码级预结算旁路，2026-12-08 独立判定）**；**生产结算源仍未接通（依赖 C 线 UMA + B 线 C2/C3），该部分仍 BLOCKED**（见二-F、§29、报告 `PHASE3_ROUND11_VERIFIED4_REVIEW_2026-12-08.md`） |
+| P0 硬阻塞（R10 批次） | **P0-01[R10]** `AlreadyApplied` 未验证成交集合身份 | ✅ **VERIFIED（2026-12-10，独立复审；G1 前置「真实 PG 重跑 already_applied 3 项」已由 §42 闭合）**（见 §41/§42） |
+| P0 硬阻塞（R10 批次） | **P0-02[R10]** Server 未证明接入 FillWal | ✅ **VERIFIED（2026-12-10，T-21 交付独立复审 APPROVE；G1 账务门代码侧阻断清除）**（见 §43/§44） |
+| P0 硬阻塞（R10 批次） | **P0-03[R10]** 生产 `settlement_id` 来源未证明 | ⛔ **BLOCKED**（无生产事件源/样本；依赖 C 线 UMA + B 线 C2/C3）（见 §44、§29） |
+| P0 账务门（R10 批次） | **MT-P3-04** 启动恢复三项（fill_projection_recovery / runtime_pnl_recovery / settlement_recovery） | 🔧 **FIXED（2026-12-10，T-22 交付独立复审 APPROVE；三项 unavailable 归零；T-22-R1 NULL 口径扫尾 §48）**（见 §45/§46/§48） |
+| P0（Round 07 审查） | **R7-REV-001** 同 token 不同 sid 并发竞争（无 DB 串行化、无并发测试） | 🔧 **FIXED_PENDING_REVIEW**（advisory lock + 唯一索引 + 3 个真实 PG 并发用例）（见 §15） |
+| P0 治理（Round 07 审查） | **R7-REV-006** DACL 损坏 + 整改未入库 | ✅ **VERIFIED**（审计方 2026-11-26；4 文件终验一致，Round 06/07 已 commit）（见 §15） |
+| P0 候选（Round 07b 审查） | **MT-P3-RV-001** Settlement COMMIT ambiguity 与恢复 | ⬜ **TODO（未修复）**（见二-K §1） |
+| P0 候选（Round 07b 审查） | **MT-P3-RV-002** `FillLedger::record()` 原子幂等 | ⬜ **TODO（未修复）**（见二-K §1） |
+| P0 候选（Round 07b 审查） | **MT-P3-RV-003** Preview / Commit 必须绑定相同成交快照 | ⬜ **TODO（未修复）**（见二-K §1） |
+| P0 候选（Round 07b 审查） | **MT-P3-RV-004** 生产启动必须强制 PG 与完整账务恢复 | ⬜ **TODO（与 MT-P3-04 重叠）**（见二-K §1） |
+| P0/P1 候选（Round 06 登记） | **OBS-FILL-01** Fill 事实持久化 | 🟡 **FIXED_PENDING_REVIEW（2026-12-14 实证；WAL↔PG 12 字段通过；交易所对账 provider 仍为桩、未验证）**（见二-H §3） |
+| P0/P1 候选（Round 06 登记） | **OBS-FILL-02** 启动恢复 / 冷启动重建 | 🟡 **FIXED_PENDING_REVIEW（WAL↔PG 双向完整性通过；交易所对账未验证）**（见二-H §3） |
+| P1 候选（Round 06 登记） | **OBS-FILL-03** 成交摄取完整性（分页 / 包装 / 500 条边界） | 🔧 **FIXED（代码级；待独立验证；禁止仅凭 WireMock 关闭）**（见二-H §3） |
+| P1 候选（Round 06 登记） | **OBS-FILL-04** 费用口径（成交 fee 固定 0、`feeRateBps` 未使用） | ⬜ **TODO（候选；费用来源待验证）**（见二-H §3） |
+| P0/P1 候选（Round 06 登记） | **OBS-FILL-05** 结算错误传播（`apply_settlement` 无错误返回） | 🔧 **FIXED（代码级；待独立验证；RV-001 / RV-005 残留缺陷 → 不得关闭）**（见二-H §3、二-K §4） |
+| P0/P1 候选（Round 06 登记） | **OBS-FILL-06** 订单方向权威源 | 🔧 **FIXED（代码级；待独立验证）**（见二-H §3） |
+| P0 阻塞（既有） | **OBS-FILL-07** `SettlementEvent` 缺生产级 `settlement_id` | ⛔ **未解决 / 阻塞**（POC-3 前禁止硬编码或未经验证派生；＝ `P0-03[R10]`）（见二-H §3、二-J §5） |
 | P1 开放 | P1-RISK-UNIT-001（＝B3）风险单位不一致 | 🟠 不能关闭（R6-G1，须 proto 变更授权） |
 | P1 开放（新增） | **P1-RISK-015** 撤单后迟到成交 → 预留二次释放 + 终态倒退 | 🟠 **PARTIAL**（2026-12-24：NEX-004 终态倒退子项经 WorkBuddy 独立 review + Human 接受并合入 `3b1131a`，✅ **VERIFIED**（不标 CLOSED）；2026-12-25：NEX-003 pending/reserved 守恒实现（提交链 `7cb1bf4` → `2a047f5` → `bdd29a4` → `d3a0e75` → `c23383e`，末提交 `c23383e` 为 D6-B FAILED 审计回放/幂等修复）经独立 review 接受并完成 D1-A～D9-A follow-up + follow-up review APPROVE WITH COMMENTS（major 审计回放项已由 `c23383e` 修复）；非实施者 2026-12-25 独立门禁：Rust `cargo check` exit 0、`cargo test` 704 passed / 0 failed / 1 ignored（lib 655 + server 14 + p2p 34 + doctest 1）、`pytest -q --ignore=db/tests` 163 passed、`pytest -q db/tests/test_migration_checksums.py` 1 passed（16/16 LF 哈希）；全量 `pytest -q` 的 `db/tests` 仍为本地 `testing.postgresql`/`initdb.exe` 路径 CRLF/换行 setup 报错（环境项，不声称通过）；Human 接受 review 并授权合入，主分支 `feature/trading-database` 已 `fc9c611..3e8bbfb` fast-forward 合入（6 commits；本状态文档提交在其后）；预留二次释放子项记 🟢 **VERIFIED**（Verified By：WorkBuddy 独立 review + Human 接受（2026-12-25）+ 独立门禁（Rust full 704 passed / 0 failed / 1 ignored；Python gate 163 passed；checksum 16/16 LF hashes）；历史别名 `FIXED_PENDING_REVIEW` ≡ `FIXED` 保留）；**`fc9c611..79b4f64` 7 commits 已推送至 `79b4f64`、未 CLOSED**；总体保持 PARTIAL，`LIVE = NO-GO` 不变，见 §49） |
 | P1 开放（新增） | **P1-CONSIST-016** 已成交 in-doubt 永久锁死 TradingGate + 指纹时间戳过严 + cursor 未编码 | 🟠 OPEN（R6-G3） |
-| P1 开放 | P1-010（＝B4）响应路径非原子 R-M-W | 🟠 开放 |
+| P1 开放 | P1-010（＝B4）响应路径非原子 R-M-W | 🟠 **PARTIAL**（二-F §0、§三：非原子属实，「成交事件被覆盖」机制不可达，存在可达隐患）｜⚠️ 同号不同义：另有 09-10 批次 `P1-010`（Order Dedup claim 占位失败清理，已实现，见「三、P1 清单」） |
 | P1 延期 | P1-009（＝B2）跨重启 in-doubt 空转 | ⏸️ PARTIAL（DCR-001 方案 A 已批准延期） |
+| P1 实盘阻断（Round 07 审查） | **R7-REV-002** `feeRateBps` 已解析但被丢弃，`fee=0` 硬编码 | ⛔ **BLOCKED**（补强证据）（见 §15） |
+| P1 实盘阻断（Round 07 审查） | **R7-REV-007** 交易所完整性对账未接线 | 🔴 **OPEN / IN_PROGRESS**（见 §15） |
+| P1（Round 07 审查） | **R7-REV-003** WAL append/fsync 失败仅内存 Halt | 🔧 **FIXED_PENDING_REVIEW**（durable Halt + `MemoryOnly` → 生命周期层 fatal 退出 + sidecar；6 项验收）（见 §15） |
+| P1（Round 07 审查） | **R7-REV-004** 轮转覆盖未投影归档；安全清理零调用 | 🔧 **FIXED_PENDING_REVIEW**（饱和 fail-closed + 用例；自动清理仍待投影水位）（见 §15） |
+| P1（Round 07 审查） | **R7-REV-011** 成交摄取挂在 `MARKET_EVENTS_ENABLED` 之后 | 🔴 **OPEN**（见 §15） |
+| P1 / 待验证（Round 07 审查） | **R7-REV-012** FillProjection `format!("{v:.6}")` 精度风险 | 🔧 **FIXED_PENDING_REVIEW**（`num()` → `quantize`；8 类测试）（见 §15） |
+| P1 生产阻断（Round 10 采样审查） | **T12-07** `state_sync.rs` 仍调 v1 `/positions` → 410 Gone | 🔴 **OPEN（P1，CONFIRMED）**；v1 已退役，生产对账现会 410 失败（见 §16/§17/§19） |
+| P1 实盘阻断（Round 10 采样审查） | **T12-08** 负风险市场 `v2/resolutions.price` 非赢家源（UMA 索引编码） | 🔴 **OPEN（P1）**；赢家只认 CLOB `winner` / v2 `final_price`（见 §16/§17） |
+| P1 候选（Round 10 采样审查） | **T12-10** Positions 完整性 | 🟠 **PROPOSED（P1 候选，情况 B）**；维持 PROPOSED，不升级（见 §17.3/§19.3） |
+| P1 上游数据链路 | **P1-GAMMA-002** 天气标签参数失效（`tag`/`tag_slug` 非天气标签） | 🟢 **VERIFIED（2026-12-25，独立复审 APPROVE WITH COMMENTS + 独立门禁 + Human 接受；不标 CLOSED）**（见 §49） |
+| P1 认证口径（候选） | **P1-AUTH-QUERY-001** `?query` 拼入 L2 HMAC `request_path` | 🟠 **OPEN / 生产影响未验证**（2026-12-25 静态定位已确认本地签名口径与官方 SDK 不一致；服务端是否兼容未实测，裁定前不改认证代码）（见 §49） |
+| P1 策略管线 | **P1-PIPELINE-001** registry 模式「未匹配城市」占位快照分支必现 `NameError` | 🟢 **VERIFIED（2026-12-27，非实施者判定 + Human 独立复核；不标 CLOSED）**（见 §50） |
 | 环境阻塞 | R5-009 Docker 健康检查 | ⛔ BLOCKED（无 Docker Runtime Evidence） |
 
 **✅ Round 05 正式晋升 `VERIFIED`（9 项，🔒 禁止回退）**：R5-001+A7、R5-002+A8、R5-003、R5-004、R5-007/R5-008、A2(P1-007)、A4(P1-012)、A5(P1-013)、A6(P1-014)。详见「二-G」§1。
 
-**测试门禁现状**：Rust `cargo check` 0 error；`cargo test` **419 passed / 0 failed / 1 ignored**（lib 396 + bin 4 + p0_production_validation 18 + doctest 1；ignored = B2 durable-restart DEFERRED；含 M1.1 提交 `87560c5` + Phase 1 提交）；`cargo clippy --all-targets` **0 error**（预存 warning，无本次新增）；Python `pytest` **126 passed / 0 failed**；doctest 因本机 `ERROR_PIPE_BUSY`(231) 环境性失败（本次全量运行 doctest 1 passed——单跑不触发管道耗尽）；`cargo fmt --check` = **PRE-EXISTING BASELINE FAILURE（本次 Phase 1 未新增 fmt hunk，净 −1：74→73）**（禁止声称 PASS）；`clippy -D warnings` 仍为基线失败；Docker 未实机验证。
+**测试门禁现状**（取自主分支最近一次独立门禁记录 §49（2026-12-25）/ §50（2026-12-27），本快照未复跑）：Rust `cargo check` exit 0；`cargo test --target x86_64-pc-windows-msvc` **704 passed / 0 failed / 1 ignored**（lib 655 + server 14 + p2p 34 + doctest 1；非实施者独立门禁）；Python `pytest -q --ignore=db/tests` **173 passed / 0 failed**（§50 实施者自测口径，该条记「未独立复跑」）；`pytest -q db/tests/test_migration_checksums.py` **1 passed**（16/16 LF 哈希）；**全量 `pytest -q` 不声称通过**——本地 `db/tests` 的 `testing.postgresql` / `initdb.exe` 路径 CRLF/换行 setup 报错（环境项）；`cargo fmt --check` / `clippy -D warnings` 为**预存基线失败**，**禁止声称 PASS**（二-F §六，本快照未复跑）；Docker 未实机验证（R5-009 仍 BLOCKED）。
 
-**详见章节**：**「二-M」＝Round 08：六文件源码审查 Bugtracker（11-07，最新）**；「二-L」＝Round 07b：四文件静态审查 Findings 明细（10-30）；「二-K」＝Round 07：Phase 3 四文件代码审查汇总（10-30）；「二-J」＝Round 06 追加审查：MT-P3-02 登记与 MT-P3-03 验收要求（10-23）；「二-H」＝Round 06 追加审查：Fill 事实源 / D1 持久化 / 启动恢复（10-21）；「二-G」＝Round 05 独立终审裁决 + Round 06 双 AI 交叉核验清单（10-14）；「二-F」＝Round 05 完整源码审查与整改方案（10-13）。
+**详见章节**：**最新登记条目＝「§49」**（NEX-P0 排查 / allowance 预检 / 订单终态修复断点，2026-12-18～12-27）**与「§50」**（P1-PIPELINE-001 registry「未匹配城市」占位快照分支 `NameError`，2026-12-27）；「二-M」＝Round 08：六文件源码审查 Bugtracker（11-07）；「二-L」＝Round 07b：四文件静态审查 Findings 明细（10-30）；「二-K」＝Round 07：Phase 3 四文件代码审查汇总（10-30）；「二-J」＝Round 06 追加审查：MT-P3-02 登记与 MT-P3-03 验收要求（10-23）；「二-H」＝Round 06 追加审查：Fill 事实源 / D1 持久化 / 启动恢复（10-21）；「二-G」＝Round 05 独立终审裁决 + Round 06 双 AI 交叉核验清单（10-14）；「二-F」＝Round 05 完整源码审查与整改方案（10-13）。
 
 ---
 
