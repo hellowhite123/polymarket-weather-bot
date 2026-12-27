@@ -2125,7 +2125,19 @@ python -m pytest -q
 #### 7.15.6 未完成项 — 当前断点与下一步（截至 2026-12-25）
 
 - [x] **N1-2 / N1-3 城市路由接入**（commit `9df6418`，2026-12-24 已提交）：`weather_data_ingestion/config.py` 新增 `default_enabled_locations()`，默认城市改为注册表 enabled 10 城（注册表不可用回退 NYC/Beijing）；`pipeline.py` 新增 `_sources_for_city()`（并删除未引用死常量 `_SOURCE_CLASS_BY_NAME`），采集任务从「全源×全城」改为按 `sources_for(city)` 路由（`open_meteo` 为声明性兜底标识，复用 ECMWF/JMA 内部回退路径，不新造源类）；`market_discovery/models.py` 新增 `_known_cities()`（静态 25 美国城 + 注册表 15 城，长名优先）供 `extract_location` 使用；`scanner.py` 新增 `whitelist` 参数与 `_filter_by_whitelist()`，在拉取后、registry 去重前过滤（空白名单 fail-safe 放行并记 warning）。测试：新建 `test_city_registry.py`（8 用例）、`test_market_discovery.py` 补 4 个白名单用例、新建 `test_weather_pipeline_routing.py`（13 用例，纯离线 mock 覆盖默认 10 个 enabled 城市 / 美国城只路由 noaa / 中国城只路由 caiyun / 未知城市零任务 / 注册表不可用降级全启用源 / `open_meteo` 声明性兜底不产任务 / 缺表回退 NYC+Beijing）；既有 `test_scanner` 两处构造注入 `whitelist=set()` 保持原语义。验证：指定 venv 针对性 `python -B -m pytest -q test_city_registry.py test_market_discovery.py test_weather_pipeline_routing.py -p no:cacheprovider` = 35 passed / 0 failed（退出码 0）；全量 `python -B -m pytest -q --ignore=db/tests -p no:cacheprovider` = **163 passed / 0 failed**（退出码 0；基线 138 + 25，其中本轮新增 pipeline 路由 13 用例）。**已提交 `9df6418`，待 Human Review；不自行标 VERIFIED。**
-- [ ] **N1-4 mock 端到端联调（已补立项；2026-12-25 Human 已批准启动，截至收工尚未开始）**：Goal / Allowed / Forbidden / Required Tests / Acceptance 以 `docs/PLAN_N1_city_whitelist_routing.md` §N1-4 为准；允许文件仅 `verify_city_pipeline_e2e.py`，须覆盖白名单内城市产出 `AggregatedOrder`、非白名单城市被过滤、Tier-2 城市不产生采集任务且不接盘。**2026-12-25 Human 已批准启动；截至收工尚未开始（0 代码/文档改动）。下一步：新建 `verify_city_pipeline_e2e.py`（仅此文件）按 PLAN §N1-4 覆盖三场景（白名单城市产出 `AggregatedOrder`、非白名单被过滤、Tier-2 不产采集任务不接盘）。**
+- [x] **N1-4 mock 端到端联调：🟡 FIXED（2026-12-27 Human 裁定；证据已备；`VERIFIED` 待 `P1-PIPELINE-001` 修复并移除脚本内别名后由**非实施者**判定；不标 CLOSED；`LIVE = NO-GO` 不变）**：Goal / Allowed / Forbidden / Required Tests / Acceptance 以 `docs/PLAN_N1_city_whitelist_routing.md` §N1-4 为准；允许文件仅 `verify_city_pipeline_e2e.py`，须覆盖白名单内城市产出 `AggregatedOrder`、非白名单城市被过滤、Tier-2 城市不产生采集任务且不接盘。**2026-12-25 Human 已批准启动；2026-12-27 已实施完成（脚本落地 + 证据齐备）。状态由「已批准启动 / 尚未开始」推进至 `FIXED`（证据已备）；`VERIFIED` 明确延后 —— 待 `P1-PIPELINE-001` 修复提交、脚本内别名移除并重跑通过后，由非实施者判定。本条不标 CLOSED。**
+  - **交付物**：`verify_city_pipeline_e2e.py`（**唯一新增文件**）；commit `e569f5c`（`verify: add N1-4 city pipeline e2e verifier (3 scenarios, exit-code gated)`）；未改任何生产代码 / 既有测试 / 迁移 / proto / 阈值。
+  - **证据（命令 + 结果，原样记录）**：
+    - `python -B verify_city_pipeline_e2e.py` → **退出码 0**；3 场景 PASS；断言数 S1 **16** / S2 **10** / S3 **9**；失败 **0**。
+    - `python -B -m pytest -p no:cacheprovider --ignore=db/tests` → `169 passed in 7.00s`（**0 failed**）。注意：`pytest.ini` 已含 `addopts = -q`，命令中再额外加 `-q` 会变成 `-qq` 并隐藏统计行。
+    - 运行脚本前后 `git status --short` 除该文件外**零改动**；写盘全部在临时目录，**未写** `data/market_registry.json`、日志或缓存。
+    - **阈值零放宽**：脚本打印 12 项生产默认值原样未改；场景 2、3 不依赖任何放宽。
+  - **Known deviations / 状态注入**（原样登记于此，**不得**只留在脚本 print 里）：
+    - **S1 状态注入**：`DeviationTracker` 12 条历史偏差样本经生产 `save/load` 路径写入临时目录作为初始状态。**原因**：生产 `is_extreme()` 要求样本数 n ≥ 10（`is_significant`），空追踪器永不产生信号。**阈值未改**（Human 2026-12-27 同意）。
+    - **预报 `valid_time = now + 2h`**：相对取值。生产 `extract_probability` 只取 `[now, now+24h]` 窗口，固定绝对时间会漂出窗口。**非放宽**（Human 2026-12-27 同意）。
+    - **S3 测试替身**：`IngestionPipeline.__new__`、实例级替换 `_init` / `_fetch_and_clean`、`_StaticGammaClient`、`FIXED_END_TS` —— 仅进程内生效，不改文件、不触网、不落盘到仓库 `data/`。
+    - **S2 依赖**：S2 之所以跑通，**依赖脚本内进程别名 `ensure_pipeline_alias()`**，绕过尚未修复的 `P1-PIPELINE-001`（`strategy_engine/pipeline.py:50` 定义 `__normalize_location_safe` vs `:1085` / `:1109` 调用 `_normalize_location_safe` → `NameError`）。因此**不得**表述为「未经任何补丁的生产全链路通过」。
+  - **后续条件（`VERIFIED` 前置）**：`P1-PIPELINE-001` 修复提交后，删除 `ensure_pipeline_alias()` 及顶部缺陷打印块（**不留死代码**），重跑三个场景并要求 exit 0，作为 N1-4 的最终证据；届时才可提请 `VERIFIED`（由非实施者判定）。
 - [ ] **N1-5 剩余测试与城市配置文档（已补立项；2026-12-25 Human 已批准启动，截至收工尚未开始）**：Goal / Allowed / Forbidden / Required Tests / Acceptance 以 `docs/PLAN_N1_city_whitelist_routing.md` §N1-5 及验收门禁为准；剩余范围为城市配置说明（加城、启用 Tier-2、数据源与凭证对照）及计划内尚未覆盖的测试。现有 `test_city_registry.py` / `test_market_discovery.py` 随 N1-2/N1-3 审查，不重复记为 N1-5 已完成。**2026-12-25 Human 已批准启动；截至收工尚未开始（0 代码/文档改动）。下一步：补 `docs/` 城市配置说明（加城 / Tier-2 启用 / 数据源与凭证对照）及计划内未覆盖测试。**
 - [ ] **von-neumann v0 实现未启动**：spec 已冻结于 `D:\WorkBuddyData\VON_NEUMANN`，未进入本仓库。下一步：待 Human 定 paper 观察期验收标准后启动两城纵切。
 - [x] **`feature/trading-database` 的 7 commits（`fc9c611..79b4f64`）已推送至 `79b4f64`**：含 NEX-003 提交链 `7cb1bf4` / `2a047f5` / `bdd29a4` / `d3a0e75` / `c23383e`、合入后的门禁证据 docs 提交 `3e8bbfb` 及 NEX-003 VERIFIED 状态文档提交 `79b4f64`；主分支 `feature/trading-database` 已 `git merge --ff-only omos/nex-p0-repair` 线性合入 `fc9c611..3e8bbfb`（6 commits），worktree `nex-p0-repair` 与 `omos/nex-p0-repair` 已快进至主分支最新 tip。该 5 commits（`c02b2c5`/`8facac0`/`f5b92e2`/`3a9f67d` + 状态 docs 提交 `85afa11`）已于 2026-12-25 推送至 `85afa11`；`origin/feature/trading-database == HEAD == 85afa11`（`fc9c611..85afa11` 全部已推送）。
@@ -2180,3 +2192,28 @@ python -m pytest -q
   - **验证（2026-12-25，实施者自测，非独立验证）**：`python -B -m pytest -q test_market_discovery.py -p no:cacheprovider` = **20 passed / 0 failed**（exit 0；基线 14 + 新增 6）；`python -B -m pytest -q --ignore=db/tests -p no:cacheprovider` = **169 passed / 0 failed**（exit 0；基线 163 + 新增 6）；`python -B test_market_discovery.py` = **90 通过 / 0 失败**（exit 0）。**未运行全量 `pytest -q`**（`db/tests` 本地 `testing.postgresql` / `initdb.exe` 环境问题仍在，不声称通过）。
   - **残余风险 / 限制**：无 `tags` 时关键词判定为启发式。**误放行（false positive）**：非天气盘问题/slug 含 `heat`/`storm`/`thunder`/`hurricane`/`cyclone` 等词时会被放行，例如 "Miami Heat"（heat）、"Oklahoma City Thunder"（thunder）、"Carolina Hurricanes"（hurricane）、"Seattle Storm"（storm）、"Iowa State Cyclones"（cyclone）；**误过滤（false negative）**：未命中词表的真实天气/气候盘会被跳过，例如 "tropical depression"、"precipitation"、"sunny"；显式非天气 `tags` 存在时以 tags 为准，不受关键词影响。2026-12-25 只读 `tag_id=84` 样本 20 条中，**measles 条目（`Will there be at least 10000 measles cases in the U.S. in 2026?`）被关键词启发式有意过滤，19/20 通过**（与 `test_is_weather_market_raw` 反例一致）；实测响应无 `tags`/`category`，类别断言无法仅依赖 tags。**mock 降级触发条件**：构造参数 `allow_mock_fallback=True` 或环境变量 `ALLOW_MOCK_FALLBACK=1/true/yes`（忽略大小写）；环境变量存在时覆盖构造参数（设为 `1/true/yes` 为 True，其他值为 False），未设置时沿用构造参数；启用后在 API 异常 / 空列表 / 类别校验失败时返回 `is_mock=True` 的 mock，默认 fail-closed。未做真实网络端到端验证（测试全离线 mock）；独立复审已完成（APPROVE WITH COMMENTS，2026-12-25）。
   - **独立复审与接受（2026-12-25）**：Verified By：独立复审 APPROVE WITH COMMENTS（2026-12-25）+ 独立门禁（`test_market_discovery.py` 20 passed；Python gate 169 passed；checksum 1 passed）+ Human 接受（2026-12-25）。独立门禁口径：`test_market_discovery.py` 20 passed（基线 14 + 新增 6）；Python 全量 `pytest -q --ignore=db/tests` 169 passed；`pytest -q db/tests/test_migration_checksums.py` checksum 1 passed；全量 `pytest -q` 的 `db/tests` 仍为本地 `testing.postgresql`/`initdb.exe` 环境项，不声称通过。状态由 🟡 FIXED 升级为 🟢 VERIFIED（**不标 CLOSED**）；残余风险 / 限制保留（见上）。已随 `c02b2c5` 于 2026-12-25 推送；`origin/feature/trading-database == HEAD == 85afa11`。**状态**：🟢 VERIFIED（不标 CLOSED）；`LIVE = NO-GO` 不变。
+
+#### 7.15.9 P1-PIPELINE-001 registry 模式「未匹配城市」占位快照分支 `NameError`（2026-12-27 Human 授权登记与修复）
+
+> **性质**：新登记 P1 缺陷修复任务；本节**仅登记**（Goal / Allowed / Forbidden / Required Tests / Acceptance），**未施工**。
+> **总状态**：🔴 `LIVE = NO-GO` 不变。
+
+- **P1-PIPELINE-001 — ⬜ TODO（2026-12-27 Human 授权登记与修复）**
+  - **Task ID**：`P1-PIPELINE-001`（`BUG_TRACKER.md` §50；授权：2026-12-27 伯森先生批准登记并修复）。
+  - **Goal**：修复 `strategy_engine/pipeline.py` 中 registry 模式下「注册表无匹配城市 → 占位快照 0.5」分支**必然触发的 `NameError`**，使该兜底分支真正可用而不是崩溃；改动最小、**语义保持不变**。
+  - **Allowed Files**：`strategy_engine/pipeline.py`；`test_market_discovery.py`（或新建专用测试文件 —— 由实施者自行选择）。
+  - **Forbidden**：
+    - 不得改动任何阈值 / Risk Model / 交易语义；
+    - 不得改动 `pipeline.py` 中其他任何逻辑；
+    - **不得新增双下划线别名 shim**（不得新增 `__normalize_location_safe` 别名或兼容层）；
+    - 不得改动 `:1085` / `:1109` 两处调用点（其写法已正确）；
+    - 不得有 Rust / proto / config 变更；
+    - 不得改写（rebase / squash / amend / reset）任何已提交历史。
+  - **Required Tests**：
+    - `_load_registry_markets`（单源分支）：断言 `token_id == f"unmatched_{loc}"`、`yes_price == no_price == 0.5`，且**不抛异常**；
+    - `_load_registry_markets_multi`（多源分支）：同上三项断言；
+    - 端到端：`run(market_mode="registry")` 对**未匹配城市**不抛异常；
+    - 新测试必须**自建临时 forecast JSON**，**不得依赖** `data/raw/noaa_NewYork_20260729T130543Z.json`（该文件缺失时既有 `test_pipeline_registry()` 会静默 SKIP）；
+    - 保留「先红后绿」证据：新测试在修复前**必须失败**、修复后**必须通过**。
+  - **Acceptance**：最小修复 = 把 `:50` 的定义名改为 `_normalize_location_safe`（**不加别名**、**不动两处调用点**）；新测试先红后绿；Python 门禁 `python -B -m pytest -p no:cacheprovider --ignore=db/tests` 保持 **169 passed / 0 failed** 且新增测试全绿（注意：`pytest.ini` 已含 `addopts = -q`，命令中再加 `-q` 会变成 `-qq` 并隐藏统计行）；无 Rust / proto / 风险阈值 / 交易语义改动；产出 `git diff` 供 Human review；状态机 `TODO → IN_PROGRESS → FIXED → VERIFIED → CLOSED`，其中 `VERIFIED` 由**非实施者**判定。
+  - **状态 / 授权**：`TODO`（2026-12-27 Human 批准登记并修复）；`LIVE = NO-GO` 不变。

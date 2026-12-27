@@ -2094,3 +2094,19 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
   - **验收证据**：修复提交 `c4fd3ec`（父 `986a0f8`），worktree `tst-002` 提交、主分支 `--ff-only` 合入；日志 `C:\Users\32389\AppData\Local\Temp\opencode\tst002_gate_20261224_230114\`；全新集群 #1 跑前 `app_role=0`、第一命令即全量 `cargo test --offline --target x86_64-pc-windows-msvc` exit 0 = **614 passed / 0 failed / 1 ignored**（lib 568 + init_wallet 0 + server 11 + p0_production_validation 34 + doctest 1），跑后 `app_role=1`；全新集群 #2 `app_role=0` → lib 568 passed / 1 ignored、全量 614；`cargo check --offline` exit 0；临时 PG 127.0.0.1:55433 已停并清理、5432 未触碰。
   - **边界**：进程级锁覆盖 `cargo test` 单进程；未来 nextest / 多进程并发同一 DSN 或 `examples/fill_recovery_harness.rs` 需另评估 PG advisory lock；新增迁移 fixture 必须调用 `acquire_migration_lock`；不改 0006/CHECKSUMS。
   - **状态**：`Verified By：全新空集群门禁证据 + 独立 diff 复核 + Human 2026-12-24 确认合入`，不标 CLOSED。
+
+### 50. P1-PIPELINE-001 registry 模式「未匹配城市」占位快照分支必现 `NameError`（2026-12-27 Human 授权登记与修复）
+
+> **性质**：新登记 P1（缺陷已由 Human 核实）；状态 `TODO`；**本轮仅登记，未实施、未验证**；`LIVE = NO-GO` 不变。
+> **授权**：2026-12-27 伯森先生批准登记并修复；任务范围（Goal / Allowed / Forbidden / Required Tests / Acceptance）见 `MASTER_TASKS.md` §7.15.9。
+
+- **P1-PIPELINE-001 — 🟠 OPEN / TODO（2026-12-27 Human 授权登记与修复）**：**registry 模式下「注册表无匹配市场 → 占位快照 0.5」分支必然抛 `NameError`**
+  - **缺陷（Human 核实）**：`strategy_engine/pipeline.py:50` 在**模块级**定义为 `def __normalize_location_safe(location: str)`（双下划线），而 `:1085` / `:1109`（位于 `StrategyPipeline` 方法内、无 `self.` 前缀）以 `_normalize_location_safe`（单下划线）调用 → 模块全局查找失败 → **`NameError`**。
+  - **根因说明（更正）**：**模块级**双下划线标识符**不受** Python 名字改写（name mangling）影响（名字改写只发生在类体内部）；因此本缺陷**与 `market_discovery` 是否可导入无关**，也不是导入失败引起的 —— 缺陷性质单纯是**定义名与调用名不一致**（`__x` vs `_x`）。
+  - **溯源**：`git blame` 显示 `:50` 来自 **init 提交 `8e6934d`（2026-08-12）** → 「占位快照」兜底分支**从未生效过**。
+  - **引用面**：全仓 Python 检索中，`strategy_engine/pipeline.py` 内**仅此 3 处**（`:50` 定义 + `:1085` / `:1109` 两处调用）；`__normalize_location_safe` **无其他调用者**（`verify_city_pipeline_e2e.py` 内仅有进程内别名补齐 shim，属测试脚本手段，**不在本任务范围**，不得改动该文件）。
+  - **触发路径**：`market_mode="registry"` → `_load_registry_markets` / `_load_registry_markets_multi` → `_registry_market_for` 返回 `None` → 进入占位 0.5 分支 → 崩溃。
+  - **既有覆盖缺口**：`test_market_discovery.py:849` `test_pipeline_registry()` 只覆盖**匹配成功**路径，且在 `data/raw/noaa_NewYork_20260729T130543Z.json` 缺失时**静默 SKIP**（打印 `[SKIP]` 后 `return`）→ 该缺陷从未被任何测试覆盖。
+  - **影响说明**：修复后仅使「占位 0.5」兜底**真正生效**（不再崩溃）；**并不使占位市场变为可交易**（占位 `token_id=unmatched_<loc>` 非真实市场）。
+  - **修复方向（授权范围；不在本条实施）**：把 `:50` 的定义名改为单下划线 `_normalize_location_safe`；**不得**新增双下划线别名 shim；**不得**改动 `:1085` / `:1109` 两处调用点（其写法已正确）。
+  - **状态**：`TODO`（2026-12-27 Human 授权登记与修复）；`LIVE = NO-GO` 不变。
