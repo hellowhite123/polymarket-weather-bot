@@ -1082,7 +1082,7 @@ python -m pytest -q
 - **MT-P3-02**：有条件批准开始实施（实施权限，非实现验收）。
 - **MT-P3-03**：待第三阶段交付审查后决定。
 - **MT-P3-04**：仍未批准。
-- **整体**：🔴 `LIVE NO-GO` 维持；`P0-RISK-001 = PARTIAL`；`P0-RISK-004` 未 `VERIFIED/CLOSED`。
+- **整体**：🔴 `LIVE NO-GO` 维持；`P0-RISK-001 = PARTIAL`；`P0-RISK-004` 未 `VERIFIED/CLOSED`。 📌（历史表述，2026-10-19～10-30；已被 2026-12-08 独立审计判定取代：代码级预结算旁路 ✅ **VERIFIED**，生产结算源（UMA / C2 / C3）仍 ⛔ **BLOCKED**；Human 2026-12-27 裁定以该独立判为准；见 `docs/PHASE3_ROUND11_VERIFIED4_REVIEW_2026-12-08.md`、修复提交 `fe53960`）
 
 ---
 
@@ -1117,7 +1117,7 @@ python -m pytest -q
 | **MT-P3-05** | 待 MT-P3-04 后另行安排 |
 
 - 不得自动标记 `VERIFIED` / `CLOSED`。
-- `P0-RISK-001` 继续 `PARTIAL`；`P0-RISK-004` 未 `VERIFIED/CLOSED`。
+- `P0-RISK-001` 继续 `PARTIAL`；`P0-RISK-004` 未 `VERIFIED/CLOSED`。 📌（历史表述，2026-10-19～10-30；已被 2026-12-08 独立审计判定取代：代码级预结算旁路 ✅ **VERIFIED**，生产结算源（UMA / C2 / C3）仍 ⛔ **BLOCKED**；Human 2026-12-27 裁定以该独立判为准；见 `docs/PHASE3_ROUND11_VERIFIED4_REVIEW_2026-12-08.md`、修复提交 `fe53960`）
 - `OBS-FILL-03`、`OBS-FILL-06`：代码级修复声明，**等待独立验证**。
 - `OBS-FILL-04`：费用来源待验证，**保持候选**。
 
@@ -1159,7 +1159,7 @@ python -m pytest -q
 - MT-P3-03 完成并提交报告后，**先独立审查**，再决定 MT-P3-04。
 - MT-P3-04（启动恢复门禁）未完成且未独立验证前，**不得**声称启动恢复链路闭环。
 - 所有关键持久化、恢复与对账条件通过独立验证前，整体保持 **`LIVE NO-GO`**。
-- `P0-RISK-001 = PARTIAL`；`P0-RISK-004` 未 `VERIFIED/CLOSED`。
+- `P0-RISK-001 = PARTIAL`；`P0-RISK-004` 未 `VERIFIED/CLOSED`。 📌（历史表述，2026-10-19～10-30；已被 2026-12-08 独立审计判定取代：代码级预结算旁路 ✅ **VERIFIED**，生产结算源（UMA / C2 / C3）仍 ⛔ **BLOCKED**；Human 2026-12-27 裁定以该独立判为准；见 `docs/PHASE3_ROUND11_VERIFIED4_REVIEW_2026-12-08.md`、提交 `fe53960`）
 
 #### 7.8.7 实施记录（2026-10-29，MT-P3-03）
 
@@ -1212,7 +1212,7 @@ python -m pytest -q
 | `MT-P3-RV-001` | Settlement COMMIT ambiguity 与恢复 | P0 | 🔧 Batch 1 已修复（待复审） | MT-P3-03 修复轮 |
 | `MT-P3-RV-002` | `FillLedger::record()` 原子幂等 | P0 | 🔧 Batch 1 已修复（待复审） | MT-P3-01/03 修复轮 |
 | `MT-P3-RV-003` | Preview / Commit 绑定同一成交快照 | P0 | 🔧 Batch 1 已修复（待复审） | MT-P3-03 修复轮 |
-| `MT-P3-RV-004` | 生产启动强制 PG 与完整账务恢复 | P0 | ⚠️ 门禁已实现；恢复链未实现（MT-P3-04） | MT-P3-04 |
+| `MT-P3-RV-004` | 生产启动强制 PG 与完整账务恢复 | P0 | ⚠️ 门禁已实现；恢复链由 MT-P3-04（`b631f1c`）交付；RV-004 本身无独立复审 | MT-P3-04 |
 | `MT-P3-RV-005` | Service `AlreadyApplied` / `Ambiguous` 错误处理 | P1 | 🔧 Batch 1 已修复（待复审） | MT-P3-03 修复轮 |
 | `MT-P3-RV-006` | `SettlementRepo` 幂等与数据完整性 | P1 | ⬜ TODO（未修复） | MT-P3-03 修复轮 |
 | `MT-P3-RV-007` | 数值精度与合法性 | P1 | ⬜ TODO（未修复） | MT-P3-03 修复轮 |
@@ -1221,6 +1221,10 @@ python -m pytest -q
 | `MT-P3-RV-010` | 凭证与 `MarketEventPoller` Fail-Closed | P1 | ⬜ TODO（未修复） | MT-P3-04 |
 | `MT-P3-RV-011` | Fill Projection 与 watermark 生产接线 | P1 | ⬜ TODO（未接线） | MT-P3-04 |
 | `SR-011` ~ `SR-013`、`FR-010`、`SRV-008/009` | 时间戳范围、`fills_updated` 语义、测试隔离、slippage 口径、错误上下文与恢复输出 | P2 | ⬜ TODO | 各修复轮 |
+
+> **断点（2026-12-27）**：`MT-P3-RV-001` / `RV-002` / `RV-003` 代码已入库（`a692590`，2026-11-26），但**至今无任何非实施者独立复审**；`RV-004` 门禁已实现、恢复链由 `MT-P3-04`（`b631f1c`）交付，**RV-004 本身亦无独立复审**。四项均为「只做了一半」。
+> **下一步**：由非实施者（拟 WorkBuddy 或 Gemini）按 `docs/REVIEW_PACKET_MT-P3-RV_BATCH1_2026-12-27.md` 复审，逐条回填 verdict（APPROVE / APPROVE WITH COMMENTS / REJECT + 复审人身份 + 日期 + 复审的 commit + 门禁数字与退出码 + 是否可标 `VERIFIED`）；仍 OPEN 的子项 `SR-002` / `SR-003` / `FR-007` / `SRV-002` 不得随本次复审关闭。
+> **约束**：复审人**未定**；未回填 verdict 前不得标 `VERIFIED` / `CLOSED`；`LIVE = NO-GO` 不变。
 
 ##### 7.9.2 定位参考（实施者自查，不作为“已修复/已复现”结论）
 
@@ -2029,8 +2033,8 @@ python -m pytest -q
 
 | 桶 | 项 | 真实状态（BUG_TRACKER） | 正确动作 |
 |---|---|---|---|
-| **已 FIXED 待 VERIFIED** | P0-GAS-001（历史别名 P0-RISK-003(Gas)）、P0-RISK-004、P0-EXEC-004、P0-EXEC-005 | 🟢 代码级 FIXED（09-17），未独立验证 | **不是「清零/处理」，是补三重证据（git diff + 测试 + 调用链）判 VERIFIED**；严禁自证 |
-| **BLOCKED 依赖 UMA / 外部样本** | P0-RISK-001（生产结算源 UMA + 跨重启持久化 BLOCKED）、P0-RISK-004（生产源未接通）、P0-03[R10]（无生产事件源/样本） | 🔴 PARTIAL / BLOCKED | **A 线内部无法闭环**，依赖 C 线（UMA）+ B 线（C2/C3 样本）；不得当作可独立清零项 |
+| **已 FIXED 待 VERIFIED** | P0-GAS-001（历史别名 P0-RISK-003(Gas)）、P0-RISK-004、P0-EXEC-004、P0-EXEC-005 | 🟢 代码级 FIXED（09-17），未独立验证 | **不是「清零/处理」，是补三重证据（git diff + 测试 + 调用链）判 VERIFIED**；严禁自证 📌（本桶「未独立验证」对 **P0-RISK-004** 而言为历史表述，2026-10-19～10-30；已被 2026-12-08 独立审计判定取代：代码级预结算旁路 ✅ **VERIFIED**，生产结算源（UMA / C2 / C3）仍 ⛔ **BLOCKED**；Human 2026-12-27 裁定以该独立判为准；见 `docs/PHASE3_ROUND11_VERIFIED4_REVIEW_2026-12-08.md`、提交 `fe53960`） |
+| **BLOCKED 依赖 UMA / 外部样本** | P0-RISK-001（生产结算源 UMA + 跨重启持久化 BLOCKED）、P0-RISK-004（生产源未接通）、P0-03[R10]（无生产事件源/样本） | 🔴 PARTIAL / BLOCKED | **A 线内部无法闭环**，依赖 C 线（UMA）+ B 线（C2/C3 样本）；不得当作可独立清零项 📌（**P0-RISK-004**：本行「生产源未接通 / BLOCKED」部分仍成立；其「已 FIXED 待独立验证」的历史表述（2026-10-19～10-30）已被 2026-12-08 独立审计判定取代：代码级预结算旁路 ✅ **VERIFIED**，生产结算源仍 ⛔ **BLOCKED**；Human 2026-12-27 裁定以该独立判为准；见 `docs/PHASE3_ROUND11_VERIFIED4_REVIEW_2026-12-08.md`、提交 `fe53960`。**P0-03[R10]**：「无生产事件源/样本 → BLOCKED」为历史表述，2026-12-08 §7.14 口径；已被 2026-12-27 Human 裁定取代为 🔴 **OPEN — 等外部输入**（T12-03 适配器 / T12-04 生产者 / G6 / Human）；实质未变，仍无生产事件源/样本） |
 | **OPEN 待设计/实施** | P0-RISK-002（结算窗口 fail-closed）、P0-RISK-003[Intraday]（先设计不混 M1）、P0-BUYNO-001、P0-GAMMA-001、P0-FORECAST-001、P0-01[R10]（待复审）、P0-02[R10]（IN_PROGRESS） | 🔴 OPEN / IN_PROGRESS | 才是真正的「清零」对象；需 OpenCode 授权 + 六态状态机，不得跳过 |
 
 > 🔴 红线不变：A 线不因「优先推进」而绕过 BUG_TRACKER Finding 状态机、不经授权直接改代码、不把 FIXED 待验证项自证 VERIFIED。
