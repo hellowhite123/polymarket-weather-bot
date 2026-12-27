@@ -47,7 +47,7 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
-def __normalize_location_safe(location: str) -> str:
+def _normalize_location_safe(location: str) -> str:
     """城市名归一化用于跨模块匹配（market_discovery 不可用时本地兜底）。"""
     try:
         from market_discovery.models import normalize_location
