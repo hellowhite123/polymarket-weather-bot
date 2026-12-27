@@ -76,7 +76,7 @@ Polymarket 逐城市天气盘当前**极薄**（实测 1000 个活跃市场，�
 
 ## N1-4 mock 端到端联调
 
-> **状态**：TODO — 2026-12-25 Human 已批准启动；截至当日收工尚未开始（未创建脚本、未执行联调）。
+> **状态**：✅ **VERIFIED（2026-12-27，非实施者判定）** — 2026-12-27 实现 `verify_city_pipeline_e2e.py`（commit `e569f5c`）；`P1-PIPELINE-001` 于 `4c262f5` 修复后，N1-4 进程内别名于 `4a6d924` 移除；非实施者于 2026-12-27 判 `VERIFIED`（记录提交 `e437dcb`）。
 
 新建 `verify_city_pipeline_e2e.py`：
 - 用 mock 盘（白名单内城市，如 New York）走「发现→预报匹配→策略→聚合→风控」全链路，断言能产出 `AggregatedOrder`。
@@ -94,7 +94,7 @@ Polymarket 逐城市天气盘当前**极薄**（实测 1000 个活跃市场，�
 ---
 
 ## 验收门禁（每个子项提交前）
-- `python -m pytest -q` 全绿（基线 123，新增用例后应 ≥125）。
+- Python 门禁 `python -B -m pytest -p no:cacheprovider --ignore=db/tests` 现行基线 173 passed / 0 failed，新增用例后 ≥173+n；全量 `pytest -q` 受 `db/tests` 本地 initdb 环境限制不声称通过。
 - 不触碰 Rust 侧 / proto / 风控阈值 / 交易语义。
 - `git status` 除 N1 授权文件外无多余改动。
 - 若 `fast/*.rs` 再现文件锁：N1 不动 Rust，不应受影响；如误触，用 `git archive HEAD | tar -x -C <tmp>` 验证。

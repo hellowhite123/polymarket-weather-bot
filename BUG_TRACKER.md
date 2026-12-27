@@ -5,6 +5,8 @@
 
 ---
 
+> **编号勘误（2026-12-27）**：`P0-RISK-003` 历史上同时指代**两个不同 Finding** ——「盘中平仓（SELL Fill）Realized PnL 缺失」（顶部条目，🔴 **OPEN**，**仍用 `P0-RISK-003`**）与「Gas 费保护被硬编码 `0` 绕过」（✅ **VERIFIED**，**现更正为 `P0-GAS-001`**，历史别名 `P0-RISK-003(Gas)`）。二者**同号不同义**；本勘误仅统一 Gas 条目编号，**不改动任何 Finding 的状态与级别**。
+
 ## 〇、当前总体裁决（2026-10-14 最新）
 
 > 🔴 **LIVE = NO-GO** ｜ 终审基线 `7c75285` / `a2dde81`
@@ -150,11 +152,11 @@
 |------|------|------|--------|
 | P0-RISK-001 | 日亏熔断从未触发（`post_check` 生产零调用） | CONFIRMED / P0 | G1 |
 | P0-RISK-002 | 结算窗口（2h 禁开 Buy）未接线，且未知即放行 | CONFIRMED / P0 | G1 |
-| P0-RISK-003 | Gas 费保护被硬编码 `0` 绕过 | CONFIRMED / P0 → ✅ **VERIFIED（09-17 修复，2026-12-08 独立判定；9 gas 测试实测通过）** | G1 |
+| P0-GAS-001 | Gas 费保护被硬编码 `0` 绕过（历史别名 P0-RISK-003(Gas)，与顶部 SELL PnL 条目同号不同义） | CONFIRMED / P0 → ✅ **VERIFIED（09-17 修复，2026-12-08 独立判定；9 gas 测试实测通过）** | G1 |
 | P0-EXEC-004 | 实时成交链不生效（`/data/trades` 无 L2 认证 + token 列表恒空 + 错误吞没） | CONFIRMED / P0 → ✅ **VERIFIED（09-17 修复，2026-12-08 独立判定；31 market_events 测试实测通过）** | G2 |
 | P0-EXEC-005 | Maker 成交未按 `trader_side`/`maker_orders` 归属本方方向 | CONFIRMED / P0 → ✅ **VERIFIED（09-17 修复，2026-12-08 独立判定；maker/taker 方向测试通过）** | G3 |
 
-> **2026-12-08 独立验证**：P0-RISK-003[Gas] / P0-EXEC-004 / P0-EXEC-005 / P0-RISK-004（仅代码级旁路）四项判 `VERIFIED`。详见 `docs/PHASE3_ROUND11_VERIFIED4_REVIEW_2026-12-08.md`。
+> **2026-12-08 独立验证**：P0-GAS-001 / P0-EXEC-004 / P0-EXEC-005 / P0-RISK-004（仅代码级旁路）四项判 `VERIFIED`。详见 `docs/PHASE3_ROUND11_VERIFIED4_REVIEW_2026-12-08.md`。
 > ⚠️ 环境限制：本机 `cargo test --lib` = 514 passed / **22 failed（全部「需要真实 PostgreSQL」环境性失败，已逐项验根因）** / 1 ignored；判定不依赖这 22 项，G1 账务门 PG 验证须在有真实 PG 环境执行。
 
 > 独立审查方另确认：P1-035 维持 `FIXED / Verification Pending`，不得由实施者自证 VERIFIED。
@@ -1752,11 +1754,11 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 > **框架采纳，三处须修正**：① A 线「逐项清零」表述过度简化，P0 真实状态分三桶；② 三线并非真并行，有硬依赖；③ C 线须收敛范围 + 独立取证。
 
 - **A 线三桶（回 §〇 核验后）**：
-  - **已 FIXED 待 VERIFIED**：P0-RISK-003[Gas]、P0-RISK-004、P0-EXEC-004、P0-EXEC-005（🟢 代码级 FIXED 09-17）→ 动作是**补三重证据判级**，不是「清零」；严禁自证。
+  - **已 FIXED 待 VERIFIED**：P0-GAS-001、P0-RISK-004、P0-EXEC-004、P0-EXEC-005（🟢 代码级 FIXED 09-17）→ 动作是**补三重证据判级**，不是「清零」；严禁自证。
   - **BLOCKED 依赖 UMA/外部样本**：P0-RISK-001（PARTIAL，生产结算源+持久化 BLOCKED）、P0-RISK-004（生产源未接通）、P0-03[R10]（BLOCKED）→ A 线内部无法闭环，依赖 C 线 + B 线 C2/C3。
   - **OPEN 待设计/实施**：P0-RISK-002、P0-RISK-003[Intraday]、P0-BUYNO-001、P0-GAMMA-001、P0-FORECAST-001、P0-01[R10]、P0-02[R10]（IN_PROGRESS）→ 真正的清零对象，需授权 + 六态状态机。
 - **交叉依赖**：P0-RISK-001/RISK-004 生产结算源、P0-03[R10] settlement_id 源 → 依赖 C 线；P0-03[R10] 另依赖 B 线 C2/C3。三线为**战略并行、执行有硬依赖**。
-- **优先级（2026-12-08 读代码后修正）**：① **4 项已 FIXED 补验证**（P0-RISK-003[Gas]/RISK-004/EXEC-004/005）——唯一零前置纯审计动作，审计方可立即启动 → ② **B 线 Human 拍板**（D1-A/D1-B/D2/B5，解锁面最大）→ ③ **G1 账务门**（需先授权 MT-P3-04 + 外部凭据；P0-01[R10] 复审可并行）→ ④ C 线 UMA 并行 → ⑤ OPEN 项逐项授权。
+- **优先级（2026-12-08 读代码后修正）**：① **4 项已 FIXED 补验证**（P0-GAS-001/RISK-004/EXEC-004/005）——唯一零前置纯审计动作，审计方可立即启动 → ② **B 线 Human 拍板**（D1-A/D1-B/D2/B5，解锁面最大）→ ③ **G1 账务门**（需先授权 MT-P3-04 + 外部凭据；P0-01[R10] 复审可并行）→ ④ C 线 UMA 并行 → ⑤ OPEN 项逐项授权。
 - 🔴 **修正说明**：初版把 G1/P0-02 列第 1 属误判。源码实证：`startup_gate.rs:281-292` 三项 recovery 硬编码 `Unavailable` → production 恒 `RecoveryIncomplete`；修复即 `MT-P3-04`，台账明载「未批准/待授权」（`MASTER_TASKS:979/1067/1084/1116`）；`server.rs:178-182` completeness reconciliation 缺交易所成交源恒 `Unavailable`。故 G1 非「可直接推进」，须先授权 + 外部凭据。
 - **红线**：不因「优先推进」绕过 Finding 状态机、不经授权改代码、不自证 VERIFIED、不擅自动 `MT-P3-04`；UMA 结论须独立抓官方文档/合约/链上事件，不采信 GPT 记忆。
 - **状态不变**：`LIVE=NO-GO`；未产生任何授权、未改变任何 Finding 状态。
@@ -1768,7 +1770,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 
 | Finding | 修复提交 | 实测证据 | 判定 |
 |---|---|---|---|
-| P0-RISK-003[Gas] | `cb6d768`（service.rs +161） | `cargo test --lib gas` = 9 passed；含 `test_gas_protection_rejects_high_gwei`、`test_place_order_fails_closed_when_gas_fetch_fails` | ✅ VERIFIED |
+| P0-GAS-001 | `cb6d768`（service.rs +161） | `cargo test --lib gas` = 9 passed；含 `test_gas_protection_rejects_high_gwei`、`test_place_order_fails_closed_when_gas_fetch_fails` | ✅ VERIFIED |
 | P0-EXEC-004 | `97adf69`（server.rs +44、market_events.rs +408） | `cargo test --lib market_events` = 31 passed；含 L2 认证 / token 列表 / 错误不吞 / 分页 fail-closed | ✅ VERIFIED |
 | P0-EXEC-005 | `e02d26f`（market_events.rs +74、state_sync.rs +77） | 同上；含 maker 反转 / 多单无匹配不误判 / taker 不误伤 | ✅ VERIFIED |
 | P0-RISK-004 | Phase 1（10-19） | `test_mark_settled_emits_only_never_settles_ledger` 等 passed；Poller 类型不持有 FillLedger（源码结构） | ✅ VERIFIED（**仅代码级旁路**；生产源仍 BLOCKED） |
@@ -1875,7 +1877,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 - **加分项**：OpenCode 主动发现 §3.4 关联观察——`position_sizer.py` docstring 声明 market_price 是 YES 价格但策略传 `price_for(direction)`（BUY_NO 时是 NO 价格），`_kelly` 的 `q=1-p`/`cost=1-price` 在 BUY_NO 下**双重取反** → 与限价错位同源，属同一 BUY_NO 定价链问题。本审计核实属实。
 - **处置**：P0-BUYNO-001 维持 `OPEN`；修复需 **T-18 指令 + Human 授权**（定价语义属策略域变更）；湿度 std 待 Human 裁定后小改启用。
 - **状态变更（本轮唯一）**：P0-FORECAST-001 `OPEN` → ✅ **VERIFIED**。`LIVE=NO-GO` 不变。
-- **历史 P0 进度**：已清 6 项（RISK-003[Gas]/RISK-004/EXEC-004/EXEC-005/GAMMA-001/FORECAST-001）；剩 6 项（BUYNO 待修 + RISK-001/002/003[Intraday] 需授权 + P0-01/02/03[R10] 待复审/授权/外部输入）。
+- **历史 P0 进度**：已清 6 项（GAS-001/RISK-004/EXEC-004/EXEC-005/GAMMA-001/FORECAST-001）；剩 6 项（BUYNO 待修 + RISK-001/002/003[Intraday] 需授权 + P0-01/02/03[R10] 待复审/授权/外部输入）。
 
 ### 36. T-18 指令 — P0-BUYNO-001 定价链修复（2026-12-08，Human 三项拍板后出）
 
@@ -1923,7 +1925,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 - **四条复审重点全过**：① 文件数恰好 3（2 策略 + 1 测试），多一个即退回的红线守住；② 两处换算写法与 T-18 语义一致（`forecast_deviation` 为三元风格、T-19 为 if/else 块——均符合指令示例，语义相同，仅风格差异，记录备查）；③ `market_price` 差分为空（`price_for(direction)` 原样）；④ 新用例走策略真实 `evaluate_sync`/`evaluate` 路径（monkeypatch 固定 prob=0.35），修复前会真实失败，非源码字符串假测试。
 - **实测**：`test_t19_buyno_target_price.py` **17 通过 / 0 失败**；13 个测试文件全绿，T-18 的 34 项无回归；语义独立抽查 BUY_NO=0.65 / BUY_YES=0.35 ✅。
 - **状态变更**：P0-BUYNO-001 `OPEN` → ✅ **VERIFIED**。
-- **🎯 历史 P0 清至 7/12**：RISK-003[Gas]、RISK-004、EXEC-004、EXEC-005、GAMMA-001、FORECAST-001、**BUYNO-001** 全部 VERIFIED。**剩余 5 项无一可纯代码独立清零**：RISK-001（卡 UMA+MT-P3-04）、RISK-002/RISK-003[Intraday]（需授权设计）、P0-01[R10]（待复审，唯一可立即推进）、P0-02/03[R10]（待授权+外部输入）。
+- **🎯 历史 P0 清至 7/12**：GAS-001、RISK-004、EXEC-004、EXEC-005、GAMMA-001、FORECAST-001、**BUYNO-001** 全部 VERIFIED。**剩余 5 项无一可纯代码独立清零**：RISK-001（卡 UMA+MT-P3-04）、RISK-002/RISK-003[Intraday]（需授权设计）、P0-01[R10]（待复审，唯一可立即推进）、P0-02/03[R10]（待授权+外部输入）。
 - **终态**：`LIVE=NO-GO`；其余 Finding 不变。
 
 ### 41. P0-01[R10] 独立复审 — 判 VERIFIED（含条件）（2026-12-10）

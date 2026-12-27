@@ -42,10 +42,10 @@
 ## 验证门禁（每次改动后必跑）
 - **Rust 编译**：`cargo check --target x86_64-pc-windows-msvc`
   （需 `PROTOC=C:/Users/32389/tools/protoc/bin/protoc.exe`；protoc v25.1）
-- **Rust 测试**：`cargo test --target x86_64-pc-windows-msvc`（历史基线 337 passed / 0 failed）
+- **Rust 测试**：`cargo test --target x86_64-pc-windows-msvc`（**704 passed / 0 failed / 1 ignored**；口径来源 2026-12-25 NEX-003 独立门禁；`337` 是旧值；本轮提交零 Rust 改动，704 仍有效；**本轮未重跑 Rust**（如需绝对严谨须在可读环境复跑））
 - **Python venv**：`C:\Users\32389\.workbuddy\binaries\python\envs\default\Scripts\python.exe`
 - **Python 依赖**：`python -m pip install -r requirements-dev.txt`（含 pytest / pytest-asyncio）
-- **Python 测试**：`python -m pytest -q --ignore=db/tests`（现行基线 169 passed / 0 failed）；另跑 `pytest -q db/tests/test_migration_checksums.py`（1 passed，16/16 LF 哈希）。全量 `python -m pytest -q` 目前因本地 `testing.postgresql` / `initdb.exe` 路径换行环境问题在 `db/tests` setup 报错（环境边界，非代码失败；不声称通过）。
+- **Python 测试**：`python -m pytest -q --ignore=db/tests`（**现行基线 173 passed / 0 failed**；`169` 是旧值）；另跑 `pytest -q db/tests/test_migration_checksums.py`（1 passed，16/16 LF 哈希）。全量 `python -m pytest -q` 因本地 `db/tests` 的 `testing.postgresql` / `initdb.exe` 环境限制不声称通过。
   - `test_grpc.py` 的 async 用例已纳入 pytest（TST-001：改用 session 级 event loop 解决 grpc.aio 挂起）；脚本 runner `python test_grpc.py` 亦全绿。
 - 验收：Rust 编译 0 error；Python `pytest` 全绿；改动前先 `git status` 确认无在途未提交工作。
 
