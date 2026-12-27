@@ -1,5 +1,6 @@
 # T-17 独立复审报告 — P0-FORECAST-001 概率化 + BUYNO MISMATCH 发现
 
+> **编号勘误（2026-12-27）**：本文为历史记录；其中指代「Gas 费保护被硬编码 0 绕过」的 `P0-RISK-003` 现编号为 `P0-GAS-001`（历史别名 P0-RISK-003(Gas)）；`P0-RISK-003` 现仅指「盘中平仓 SELL Realized PnL 缺失」。
 - **复审方**：WorkBuddy（独立审计）
 - **日期**：2026-12-08
 - **被审**：OpenCode T-17 交付（HEAD `cbd2246`，提交 `3819350` + `cbd2246`）

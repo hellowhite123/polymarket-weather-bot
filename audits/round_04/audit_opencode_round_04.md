@@ -1,5 +1,6 @@
 # audit_opencode_round_04.md
 
+> **编号勘误（2026-12-27）**：本文为历史记录；其中指代「Gas 费保护被硬编码 0 绕过」的 `P0-RISK-003` 现编号为 `P0-GAS-001`（历史别名 P0-RISK-003(Gas)）；`P0-RISK-003` 现仅指「盘中平仓 SELL Realized PnL 缺失」。
 - **审查方**：OpenCode（`opencode-go/deepseek-v4.1-flash`）
 - **日期**：2026-09-17
 - **审计输入（代码快照）**：分支 `p0-blockers-2026-09-13`，commit `21fdcf8`（P1-035 测试补齐后）

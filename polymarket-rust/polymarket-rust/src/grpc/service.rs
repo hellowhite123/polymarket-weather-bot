@@ -2299,7 +2299,7 @@ impl ExecutionServiceImpl {
         report
     }
 
-    /// G1-003 / P0-RISK-003：获取当前 gas 价（gwei）供风控预检。
+    /// G1-003 / P0-GAS-001：获取当前 gas 价（gwei）供风控预检。
     ///
     /// - 未挂载 `FastExecutor` 或未配 `RpcPool`（mock / paper / 未接线）→ `Ok(0)`：不阻塞；
     ///   此类订单随后会因「FastExecutor 未初始化」被拒，不存在真实链上 Gas 风险。
@@ -2821,7 +2821,7 @@ impl pb::execution_service_server::ExecutionService for ExecutionServiceImpl {
 
         let notional = order.quantity * order.target_price;
 
-        // G1-003 / P0-RISK-003：取实时 gas 价供风控预检。有执行器但取价失败 → FAIL-CLOSED。
+        // G1-003 / P0-GAS-001：取实时 gas 价供风控预检。有执行器但取价失败 → FAIL-CLOSED。
         let gas_gwei = match self.gas_gwei_for_risk().await {
             Ok(g) => g,
             Err(e) => {
@@ -4274,7 +4274,7 @@ mod tests {
         assert!(parse_gas_price_hex_to_gwei("zzz").is_err());
     }
 
-    /// G1-003 / P0-RISK-003：Gas 超上限必须被风控拒绝（阈值逻辑不变，仅验证接线所依赖的门）。
+    /// G1-003 / P0-GAS-001：Gas 超上限必须被风控拒绝（阈值逻辑不变，仅验证接线所依赖的门）。
     #[test]
     fn test_gas_protection_rejects_high_gwei() {
         let cfg = RiskConfig {

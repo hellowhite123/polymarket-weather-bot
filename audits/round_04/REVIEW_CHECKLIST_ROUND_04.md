@@ -1,5 +1,6 @@
 # REVIEW_CHECKLIST_ROUND_04.md
 
+> **编号勘误（2026-12-27）**：本文为历史记录；其中指代「Gas 费保护被硬编码 0 绕过」的 `P0-RISK-003` 现编号为 `P0-GAS-001`（历史别名 P0-RISK-003(Gas)）；`P0-RISK-003` 现仅指「盘中平仓 SELL Realized PnL 缺失」。
 > 本文件供**独立审查 AI / Human** 使用，用于对 OpenCode（实施者）Round 04 产出做独立复核。
 > 依据：`AGENTS.md`、`docs/CODE_REVIEW_STANDARD.md`（三重证据 + 六态状态机 + §4 Finding 格式）。
 > **角色约束**：OpenCode 是本项目工程实施者，**不得自证 VERIFIED**；本清单只是待复核输入。

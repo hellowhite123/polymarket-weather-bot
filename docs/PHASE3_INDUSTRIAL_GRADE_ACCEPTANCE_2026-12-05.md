@@ -1,5 +1,6 @@
 # Phase 3 — 工业化实盘验收基线（PROPOSED）
 
+> **编号勘误（2026-12-27）**：本文为历史记录；其中指代「Gas 费保护被硬编码 0 绕过」的 `P0-RISK-003` 现编号为 `P0-GAS-001`（历史别名 P0-RISK-003(Gas)）；`P0-RISK-003` 现仅指「盘中平仓 SELL Realized PnL 缺失」。
 > **文档性质**：`PROPOSED` 验收基线。由 Human 于 2026-12-05 逐项确认目标，OpenCode 记录为可执行清单；2026-12-08 按 T-15 修订，2026-12-12 按 T-23 落盘 Human 三项裁定，状态 `FIXED_PENDING_REVIEW`。
 > **不是**独立验证，**不是** Finding 状态裁决；本文件**不产生**任何 `VERIFIED` / `CLOSED`。
 > **Document commit**：`0b16b7e`（本文件首次入库）。

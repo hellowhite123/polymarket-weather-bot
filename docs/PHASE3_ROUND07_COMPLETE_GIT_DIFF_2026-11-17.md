@@ -1,5 +1,6 @@
 # Phase 3 — Round 07 代码 Diff 归档
 
+> **编号勘误（2026-12-27）**：本文为历史记录；其中指代「Gas 费保护被硬编码 0 绕过」的 `P0-RISK-003` 现编号为 `P0-GAS-001`（历史别名 P0-RISK-003(Gas)）；`P0-RISK-003` 现仅指「盘中平仓 SELL Realized PnL 缺失」。
 - **日期**：2026-11-17
 - **分支 / HEAD**：`feature/trading-database` / `fe53960d232ac9b1738d68a75f48ccf31cc8708c`
 - **状态**：`FIXED_PENDING_REVIEW`（未独立复审）；整体 🔴 `LIVE NO-GO`

@@ -1,5 +1,6 @@
 # Phase 3 工业化实盘验收基线 — 审计方独立复审（WorkBuddy，2026-12-06）
 
+> **编号勘误（2026-12-27）**：本文为历史记录；其中指代「Gas 费保护被硬编码 0 绕过」的 `P0-RISK-003` 现编号为 `P0-GAS-001`（历史别名 P0-RISK-003(Gas)）；`P0-RISK-003` 现仅指「盘中平仓 SELL Realized PnL 缺失」。
 - **被审对象**：`PHASE3_INDUSTRIAL_GRADE_REVIEW_REQUEST_2026-12-05.md`（请求）+ 两份被审文档：
   - `PHASE3_ROUND10_P0_FACT_EXTRACT_2026-12-05.md`（`83d8829`）
   - `PHASE3_INDUSTRIAL_GRADE_ACCEPTANCE_2026-12-05.md`（`0b16b7e`）

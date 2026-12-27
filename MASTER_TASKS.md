@@ -2029,7 +2029,7 @@ python -m pytest -q
 
 | 桶 | 项 | 真实状态（BUG_TRACKER） | 正确动作 |
 |---|---|---|---|
-| **已 FIXED 待 VERIFIED** | P0-RISK-003[Gas]、P0-RISK-004、P0-EXEC-004、P0-EXEC-005 | 🟢 代码级 FIXED（09-17），未独立验证 | **不是「清零/处理」，是补三重证据（git diff + 测试 + 调用链）判 VERIFIED**；严禁自证 |
+| **已 FIXED 待 VERIFIED** | P0-GAS-001（历史别名 P0-RISK-003(Gas)）、P0-RISK-004、P0-EXEC-004、P0-EXEC-005 | 🟢 代码级 FIXED（09-17），未独立验证 | **不是「清零/处理」，是补三重证据（git diff + 测试 + 调用链）判 VERIFIED**；严禁自证 |
 | **BLOCKED 依赖 UMA / 外部样本** | P0-RISK-001（生产结算源 UMA + 跨重启持久化 BLOCKED）、P0-RISK-004（生产源未接通）、P0-03[R10]（无生产事件源/样本） | 🔴 PARTIAL / BLOCKED | **A 线内部无法闭环**，依赖 C 线（UMA）+ B 线（C2/C3 样本）；不得当作可独立清零项 |
 | **OPEN 待设计/实施** | P0-RISK-002（结算窗口 fail-closed）、P0-RISK-003[Intraday]（先设计不混 M1）、P0-BUYNO-001、P0-GAMMA-001、P0-FORECAST-001、P0-01[R10]（待复审）、P0-02[R10]（IN_PROGRESS） | 🔴 OPEN / IN_PROGRESS | 才是真正的「清零」对象；需 OpenCode 授权 + 六态状态机，不得跳过 |
 
@@ -2060,7 +2060,7 @@ python -m pytest -q
 >
 > 因此 G1 账务门**不是第 1 优先可直接推进项，而是需先授权 MT-P3-04 + 等外部凭据**。修正后排序如下。
 
-1. **4 项已 FIXED 待 VERIFIED**（P0-RISK-003[Gas] / P0-RISK-004 / P0-EXEC-004 / P0-EXEC-005）：**唯一零前置、纯审计动作**——补三重证据（git diff + 测试 + 调用链）判级。审计方可立即启动，不需 OpenCode 改代码、不需外部输入。**这才是真第 1 优先**。
+1. **4 项已 FIXED 待 VERIFIED**（P0-GAS-001（历史别名 P0-RISK-003(Gas)） / P0-RISK-004 / P0-EXEC-004 / P0-EXEC-005）：**唯一零前置、纯审计动作**——补三重证据（git diff + 测试 + 调用链）判级。审计方可立即启动，不需 OpenCode 改代码、不需外部输入。**这才是真第 1 优先**。
 2. **B 线 Human 侧拍板**（D1-A / D1-B / D2 / B5）：不拍板则 G1 账务门外部阻塞、P0-03[R10]、P1-02、T12-08 全部继续卡；是解锁面最大的动作。
 3. **G1 账务门**：需 Human 先授权 `MT-P3-04`（启动恢复门禁），再交 OpenCode 实现三项 recovery + completeness 接线；P0-01[R10] 复审可并行（FIXED_PENDING_REVIEW，仅需审计方出复审）。
 4. **C 线 UMA**：并行启动调查，产出接入条件清单，不阻塞 1/2/3。

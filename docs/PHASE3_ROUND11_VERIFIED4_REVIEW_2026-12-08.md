@@ -1,5 +1,6 @@
 # 4 项 FIXED 待验证项 — 独立验证报告（2026-12-08）
 
+> **编号勘误（2026-12-27）**：本文为历史记录；其中指代「Gas 费保护被硬编码 0 绕过」的 `P0-RISK-003` 现编号为 `P0-GAS-001`（历史别名 P0-RISK-003(Gas)）；`P0-RISK-003` 现仅指「盘中平仓 SELL Realized PnL 缺失」。
 - **复审方**：WorkBuddy（独立审计）
 - **对象**：P0-RISK-003[Gas]、P0-RISK-004、P0-EXEC-004、P0-EXEC-005
 - **基线**：`feature/trading-database`，代码基线 `1250970`

@@ -1,5 +1,6 @@
 # T-15 指令 — 工业化验收基线文档修订 + DEC-0013 三层立册（2026-12-08）
 
+> **编号勘误（2026-12-27）**：本文为历史记录；其中指代「Gas 费保护被硬编码 0 绕过」的 `P0-RISK-003` 现编号为 `P0-GAS-001`（历史别名 P0-RISK-003(Gas)）；`P0-RISK-003` 现仅指「盘中平仓 SELL Realized PnL 缺失」。
 > **性质**：审计方（WorkBuddy）出指令，OpenCode 执行。已综合 Gemini §10 与 GPT §11 两轮独立复审 + Human 2026-12-08 两项裁定。
 > **依据**：`docs/PHASE3_INDUSTRIAL_GRADE_REVIEW_WORKBUDDY_2026-12-06.md`（§10/§11/§11.6）、`BUG_TRACKER.md` §25/§26、`MASTER_TASKS.md` §7.12.22。
 
