@@ -37,7 +37,7 @@
 | P1 候选（Round 06 登记） | **OBS-FILL-04** 费用口径（成交 fee 固定 0、`feeRateBps` 未使用） | ⬜ **TODO（候选；费用来源待验证）**（见二-H §3） |
 | P0/P1 候选（Round 06 登记） | **OBS-FILL-05** 结算错误传播（`apply_settlement` 无错误返回） | 🔧 **FIXED（代码级；待独立验证；RV-001 / RV-005 残留缺陷 → 不得关闭）**（见二-H §3、二-K §4） |
 | P0/P1 候选（Round 06 登记） | **OBS-FILL-06** 订单方向权威源 | 🔧 **FIXED（代码级；待独立验证）**（见二-H §3） |
-| P0 阻塞（既有） | **OBS-FILL-07** `SettlementEvent` 缺生产级 `settlement_id` | ⛔ **未解决 / 阻塞**（POC-3 前禁止硬编码或未经验证派生；＝ `P0-03[R10]`）（见二-H §3、二-J §9） |
+| P0 阻塞（既有） | **OBS-FILL-07** `SettlementEvent` 缺生产级 `settlement_id` | ⛔ **未解决 / 阻塞**（POC-3 前禁止硬编码或未经验证派生；＝ `P0-03[R10]`）（见二-H §3、二-J §9） | 📌 关联说明（2026-12-27）：`P0-03[R10]` 经 Human 裁定已改为 `OPEN — 等外部输入`（T12-03 适配器 / T12-04 生产者 / G6 / Human）；`OBS-FILL-07` 自身「未解决 / 阻塞」状态未获裁定，维持原状，二者措辞差异待 Human 另行裁决。
 | P1 开放 | P1-RISK-UNIT-001（＝B3）风险单位不一致 | 🟠 不能关闭（R6-G1，须 proto 变更授权） |
 | P1 开放（新增） | **P1-RISK-015** 撤单后迟到成交 → 预留二次释放 + 终态倒退 | 🟠 **PARTIAL**（2026-12-24：NEX-004 终态倒退子项经 WorkBuddy 独立 review + Human 接受并合入 `3b1131a`，✅ **VERIFIED**（不标 CLOSED）；2026-12-25：NEX-003 pending/reserved 守恒实现（提交链 `7cb1bf4` → `2a047f5` → `bdd29a4` → `d3a0e75` → `c23383e`，末提交 `c23383e` 为 D6-B FAILED 审计回放/幂等修复）经独立 review 接受并完成 D1-A～D9-A follow-up + follow-up review APPROVE WITH COMMENTS（major 审计回放项已由 `c23383e` 修复）；非实施者 2026-12-25 独立门禁：Rust `cargo check` exit 0、`cargo test` 704 passed / 0 failed / 1 ignored（lib 655 + server 14 + p2p 34 + doctest 1）、`pytest -q --ignore=db/tests` 163 passed、`pytest -q db/tests/test_migration_checksums.py` 1 passed（16/16 LF 哈希）；全量 `pytest -q` 的 `db/tests` 仍为本地 `testing.postgresql`/`initdb.exe` 路径 CRLF/换行 setup 报错（环境项，不声称通过）；Human 接受 review 并授权合入，主分支 `feature/trading-database` 已 `fc9c611..3e8bbfb` fast-forward 合入（6 commits；本状态文档提交在其后）；预留二次释放子项记 🟢 **VERIFIED**（Verified By：WorkBuddy 独立 review + Human 接受（2026-12-25）+ 独立门禁（Rust full 704 passed / 0 failed / 1 ignored；Python gate 163 passed；checksum 16/16 LF hashes）；历史别名 `FIXED_PENDING_REVIEW` ≡ `FIXED` 保留）；**`fc9c611..79b4f64` 7 commits 已推送至 `79b4f64`、未 CLOSED**；总体保持 PARTIAL，`LIVE = NO-GO` 不变，见 §49） |
 | P1 开放（新增） | **P1-CONSIST-016** 已成交 in-doubt 永久锁死 TradingGate + 指纹时间戳过严 + cursor 未编码 | 🟠 OPEN（R6-G3） |
@@ -935,7 +935,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 
 ### 6. 本轮结论
 
-- 本轮**只登记**审查发现；**未修复**、**未关闭**任何 Finding，未修改任何代码。
+- 本轮**只登记**审查发现；**未修复**、**未关闭**任何 Finding，未修改任何代码。 📌 历史表述（2026-10-30）；2026-12-27 Human 裁定已将 `MT-P3-RV-001/002/003` 改为 `FIXED — 待独立复审`、`RV-004` 改为「门禁已实现；恢复链由 MT-P3-04（`b631f1c`）交付；RV-004 本身无独立复审」；子项 `SR-002`/`SR-003`/`FR-007`/`SRV-002` 仍 OPEN。原计数不作重写。
 - 修复需**另行授权**；建议顺序 `RV-001 → RV-003 → RV-002 → RV-004 → P1`。
 - P0 未闭合前，不得将 MT-P3-03 表述为“可验收”，不得声称启动恢复链路闭环。
 
@@ -1045,7 +1045,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 
 ### 8. 本轮结论
 
-- 本节**只登记**；39 项均**未修复**（`OPEN` / `NEEDS-VERIFICATION`），**未关闭**任何 Finding，未修改代码。
+- 本节**只登记**；39 项均**未修复**（`OPEN` / `NEEDS-VERIFICATION`），**未关闭**任何 Finding，未修改代码。 📌 历史表述（2026-10-30）；2026-12-27 Human 裁定已将 `MT-P3-RV-001/002/003` 改为 `FIXED — 待独立复审`、`RV-004` 改为「门禁已实现；恢复链由 MT-P3-04（`b631f1c`）交付；RV-004 本身无独立复审」；子项 `SR-002`/`SR-003`/`FR-007`/`SRV-002` 仍 OPEN。原计数不作重写。
 - 审查新增暴露的 P0：`SR-002`（精度）、`FR-001`（order 聚合重复累计）、`SVC-01/02`（内存 commit 错误被吞）、`SRV-001`（生产可能带病 READY）。
 - 关闭条件（源文件 §G）：每项须记录 commit、修改文件、测试名称与**真实输出**、数据库/重启/并发证据、独立复审结果；不得仅凭实施报告或单测数量关闭 P0；测试因环境初始化失败未执行成功**不得**记为通过。
 - `LIVE NO-GO` 不变；`P0-RISK-001 = PARTIAL`；`P0-RISK-004` 未 `VERIFIED/CLOSED`。 📌（历史表述，2026-10-19～10-30；已被 2026-12-08 独立审计判定取代：代码级预结算旁路 ✅ **VERIFIED**，生产结算源（UMA / C2 / C3）仍 ⛔ **BLOCKED**；Human 2026-12-27 裁定以该独立判为准；见 `docs/PHASE3_ROUND11_VERIFIED4_REVIEW_2026-12-08.md`、修复提交 `fe53960`）
@@ -1281,7 +1281,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 | `P1-09` | `FIXED_PENDING_REVIEW` | 增加 `limit_price` / `filled_at` / `fee_rate_bps` 冲突字段 |
 | `P1-14` | `FIXED_PENDING_REVIEW` | 字段级 scale；**outcome 修正为 4dp**（`NUMERIC(6,4)`） |
 
-**未开始**：`P0-02`（completeness/进程级测试）、`P0-03`（BLOCKED）、`P1-13`（BLOCKED）。
+**未开始**：`P0-02`（completeness/进程级测试）、`P0-03`（BLOCKED）、`P1-13`（BLOCKED）。 📌 历史表述（2026-12-27 Human 裁定）：`P0-03[R10]` 已改为 `OPEN — 等外部输入`（T12-03 适配器 / T12-04 生产者 / G6 / Human）；仍无生产事件源/样本，实质未变；旧 `BLOCKED` 表述仅为历史记载，原文不作改写。
 
 ### 12. Batch C 执行记录（2026-11-07，实施者自证）
 
@@ -1390,7 +1390,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 - `pnl_records`（审计表）用于 settlement↔fill 身份关联：若审查不接受，P0-01 应回退 BLOCKED，并改为审批 `fills.settlement_id` migration。
 - 同 token 仅允许一个 `ACCOUNTED settlement_id`（新增守卫）。
 - WAL `conflicts_with` 收紧（含 limit_price/filled_at/fee_rate_bps）；历史异常重复会 fail-closed。
-- `P1-02`、`P0-02`、`P0-03`、`P1-13` 状态不变（BLOCKED / IN_PROGRESS）。
+- `P1-02`、`P0-02`、`P0-03`、`P1-13` 状态不变（BLOCKED / IN_PROGRESS）。 📌 历史表述（2026-12-27 Human 裁定）：`P0-03[R10]` 已改为 `OPEN — 等外部输入`（T12-03 适配器 / T12-04 生产者 / G6 / Human）；仍无生产事件源/样本，实质未变；旧 `BLOCKED` 表述仅为历史记载，原文不作改写。
 
 ### 14. Round 07 资金安全整改执行记录（2026-11-17，实施者自证）
 
@@ -1463,7 +1463,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 |---|---|
 | `P0-01` | 证据支持修复有效；终验对拍一致；仍待独立复审（实施者不升级） |
 | `P0-02` | WAL↔Ledger 一致性已证实；交易所对账缺口由 `R7-REV-007` 证据化，维持 `IN_PROGRESS` |
-| `P0-03` | `BLOCKED` 维持，声称属实 |
+| `P0-03` | `BLOCKED` 维持，声称属实 | 📌 历史表述（2026-12-27 Human 裁定）：`P0-03[R10]` 已改为 `OPEN — 等外部输入`（T12-03 适配器 / T12-04 生产者 / G6 / Human）；仍无生产事件源/样本，实质未变；旧 `BLOCKED` 表述仅为历史记载，原文不作改写。
 | `P1-01` | 证据支持修复有效 |
 | `P1-02` | `BLOCKED` 维持；新增“有字段未接线”证据 |
 | `P1-05` | fail-closed 证据成立 |
@@ -1777,7 +1777,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 > **裁决**：✅ **APPROVE（文档修订层面）**。全部核心项经 git + 原文 + 码点独立核验属实；两条硬红线守住（T12-08 赢家来源未改、无静默定级/无 Finding 状态改动/无 VERIFIED-CLOSED）。附 1 处 P3（`ACCEPTANCE:8` review HEAD 写 9c727e5 未更新到 66099cd）。
 - **通过项**：F-12 三层证据 + 赢家红线、DEC-0013 三层（2 立册 D-02/D-07 + 2 引用补丁 D-03/D-08 + 11 挂起，D-06 挂起）、F-13 资产矩阵、F-11 故障模型、F-14 威胁模型、F-1 编号（码点断言）、F-15 22 条映射、F-16 事件簇 NOT CONFIRMED，及 10 项属实修订（REV-002/007/009/010/011/012/013/014/015/016）+ 附带 F-7/F-9。
 - **下一步**：① Human 追认 DEC-0013（先让 OpenCode 修 review HEAD）→ ② Human 裁定 F-10 敞口口径 / D-02 日亏口径 / IG-08 盲区 → ③ 按 F-15 矩阵排 G1 账务门。
-- **状态不变**：`LIVE=NO-GO`、P0-02[R10] IN_PROGRESS、P0-03[R10] BLOCKED、T12-08 P1/OPEN、Producer OFF、DEC-0013 PROPOSED、无 VERIFIED/CLOSED。
+- **状态不变**：`LIVE=NO-GO`、P0-02[R10] IN_PROGRESS、P0-03[R10] BLOCKED、T12-08 P1/OPEN、Producer OFF、DEC-0013 PROPOSED、无 VERIFIED/CLOSED。 📌 历史表述（2026-12-27 Human 裁定）：`P0-03[R10]` 已改为 `OPEN — 等外部输入`（T12-03 适配器 / T12-04 生产者 / G6 / Human）；仍无生产事件源/样本，实质未变；旧 `BLOCKED` 表述仅为历史记载，原文不作改写。
 
 ### 28. 三线作战图评估（GPT 2026-12-08 意见 + 审计方修正）
 
@@ -1785,7 +1785,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 > **框架采纳，三处须修正**：① A 线「逐项清零」表述过度简化，P0 真实状态分三桶；② 三线并非真并行，有硬依赖；③ C 线须收敛范围 + 独立取证。
 
 - **A 线三桶（回 §〇 核验后）**：
-  - **已 FIXED 待 VERIFIED**：P0-GAS-001、P0-RISK-004、P0-EXEC-004、P0-EXEC-005（🟢 代码级 FIXED 09-17）→ 动作是**补三重证据判级**，不是「清零」；严禁自证。
+  - **已 FIXED 待 VERIFIED**：P0-GAS-001、P0-RISK-004、P0-EXEC-004、P0-EXEC-005（🟢 代码级 FIXED 09-17）→ 动作是**补三重证据判级**，不是「清零」；严禁自证。 📌 历史表述（2026-10-19～10-30）；其中 `P0-RISK-004` 已被 2026-12-08 独立审计判定取代：代码级预结算旁路 ✅ VERIFIED，生产结算源仍 ⛔ BLOCKED；Human 2026-12-27 裁定以该独立判为准。证据：docs/PHASE3_ROUND11_VERIFIED4_REVIEW_2026-12-08.md、修复提交 `fe53960`。
   - **BLOCKED 依赖 UMA/外部样本**：P0-RISK-001（PARTIAL，生产结算源+持久化 BLOCKED）、P0-RISK-004（生产源未接通）、P0-03[R10]（BLOCKED）→ A 线内部无法闭环，依赖 C 线 + B 线 C2/C3。 📌（其中「P0-03[R10]（BLOCKED）」为历史表述，2026-12-08 §28 口径；已被 2026-12-27 Human 裁定取代为 🔴 **OPEN — 等外部输入**（T12-03 适配器 / T12-04 生产者 / G6 / Human）；实质未变，仍无生产事件源/样本）
   - **OPEN 待设计/实施**：P0-RISK-002、P0-RISK-003[Intraday]、P0-BUYNO-001、P0-GAMMA-001、P0-FORECAST-001、P0-01[R10]、P0-02[R10]（IN_PROGRESS）→ 真正的清零对象，需授权 + 六态状态机。
 - **交叉依赖**：P0-RISK-001/RISK-004 生产结算源、P0-03[R10] settlement_id 源 → 依赖 C 线；P0-03[R10] 另依赖 B 线 C2/C3。三线为**战略并行、执行有硬依赖**。 📌（「P0-03[R10] BLOCKED」为历史表述，2026-12-08 §28 口径；已被 2026-12-27 Human 裁定取代为 🔴 **OPEN — 等外部输入**（T12-03 适配器 / T12-04 生产者 / G6 / Human）；实质未变，仍无生产事件源/样本；上述依赖关系不变）
