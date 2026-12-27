@@ -1,6 +1,6 @@
 # BUG_TRACKER.md — 现有 BUG 清单
 
-**数据源**：GPT 修复进度清单（2026-08-26，16 项）＋ 8/25 第一版 P0 清单（14 项）＋ `docs/CODE_REVIEW_STANDARD.md` ＋ `MASTER_TASKS.md` ＋ **Round 05 完整源码审查与整改方案（2026-10-13）** ＋ **Round 05 独立终审裁决与 Round 06 双 AI 交叉核验清单（2026-10-14）**
+**数据源**：GPT 修复进度清单（2026-08-26，16 项）＋ 8/25 第一版 P0 清单（14 项）＋ `docs/CODE_REVIEW_STANDARD.md` ＋ `MASTER_TASKS.md` ＋ **Round 05 完整源码审查与整改方案（2026-10-13）** ＋ **Round 05 独立终审裁决与 Round 06 双 AI 交叉核验清单（2026-10-14）** ＋ **最新登记条目「§49」（2026-12-18～12-27）与「§50」（2026-12-27）**（当前 HEAD `f13ce2c`）
 **状态口径**：按六态状态机，GPT 的「✅已修 / 基本完成」仅等于 `FIXED`（代码已改、未验证），须补三重证据（git diff + 测试 + 调用链）才 `VERIFIED`。
 
 ---
@@ -73,7 +73,7 @@
 | P1 | 10+25 | 4 待修 + 5 待验证 + 1 遗留 + 25 新发现 | **10 项完成（09-10）+ 25 项待修（09-13 综合）**；**10-13 复查：P1-RISK-UNIT-001 / P1-010 仍开放，P1-009 部分闭环延期**；**10-14 Round 06 新增 2 项（P1-RISK-015 / P1-CONSIST-016）** |
 | **合计** | **17+48** | | |
 
-> **注（2026-10-21，Round 06 追加审查）**：新增 **6 项候选 Finding**（`OBS-FILL-01 ~ OBS-FILL-06`，见「二-H」）。级别尚未定级（P0 候选 4 项 / P1 候选 2 项），**未计入**上表历史数量；**未施工、未验证**，不得计入已修或已验证。
+> **注（2026-10-21，Round 06 追加审查；2026-12-27 状态对齐）**：新增 **6 项候选 Finding**（`OBS-FILL-01 ~ OBS-FILL-06`，见「二-H」）。级别尚未定级（P0 候选 4 项 / P1 候选 2 项），**未计入**上表历史数量；**当前状态以「二-H」§3 候选表为准**（不再适用笼统的「未施工、未验证」表述）：`OBS-FILL-01` / `OBS-FILL-02` = 🟡 **FIXED_PENDING_REVIEW**（2026-12-14 实证）、`OBS-FILL-03` / `OBS-FILL-05` / `OBS-FILL-06` = 🔧 **FIXED（代码级；待独立验证）**、`OBS-FILL-04` = ⬜ **TODO（候选；费用来源待验证）**；以上各项**均未达 `VERIFIED`**，不得计入已验证，`OBS-FILL-04` 仍未施工。另有既有阻塞 **`OBS-FILL-07`**（`SettlementEvent` 缺生产级 `settlement_id`）＝ ⛔ **未解决 / 阻塞**（见二-H §3、二-J §9）。
 
 
 **验证进展**：
@@ -552,12 +552,12 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 
 | 统一编号 | 级别 | 问题域 | 问题描述与根因定位 | 状态 | 归属任务组 |
 |---------|------|--------|-------------------|------|-----------|
-| **P0-BUYNO-001** | **P0** | 策略 / 聚合器 / Kelly 仓位 | **BUY_NO 概率、市价二次取反与限价错位（双 AI 共识）**：<br>① `multi_source.py`（及偏差策略）在 `BUY_NO` 时传入 `target_price = P(YES)`，但 `market_price` 传入了 `no_price (1 - P_mkt(YES))`；<br>② `position_sizer.py:_kelly` 在 `BUY_NO` 分支对 `price` 再算一次 `1 - price`（二次取反还原成 YES 价），且未将获胜概率转为 `p_win = 1 - p`，导致真实看空信号算出 `f* < 0`、`quantity = 0`；<br>③ 下游 `AggregatedOrder` 将 `P(YES)` 直接作为 `BUY_NO` 的下单限价发往 Rust，导致挂单价与 USDC 敞口计算失真。 | ⬜ TODO | **R6-G1** |
-| **P1-RISK-UNIT-001（B3）** | **P1** | Python 风控闸门 | **RiskGate 份额（Shares）与名义价值（USDC）单位混淆**：<br>`risk_gate.py` 的 `_check_position_limit` 与 `_check_global_exposure` 直接将 `order.quantity`（shares）与 `max_position_per_market`（USDC）相加比对；且 `RiskState.position_notionals` 缺少按方向成本计算的统一辅助方法。 | ⬜ TODO | **R6-G1** |
-| **P0-GAMMA-001** | **P0** | 上游市场发现（`market_discovery`） | **Gamma API 字段 JSON 字符串解析失败与静默 Mock 回退**：<br>`market_discovery/models.py` 假设 `outcomes` 与 `clobTokenIds` 为原生列表，但官方 API 常返回序列化 JSON 字符串（如 `'["Yes", "No"]'`），且 V2 市场可能使用 `positionIds`；`gamma_client.py` 在解析失败或网络异常时**静默回退到 Mock 假市场**，实盘存在**误交易假 token 风险**。 | ⬜ TODO | **R6-G2** |
-| **P0-FORECAST-001** | **P0** | 上游气象映射（`forecast_utils.py`） | **非降水指标返回物理量而非 [0, 1] 概率**：<br>`forecast_utils.py` 对温度返回摄氏度均值、对风速返回 m/s，后续策略却将其当作 `0~1` 概率与 `market.implied_probability` 相减计算偏差。必须根据市场阈值规则转换为概率，或对未配置阈值的非概率指标**显式跳过（Fail-Closed）**。 | ⬜ TODO | **R6-G2** |
+| **P0-BUYNO-001** | **P0** | 策略 / 聚合器 / Kelly 仓位 | **BUY_NO 概率、市价二次取反与限价错位（双 AI 共识）**：<br>① `multi_source.py`（及偏差策略）在 `BUY_NO` 时传入 `target_price = P(YES)`，但 `market_price` 传入了 `no_price (1 - P_mkt(YES))`；<br>② `position_sizer.py:_kelly` 在 `BUY_NO` 分支对 `price` 再算一次 `1 - price`（二次取反还原成 YES 价），且未将获胜概率转为 `p_win = 1 - p`，导致真实看空信号算出 `f* < 0`、`quantity = 0`；<br>③ 下游 `AggregatedOrder` 将 `P(YES)` 直接作为 `BUY_NO` 的下单限价发往 Rust，导致挂单价与 USDC 敞口计算失真。 | ✅ **VERIFIED（2026-12-08，T-19 交付独立复审；见 §39）** | **R6-G1** |
+| **P1-RISK-UNIT-001（B3）** | **P1** | Python 风控闸门 | **RiskGate 份额（Shares）与名义价值（USDC）单位混淆**：<br>`risk_gate.py` 的 `_check_position_limit` 与 `_check_global_exposure` 直接将 `order.quantity`（shares）与 `max_position_per_market`（USDC）相加比对；且 `RiskState.position_notionals` 缺少按方向成本计算的统一辅助方法。 | 🟠 **OPEN / WAITING_AUTHORIZATION**（proto `RiskState` 增配置字段属冻结契约变更，须 Human 明确授权；见二-E B3、二-F §三） | **R6-G1** |
+| **P0-GAMMA-001** | **P0** | 上游市场发现（`market_discovery`） | **Gamma API 字段 JSON 字符串解析失败与静默 Mock 回退**：<br>`market_discovery/models.py` 假设 `outcomes` 与 `clobTokenIds` 为原生列表，但官方 API 常返回序列化 JSON 字符串（如 `'["Yes", "No"]'`），且 V2 市场可能使用 `positionIds`；`gamma_client.py` 在解析失败或网络异常时**静默回退到 Mock 假市场**，实盘存在**误交易假 token 风险**。 | ✅ **VERIFIED（2026-12-08，T-16 交付独立复审；见 §32）** | **R6-G2** |
+| **P0-FORECAST-001** | **P0** | 上游气象映射（`forecast_utils.py`） | **非降水指标返回物理量而非 [0, 1] 概率**：<br>`forecast_utils.py` 对温度返回摄氏度均值、对风速返回 m/s，后续策略却将其当作 `0~1` 概率与 `market.implied_probability` 相减计算偏差。必须根据市场阈值规则转换为概率，或对未配置阈值的非概率指标**显式跳过（Fail-Closed）**。 | ✅ **VERIFIED（2026-12-08，T-17 交付独立复审；见 §35）** | **R6-G2** |
 | **P1-RISK-015**<br><sub>（源标签 `P1-B1-LATEFILL`）</sub> | **P1** | Rust 成交与撤单预留（`service.rs` / `order_state.rs`） | **撤单后迟到成交导致预留二次释放与终态倒退（B1 二审发现）**：<br>订单经 `settle_cancel` 转为 `Cancelled` 并释放全部 `remaining_size * limit_price` 预留后，若收到在途迟到 `TradeEvent`，`on_market_trade` **未检查订单是否已处于终态或剩余可释放额度**，再次按 `trade.size * limit_price` 释放预留（**偷扣同 token 其他挂单预留**），且将 `Cancelled` **倒退回** `PartialFilled/Filled`。 | 🟢 **预留二次释放子项 VERIFIED**（Verified By：WorkBuddy 独立 review + Human 接受（2026-12-25）+ 独立门禁（Rust full 704 passed / 0 failed / 1 ignored；Python gate 163 passed；checksum 16/16 LF hashes）；历史别名 `FIXED_PENDING_REVIEW` ≡ `FIXED`；NEX-003 提交链 `7cb1bf4` → `2a047f5` → `bdd29a4` → `d3a0e75` → `c23383e` 已随主分支 `feature/trading-database` `fc9c611..3e8bbfb` fast-forward 合入（状态文档提交 `79b4f64`）并推送至 `79b4f64`（`fc9c611..79b4f64` 7 commits），未 CLOSED）；**P1-RISK-015 总体仍 PARTIAL**；见 §49 | **R6-G3** |
-| **P1-CONSIST-016**<br><sub>（源标签 `P1-B2-INDOUBT`）</sub> | **P1** | Rust 状态同步（`state_sync.rs` / `server.rs`） | **已立即成交的 In-Doubt 订单永久锁死 TradingGate & 指纹时间戳过严（B2/A3 二审发现）**：<br>① 下单超时处于 `Received`（无 exchange_id）的订单若**已在交易所立即全部成交**，不会出现在 `/data/orders`（open orders）中，`resolve_in_doubt_orders` 仅查 open orders 导致该单**永远 `unresolved`**，`TradingGate` **永久卡死在 `Reconciling`**；<br>② `fingerprint_match` 要求 `created_at` **秒级严格相等**，跨秒延迟即匹配失败；<br>③ `A3` 分页 `next_cursor` 直接拼接**未做 URL 编码**。 | ⬜ TODO | **R6-G3** |
+| **P1-CONSIST-016**<br><sub>（源标签 `P1-B2-INDOUBT`）</sub> | **P1** | Rust 状态同步（`state_sync.rs` / `server.rs`） | **已立即成交的 In-Doubt 订单永久锁死 TradingGate & 指纹时间戳过严（B2/A3 二审发现）**：<br>① 下单超时处于 `Received`（无 exchange_id）的订单若**已在交易所立即全部成交**，不会出现在 `/data/orders`（open orders）中，`resolve_in_doubt_orders` 仅查 open orders 导致该单**永远 `unresolved`**，`TradingGate` **永久卡死在 `Reconciling`**；<br>② `fingerprint_match` 要求 `created_at` **秒级严格相等**，跨秒延迟即匹配失败；<br>③ `A3` 分页 `next_cursor` 直接拼接**未做 URL 编码**。 | 🟠 **OPEN（R6-G3；见 §〇「P1 开放（新增）」行）** | **R6-G3** |
 
 **Round 06 任务组归口**
 
