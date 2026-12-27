@@ -24,7 +24,7 @@ import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -601,45 +601,6 @@ async def scenario_3(tmpdir: str) -> Scenario:
 
 
 # ----------------------------------------------------------------
-# 生产缺陷 P1-PIPELINE-001: strategy_engine.pipeline 模块级函数名不一致
-# (进程内补齐别名, 不改文件)
-# ----------------------------------------------------------------
-
-def ensure_pipeline_alias() -> Optional[str]:
-    """补齐 strategy_engine.pipeline 缺失的 _normalize_location_safe 别名。
-
-    生产缺陷 P1-PIPELINE-001 (N1-4 S2 发现):
-      strategy_engine/pipeline.py:50  在**模块级**定义为
-      ``__normalize_location_safe`` (双下划线);
-      :1085 / :1109 却以 ``_normalize_location_safe`` (单下划线) 调用。
-
-    根因说明 (更正): 模块级的双下划线标识符**不受** Python 名字改写
-    (name mangling) 影响 —— 名字改写只发生在类体内部; 因此本缺陷与
-    "market_discovery 是否可导入"**无关**, 也不是导入失败引起的。
-    缺陷性质单纯是**定义名与调用名不一致** (双下划线 vs 单下划线):
-    模块内查找 ``_normalize_location_safe`` 找不到, 于是"注册表无匹配市场
-    -> 占位快照"分支必然抛 NameError。
-
-    这里只在当前进程内补一个别名 (不改文件 / 不改阈值 / 不改任何模块常量),
-    以便 S2 能跑完"预报 -> 策略 -> 聚合"整条链路。生产修复应由 MASTER_TASKS
-    授权后把 pipeline.py 内的函数定义名改为单下划线 (与调用点一致)。
-    该别名在 P1-PIPELINE-001 修复后必须移除, 并重跑三个场景。
-    """
-    import strategy_engine.pipeline as se_pipeline
-
-    if hasattr(se_pipeline, "_normalize_location_safe"):
-        return None
-    helper = getattr(se_pipeline, "__normalize_location_safe", None)
-    if helper is None:
-        return "strategy_engine.pipeline 既无 _normalize_location_safe 也无 __normalize_location_safe"
-    setattr(se_pipeline, "_normalize_location_safe", helper)
-    return (
-        "strategy_engine/pipeline.py:50 定义 __normalize_location_safe, "
-        ":1085/:1109 以 _normalize_location_safe 调用 -> 进程内补齐别名"
-    )
-
-
-# ----------------------------------------------------------------
 # 阈值登记 (透明披露)
 # ----------------------------------------------------------------
 
@@ -682,7 +643,7 @@ def print_threshold_register(config: StrategyConfig) -> None:
 # ----------------------------------------------------------------
 
 def print_known_deviations() -> None:
-    """打印本次验证的全部已知偏差 / 状态注入项 (四项, 逐条披露)。
+    """打印本次验证的全部已知偏差 / 状态注入项 (逐条披露)。
 
     目的: 读者必须知道本脚本哪些地方偏离了"完全生产链路"的状态, 以免把
     本次 PASS 误读为"生产链路无补丁全通过"。
@@ -711,15 +672,10 @@ def print_known_deviations() -> None:
     print("      以上全部**仅在当前进程内生效**: 未修改任何文件, 未发起任何网络请求,")
     print("      未落盘到仓库 data/ 目录 (写入全部在临时目录)。")
     print()
-    print("  [4] S2 依赖 —— 进程内别名 ensure_pipeline_alias()")
-    print("      S2 之所以能跑通, **仅**因为进程内补了一个别名, 绕开了尚未修复的")
-    print("      生产缺陷 P1-PIPELINE-001: strategy_engine/pipeline.py:50 定义")
-    print("      __normalize_location_safe (双下划线), 而 :1085 / :1109 以")
-    print("      _normalize_location_safe (单下划线) 调用 -> NameError。")
-    print("      (模块级双下划线标识符不受 Python 名字改写影响; 缺陷纯粹是")
-    print("       定义名与调用名不一致, 与 market_discovery 是否可导入无关。)")
-    print("      因此: **本脚本不代表 '未经任何补丁的生产全链路通过'**。")
-    print("      P1-PIPELINE-001 修复后, 该别名将被移除, 并重跑三个场景。")
+    print("  [注] 原生产缺陷 P1-PIPELINE-001 已在 commit 4c262f5 修复")
+    print("       (strategy_engine/pipeline.py:50 定义名与调用名统一为")
+    print("        _normalize_location_safe); S2 现直接跑未修改的生产代码,")
+    print("       本脚本不再做任何进程内别名/补丁。")
     print()
 
 
@@ -744,17 +700,6 @@ async def main() -> int:
 
         print_known_deviations()
 
-        alias_note = ensure_pipeline_alias()
-        if alias_note:
-            print("  [生产缺陷 P1-PIPELINE-001 / 进程内补齐]")
-            print(f"    {alias_note}")
-            print("    根因: 模块级双下划线标识符不受 Python 名字改写影响; 缺陷纯粹是")
-            print("          定义名 (双下划线) 与调用名 (单下划线) 不一致, 与 market_discovery")
-            print("          是否可导入无关。")
-            print("    未修改任何文件 / 阈值 / 模块常量; 生产修复需 MASTER_TASKS 授权。")
-            print("    P1-PIPELINE-001 修复后本别名将被移除, 并重跑三个场景。")
-            print()
-
         failed = 0
         total = 0
         for factory in (scenario_1, scenario_2, scenario_3):
@@ -768,8 +713,7 @@ async def main() -> int:
     if failed:
         print("  结论: FAIL —— 存在未通过的城市管线断言")
     else:
-        print("  结论: PASS —— 三个场景的城市门禁与全链路断言全部成立 (S2 依赖进程内")
-        print("         别名 ensure_pipeline_alias(), 详见上方 '已知偏差 / 状态注入')")
+        print("  结论: PASS —— 三个场景的城市门禁与全链路断言全部成立")
     print("=" * 66)
 
     return 0 if failed == 0 else 1
