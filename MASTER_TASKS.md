@@ -976,7 +976,7 @@ C:\Users\32389\.workbuddy\binaries\python\envs\default\Scripts\python.exe -m pyt
 | **MT-P3-01** | **Fill WAL 与摄取完整性**：定义 WAL 格式、fsync、校验、重放、冲突检测、轮转与安全清理；验证真实成交 API、分页、响应包装及对账水位 | MT-P3-00 | 🔧 **FIXED（代码 + 单测；待独立审查）** |
 | **MT-P3-02** | **订单身份与 PG 投影**：解决 `BUY_YES/BUY_NO` 持久化；审查 `0002`；实现 WAL → PG 幂等 UPSERT、外键与冲突处理 | MT-P3-01 | 🔧 **FIXED（代码 + 单测 + 真实 PG 集成；待独立审查）** |
 | **MT-P3-03** | **Settlement D1 事务**：Preview/Commit 分离、`SettlementAccountingRepo`、PG 事务、错误通道、幂等与 COMMIT 歧义恢复 | MT-P3-01、MT-P3-02 | 🔧 **FIXED（代码 + 单测 + 真实 PG 集成；待独立审查）** |
-| **MT-P3-04** | **启动恢复与 Ready/Halt**：恢复 WAL、PG Fill 投影、未完成 Settlement、`accounting_effects` 与持久化 Halt；恢复未完成或完整性未知时**禁止 Ready** | MT-P3-03 | ⬜ TODO（待授权） |
+| **MT-P3-04** | **启动恢复与 Ready/Halt**：恢复 WAL、PG Fill 投影、未完成 Settlement、`accounting_effects` 与持久化 Halt；恢复未完成或完整性未知时**禁止 Ready** | MT-P3-03 | 🔧 **FIXED（2026-12-10 Human 批准并实施：`b631f1c` / `d6c84b3` / `97a964d`；复审判 FIXED，见 §7.15.1 与 `BUG_TRACKER.md` §46；本行原记「⬜ TODO（待授权）」为 2026-12-08 前状态，2026-12-27 文档对齐更新）** |
 | **MT-P3-05** | **独立验证与审计关闭**：故障注入、真实 PG 集成、并发、崩溃恢复、迁移与回滚测试；运行 Rust/Python 验收命令；独立审查 Finding | MT-P3-04 | ⬜ TODO（待授权） |
 
 > **依赖性质**：MT-P3-01 → 02 → 03 → 04 → 05 为强序（事实源 → 投影 → 事务 → 恢复 → 验证）；任一包未通过验收，后续包不得开工。
@@ -2072,6 +2072,11 @@ python -m pytest -q
 
 > 待 Human 确认三线框架 + 修正后优先级；当前不产生任何授权，`MT-P3-04` 仍未批准。
 
+> 📌 **已被取代（2026-12-27 文档对齐）**：§7.14 为 2026-12-08 历史快照，**不作为当前状态依据**：
+> - `MT-P3-04`「仍未批准 / 待授权」为 12-08 当时状态；12-10 已由 Human 批准并实施（`b631f1c` / `d6c84b3` / `97a964d`），复审判 FIXED，见 §7.15.1 与 `BUG_TRACKER.md` §46；§7.2 工作包表 `MT-P3-04` 行已同步更新（`MT-P3-05` 行未动，仍 `⬜ TODO（待授权）`）。
+> - §7.14.1「OPEN 待设计/实施」桶中的 `P0-BUYNO-001` / `P0-GAMMA-001` 为 12-08 当时状态；`BUG_TRACKER.md` 顶部汇总表已记 2026-12-08 ✅ VERIFIED。
+> - §7.14.5 优先级 1～5 与「待 Human 确认」为当时建议，**不构成任何授权**；当前授权与状态一律以 `BUG_TRACKER.md` 条目正文与 §7.15 及之后各节为准。
+
 ---
 
 ### 7.15 2026-12-09 ~ 12-14 推进补录（2026-12-14 依 Git 历史回填）
@@ -2226,3 +2231,28 @@ python -m pytest -q
   - **验证（2026-12-27，实施者自测，非独立验证）**：**先红后绿** —— 修复前 `python -B -m pytest -p no:cacheprovider test_pipeline_registry_unmatched.py` → **退出码 1**、`4 failed`、`NameError: name '_normalize_location_safe' is not defined`（`strategy_engine/pipeline.py:1085` / `:1109`）；修复后同命令 → **退出码 0**、`4 passed`。修复后全量门禁 `python -B -m pytest -p no:cacheprovider --ignore=db/tests` → **173 passed / 0 failed**（原基线 169 + 新增 4），符合 Acceptance「保持 169 passed / 0 failed 且新增测试全绿」口径。注意：`pytest.ini` 已含 `addopts = -q`，命令中再额外加 `-q` 会变成 `-qq` 并隐藏统计行。
   - **影响 / 边界**：修复后仅使「占位 0.5」兜底**真正生效**（不再崩溃）；**并不使占位市场变为可交易**（占位 `token_id=unmatched_<loc>` 非真实市场）。
   - **状态 / 授权**：🟢 VERIFIED（2026-12-27；Verified By：非实施者审核〔4c262f5 仅 1 行 + 无别名 + :1085 分支经 verifier S2 实测走通〕+ 伯森先生独立复核；pytest 173 passed 未独立复跑；不标 CLOSED）；`LIVE = NO-GO` 不变。
+
+#### 7.15.10 DOC-ALIGN-001 文档口径对齐（2026-12-27 Human 指示「先做文档对齐」；🔧 FIXED，待独立复审）
+
+> **性质**：纯文档对齐任务，**零代码 / 零迁移 / 零 proto / 零配置改动**；不改动任何 Finding 的状态与级别，仅校正过期机制口径、过期 HEAD 指针与文档内部自相矛盾行。
+> **总状态**：🔴 `LIVE = NO-GO` 不变。
+
+- **DOC-ALIGN-001 — 🔧 FIXED（2026-12-27 实施者完成；待非实施者复审；不标 VERIFIED / CLOSED）**
+  - **Task ID**：`DOC-ALIGN-001`（授权：2026-12-27 伯森先生指示「先做 1（文档对齐），其他等 WorkBuddy 复审再决定」）。
+  - **Goal**：把文档记录与当前代码真实状态对齐，消除会误导后续实施的过期口径：
+    1. `AGENTS.md`「成交幂等」条目的 `FillLedger::claim_trade` / `RiskEngine::on_fill` 口径已失效（`claim_trade` 于 `a692590` 移除；`on_fill` 生产调用点于 NEX-003 `7cb1bf4` 移除），改为当前三态 API 口径并保留历史口径失效说明；
+    2. `BUG_TRACKER.md` P0-015 小节（09-16 VERIFIED）追加机制口径校正注记（不改状态）；
+    3. `BUG_TRACKER.md` 顶部「当前 HEAD `f13ce2c`」与快照块「基线 HEAD `0d4e75f`」追加当前 HEAD `ad29436` 与区间改动说明；
+    4. `BUG_TRACKER.md` Round 05 表 `P1-009` 行 `FIXED` 与顶部表 / §二-F `PARTIAL` 的口径差异追加注记（不改状态）；
+    5. `MASTER_TASKS.md` §7.2 工作包表 `MT-P3-04` 行由 `⬜ TODO（待授权）` 更新为 `🔧 FIXED`（依据 §7.15.1 与 `BUG_TRACKER.md` §46）；§7.14 追加「已被取代」注记。
+  - **Allowed Files**：`AGENTS.md`、`BUG_TRACKER.md`、`MASTER_TASKS.md`。
+  - **Forbidden**：
+    - 不得改动任何 `.rs` / `.py` / SQL 迁移 / proto / config / 阈值 / Risk Model / 交易语义 / 资金控制逻辑；
+    - 不得改动任何 Finding 的状态或级别（含 P0-015、P1-009、P1-035、MT-P3-04 的 VERIFIED / PARTIAL / OPEN 判定）；
+    - 不得改写（rebase / squash / amend / reset）任何已提交历史；不得 push；
+    - 不得删除或提交两个未跟踪废件 `REVIEW_BUNDLE_2026-12-27.md`、`polymarket-rust/polymarket-rust/REVIEW_BUNDLE_2026-12-27.md`（未获授权，保持未跟踪）；
+    - 不得 `git add` / commit（等 Human review）。
+  - **Required Tests**：无代码改动，**不跑** Rust / Python 门禁；仅需 `git status --short`、`git diff --stat`、`git diff` 供 Human review，并核对 `git diff` 内**无** `.rs` / `.py` / `.sql` / proto / config 文件。
+  - **Acceptance**：上述 5 项对齐完成且 `git diff` 仅含 3 个 `.md`；代码侧零改动；不产生任何状态晋升；状态机停在 `FIXED`（`VERIFIED` 由**非实施者**判定）。
+  - **实施（2026-12-27）**：见本轮 `git diff`（未提交）。核对依据（只读）：`polymarket-rust/polymarket-rust/src` 内 `claim_trade` 零命中；`.on_fill(` 仅命中 `fast/risk_engine.rs` 的 `#[cfg(test)]` 模块（`:2310` 起）内单测调用；`FillLedger` 三态 API 见 `fast/fill_records.rs:662/673/715/753`；`RiskEngine::on_trade_matched` / `on_trade_confirmed` / `on_trade_failed` 见 `fast/risk_engine.rs:981/1073/1168`；空 `trade_id` 拒绝点见 `fast/fill_identity.rs:131`、`grpc/service.rs:1614/2184/5971`、`fast/fill_records.rs:521/544/754/1204`、`fast/fill_wal.rs:53/730`、`fast/market_events.rs:413`、`fast/state_sync.rs:602`、`fast/trade_lifecycle.rs:225`、`fast/risk_engine.rs:1173`；`git diff --stat 0d4e75f..ad29436` = 20 文件，唯一 `.rs` 为 `f13ce2c` 注释级改名。
+  - **未纳入本任务（待 Human / WorkBuddy 复审后另议）**：`MT-P3-05` 行仍 `⬜ TODO（待授权）`；`BUG_TRACKER.md` `R5-002` 同号两义（§二-G VERIFIED 行 vs §三 kelly_fraction 未实施行）；`docs/REVIEW_PACKET_MT-P3-RV_BATCH1_2026-12-27.md` 头 `HEAD 1bcfe55` 与当前 `ad29436` 的快照漂移（纯文档区间，行号未变）；`BUG_TRACKER.md` §49 P1-RISK-015 条目内「仍 OPEN」措辞（同行已记 PARTIAL，未判为矛盾）；门禁基线独立复跑（Rust 704 / Python 173 / checksum 16/16）；`MT-P3-RV-001..004` 独立复审指派。

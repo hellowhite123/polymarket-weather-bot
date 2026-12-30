@@ -53,8 +53,22 @@
 ## 关键工程约定
 - **FAIL-CLOSED 哲学**：身份/数据异常时宁可漏记或拒绝，不可重复记账或错误放行。
   （例：空 `trade_id` 不得进入 `on_market_trade`，由 `poll_trades` / StateSync / `apply_recovery` 三处拦截）
-- **成交幂等**：同一 `trade_id` 仅入账一次，由 `FillLedger::claim_trade` 单点负责；
-  `on_market_trade` 是唯一调用 `RiskEngine::on_fill` 的路径。
+- **成交幂等**：同一 `trade_id` 仅入账一次，由 `FillLedger` 三态 API 单点负责
+  （`record` / `record_matched` / `confirm` / `fail`；
+  `polymarket-rust/polymarket-rust/src/fast/fill_records.rs:662/673/715/753`）；
+  `on_market_trade` 按 `TradeEvent.status` 三态分流，只调用 `RiskEngine::on_trade_matched` /
+  `on_trade_confirmed` / `on_trade_failed`
+  （`polymarket-rust/polymarket-rust/src/fast/risk_engine.rs:981/1073/1168`）。
+  空 `trade_id` 在入口与账本层一律 fail-closed 拒绝（`fill_identity.rs:131`、
+  `grpc/service.rs:1614/2184/5971`、`fast/fill_records.rs:521/544/754/1204`、
+  `fast/fill_wal.rs:53/730`、`fast/market_events.rs:413`、`fast/state_sync.rs:602`、
+  `fast/trade_lifecycle.rs:225`、`fast/risk_engine.rs:1173`，均相对
+  `polymarket-rust/polymarket-rust/src/`）。
+  📌 **历史口径已失效（2026-12-27 只读核对）**：旧文「由 `FillLedger::claim_trade` 单点负责；
+  `on_market_trade` 是唯一调用 `RiskEngine::on_fill` 的路径」不再成立 —— `claim_trade` 已于
+  `a692590`（2026-11-26）移除；`on_fill` 的生产调用点已于 NEX-003 `7cb1bf4` 移除
+  （`RiskEngine::on_fill` 仍定义于 `fast/risk_engine.rs:2155`，生产零调用，仅 `#[cfg(test)]`
+  模块（起于 `:2310`）内单测调用）。幂等性质不变，实现路径已换。
 - **风控两阶段**：预检（熔断 / 结算 / 亏损）→ 仓位 → 后检（仓位 / 暴露）。
 - 滑点：`|成交价 - 下单价| / 下单价`（始终 ≥0）；手续费 `fee_rate_bps` 默认 0。
 - Welford 在线算法滚动 μ/σ（O(1) 内存）；IQR 离群点检测仅用于温度（降水零膨胀，不适用）。

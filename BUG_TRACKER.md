@@ -1,6 +1,6 @@
 # BUG_TRACKER.md — 现有 BUG 清单
 
-**数据源**：GPT 修复进度清单（2026-08-26，16 项）＋ 8/25 第一版 P0 清单（14 项）＋ `docs/CODE_REVIEW_STANDARD.md` ＋ `MASTER_TASKS.md` ＋ **Round 05 完整源码审查与整改方案（2026-10-13）** ＋ **Round 05 独立终审裁决与 Round 06 双 AI 交叉核验清单（2026-10-14）** ＋ **最新登记条目「§49」（2026-12-18～12-27）与「§50」（2026-12-27）**（当前 HEAD `f13ce2c`）
+**数据源**：GPT 修复进度清单（2026-08-26，16 项）＋ 8/25 第一版 P0 清单（14 项）＋ `docs/CODE_REVIEW_STANDARD.md` ＋ `MASTER_TASKS.md` ＋ **Round 05 完整源码审查与整改方案（2026-10-13）** ＋ **Round 05 独立终审裁决与 Round 06 双 AI 交叉核验清单（2026-10-14）** ＋ **最新登记条目「§49」（2026-12-18～12-27）与「§50」（2026-12-27）**（当前 HEAD `ad29436`，2026-12-27 文档对齐更新）
 **状态口径**：按六态状态机，GPT 的「✅已修 / 基本完成」仅等于 `FIXED`（代码已改、未验证），须补三重证据（git diff + 测试 + 调用链）才 `VERIFIED`。
 
 ---
@@ -9,7 +9,7 @@
 
 ## 〇、当前总体裁决（2026-12-27 快照）
 
-> 📌 **快照日期：2026-12-27**（基线 HEAD `0d4e75f`，分支 `feature/trading-database`）。本块仅为**导航摘要**：**各 Finding 的权威状态以其条目正文为准**；本块与正文冲突时**以正文为准**。
+> 📌 **快照日期：2026-12-27**（基线 HEAD `0d4e75f`，分支 `feature/trading-database`；📌 2026-12-27 文档对齐：当前 HEAD 已推进至 `ad29436`，`0d4e75f..ad29436` = 6 commits 文档为主，唯一 `.rs` 改动为 `f13ce2c` 对 `polymarket-rust/polymarket-rust/src/grpc/service.rs` 的注释级 Finding ID 改名，无逻辑变更）。本块仅为**导航摘要**：**各 Finding 的权威状态以其条目正文为准**；本块与正文冲突时**以正文为准**。
 > 🔴 **LIVE = NO-GO** ｜ 最新登记条目见「§49」（2026-12-18～12-27）与「§50」（2026-12-27）
 
 | 阻塞类别 | 编号 | 状态 |
@@ -162,6 +162,12 @@
 
 **旺财查证结论（09-16）**：上游**代码层面允许**空 trade_id 产生——`TradeApiResponse.id`（market_events.rs:121）与 `RemoteTrade.id`（state_sync.rs:61）均带 `#[serde(default)]`，API 缺字段时得到 `""` 且**反序列化不失败**；且 poller 层去重对空 id 双重失效（market_events.rs:286 不去重、360 不记录）。详见 P1-035。
 
+> 📌 **机制口径校正（2026-12-27，只读核对；不改动 P0-015 的 VERIFIED 状态与级别）**：本节（09-16 VERIFIED）描述的实现路径已被后续提交取代，**结论「正常非空 `trade_id` 不会二次入账」仍成立**：
+> - `FillLedger::claim_trade` 已于 `a692590`（2026-11-26）移除；当前幂等由 `FillLedger::record` / `record_matched` / `confirm` / `fail`（`polymarket-rust/polymarket-rust/src/fast/fill_records.rs:662/673/715/753`）与 `fast/trade_lifecycle.rs` 三态账本承担。
+> - `RiskEngine::on_fill` 的**生产调用点**已于 NEX-003 `7cb1bf4` 移除；当前生产入账路径为 `on_market_trade` 三态分流 → `RiskEngine::on_trade_matched` / `on_trade_confirmed` / `on_trade_failed`（`fast/risk_engine.rs:981/1073/1168`；调用点 `grpc/service.rs:756/1717/1771/1849/1906/1990/2071/2116`）。`RiskEngine::on_fill` 仍定义于 `fast/risk_engine.rs:2155`，生产零调用（`#[cfg(test)]` 模块起于 `:2310`，其调用全在单测内）。
+> - 上文「残余边界风险 P1-035：`claim_trade("")` 当前返回 `true`，空 `trade_id` 不具备幂等保护」**已不成立**：空 `trade_id` 现被 fail-closed 拒绝（`fast/fill_identity.rs:131`、`grpc/service.rs:1614/2184/5971`、`fast/fill_records.rs:521/544/754/1204`、`fast/fill_wal.rs:53/730`、`fast/market_events.rs:413`、`fast/state_sync.rs:602`、`fast/trade_lifecycle.rs:225`、`fast/risk_engine.rs:1173`；路径相对 `polymarket-rust/polymarket-rust/src/`）。
+> - 本注记仅校正机制口径；**P1-035 的状态与级别不在本注记内改判**，以其条目正文与 Human 裁定为准。
+
 **阶段一（已完成 09-13）**：P0-013 → P0-014 → P0-015（Trade 一致性链）。
 **阶段二（已完成 09-13）**：P0-008（check-and-reserve 原子）+ P0-009（输入校验）+ P0-010/011（Nonce 并发分配 + 状态机）+ P0-012（Mempool capacity TOCTOU）。
 **阶段三（已完成 09-13）**：P0-007B（full_reconcile 自动恢复）。
@@ -223,6 +229,8 @@
 | P1-RISK-UNIT-001 | Python RiskGate shares/USDC 混淆 + 双权威 | ⛔ WAITING_AUTHORIZATION | 设计 B3（最高优先）；已从 R5-002 **剥离**（E4） |
 
 > 基线→新：见 commit `7c75285`。
+
+> 📌 **P1-009 状态口径（2026-12-27 文档对齐；不改动任何状态）**：上表 `P1-009` 行的 `🔧 FIXED` 仅指已实现子项（`in_doubt_orders()` / `resolve_in_doubt_orders` 唯一匹配 / `bind_remote_order` Received→Submitted 幂等）；Finding 整体状态以顶部汇总表与 §二-F 的 `PARTIAL` 为准（未闭环部分为 DCR-001 方案 A 已批准延期）。
 
 ---
 
