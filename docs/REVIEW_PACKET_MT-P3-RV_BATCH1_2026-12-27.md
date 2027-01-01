@@ -1,7 +1,7 @@
 # 独立复审包 — Round-07b Batch-1（`MT-P3-RV-001` … `MT-P3-RV-004`）
 
 > **生成日期**：2026-12-27
-> **快照**：`feature/trading-database` @ HEAD `1bcfe55`（只读核对；本文件不修改任何代码）
+> **快照**：`feature/trading-database` @ HEAD `1bcfe55`（只读核对；本文件不修改任何代码）｜📌 **快照漂移勘误（2027-01-01）**：复审基准**仍为 `1bcfe55`**，且**代码侧未变** —— `git diff --stat 1bcfe55..d279114` 仅含 `AGENTS.md` / `BUG_TRACKER.md` / `MASTER_TASKS.md` + 3 份 `docs/*.md`，**`.rs` / `.py` / `.sql` / proto / config 零改动**；复审完成时 HEAD 为 `ad29436`，回填后为 `d279114`，`BUG_TRACKER.md` / `MASTER_TASKS.md` 行号已推移 —— 引用**一律以「ID + 章节号」为准**。
 > **用途**：交给**非实施者**独立复审（拟 WorkBuddy 或 Gemini）。
 > **⚠️ 行号口径**：本文所有 `path:line` 基于 HEAD `1bcfe55`。`BUG_TRACKER.md` / `MASTER_TASKS.md` 后续文档批次会推移行号，**引用时请以「ID + 章节号」为准**，行号仅作定位辅助。
 > **状态机约束**：`VERIFIED` 只能由**非实施者**判定；实施者自证报告与静态审查**不得**用于标 `VERIFIED` / `CLOSED`（`BUG_TRACKER.md` §二-K 相关条目，`:1048`、`:1055`、`:1104`）。
@@ -19,6 +19,8 @@
 | 首个带 Batch-1 代码的提交 **`a692590`（2026-11-26）** | 代码入库 | **当前 HEAD ≠ `a692590` 快照**（见各条「后续改动」） |
 | 2026-11-07 Round 08 **静态**审查（`BUG_TRACKER.md:1084-1089`） | 静态审查 | 未重跑测试；明写「**不等于独立验证通过**」 |
 | 独立（非实施者）复审 | **不存在** | `docs/` 与 `audits/` 全库检索 `RV-00x` / `SR-001` / `FR-001` / `Batch 1` 无命中 |
+
+> 📌 **2027-01-01 勘误**：上表第 4 行「独立（非实施者）复审 = **不存在**」为 **2026-12-27 本包生成时点**的状态；该复审**已于同日完成** —— WorkBuddy（senior-developer，非实施者）结论 APPROVE WITH COMMENTS，报告 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`（归档提交 `2cdf7e7`），verdict 已回填 `BUG_TRACKER.md` §二-K §1（提交 `d279114`，Human 已批准回填）。本次复审**未**回填的子项 `SR-002` / `SR-003` / `FR-007` / `SRV-002` 保持 OPEN。
 
 ## 2. 复审条目
 

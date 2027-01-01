@@ -233,7 +233,7 @@
 | 项 | 内容 | 状态 |
 |----|------|------|
 | R5-001 | 集中度检查 TOCTOU（分母漏计 pending 预留）+ Sell 分支修正 | 已有实现、待验收（09-18 独立审查曾判 ✅ CONFIRMED，仍需补跑门禁） |
-| R5-002 | 建议仓位与资本脱节 — MultiSource `_calculate_quantity` | 已有实现、待验收（与 P1-RISK-UNIT-001 **分开追踪，不得合并**） |
+| R5-002 | 建议仓位与资本脱节 — MultiSource `_calculate_quantity` | ✅ 已验收 **VERIFIED**（2026-09-18 Round 05 独立审查；见 `BUG_TRACKER.md` §二-G §1「`R5-002 + A8`」——指数饱和 `edge = 1 - exp(-|dev|/σ)`、USDC 层 cap 后 `/cost` 转 shares；与 P1-RISK-UNIT-001 **分开追踪，不得合并**） |
 | R5-003 | `clean_forecast` 原地修改输入 | 已有实现、待验收 |
 | R5-004 | `AdaptiveWeighter` 最小权重语义 | 已有实现、待验收 |
 | R5-007 | 权益曲线年化因子硬编码 | 已有实现、待验收 |
@@ -408,7 +408,7 @@
 
 #### R5-002（P1）建议仓位与资本脱节 — MultiSource `_calculate_quantity`
 
-- **Status**: 🔧 **FIXED（09-18，待独立审查）** — V3 授权实施完成，commit `a2dde81`；报告 `docs/R5-002_IMPLEMENTATION_REPORT.md`
+- **Status**: 🔧 **FIXED（09-18，待独立审查）** — V3 授权实施完成，commit `a2dde81`；报告 `docs/R5-002_IMPLEMENTATION_REPORT.md`。📌 **2027-01-01 勘误**：「待独立审查」为 09-18 当时状态 —— 该项已于 2026-09-18 由独立审查判定 ✅ **VERIFIED**（见 `BUG_TRACKER.md` §二-G §1「`R5-002 + A8`」，🔒 禁止回退）；实际实施公式见下方「改法」行的 2027-01-01 勘误。
   - 公式：`edge=1−exp(−|market_dev|/σ)`（σ=`DeviationTracker.stats()` **残差σ**，非 z）；`advisory_notional=base_capital×kelly_fraction×edge`；**USDC cap** 后 `/cost` 得 shares；无效 σ/cost/参数→0
   - 资本：`AggregatorParams.from_env()`（`AGG_*` 唯一读取点）→ 装配注入 `MultiSourceStrategyParams`（策略内无 `os.getenv`）
   - 测试：T1–T12；`pytest` **123 passed**；mutation 捕获（线性 edge → 5 测试 FAILED）
@@ -417,7 +417,7 @@
 - **Owner**: OpenCode
 - **Allowed Files**: `strategy_engine/strategies/multi_source.py`、`strategy_engine/config.py`（仅新增 MultiSource 参数字段）、`test_multi_source.py`
 - **Forbidden**: 改 `max_position_per_market` 硬顶语义；改其他策略；改聚合器 Kelly 实现
-- **改法**: `MultiSourceStrategyParams` 增加 `kelly_fraction`（默认 0.25）、`base_capital`（默认 1000.0，与 `.env` AGG_* 对齐）；`_calculate_quantity` 改为 `kelly_fraction × base_capital × 价差优势系数`，`cap = min(结果, max_position_per_market)`。
+- **改法**: 📌 **2027-01-01 勘误 —— 本行为历史设计稿，已被实际实施取代（勿按此理解当前代码）**：`MultiSourceStrategyParams` 增加 `kelly_fraction`（默认 0.25）、`base_capital`（默认 1000.0，与 `.env` AGG_* 对齐）；`_calculate_quantity` 改为 `kelly_fraction × base_capital × 价差优势系数`，`cap = min(结果, max_position_per_market)`。**实际实施**（`strategy_engine/strategies/multi_source.py:443-446`、`:476-484`）为指数饱和 `edge = 1 - exp(-|market_dev| / dev_scale_sigma)`（σ = 残差标准差，非 z）、`advisory_notional = base_capital × kelly_fraction × edge`、**USDC 层** `cap = min(advisory_notional, max_position_per_market)` 后 `/cost` 得 shares；参数名沿用 `kelly_fraction`/`base_capital`，但「价差优势系数」**非线性**。状态以 `BUG_TRACKER.md` §二-G §1（`R5-002 + A8` VERIFIED）为准。
 - **Required Tests**: `test_multi_source.py` 断言金额受资本约束、同 dev_sigma 下不随 market_dev 线性飙升。
 - **Acceptance**: pytest 全绿。
 
@@ -977,7 +977,7 @@ C:\Users\32389\.workbuddy\binaries\python\envs\default\Scripts\python.exe -m pyt
 | **MT-P3-02** | **订单身份与 PG 投影**：解决 `BUY_YES/BUY_NO` 持久化；审查 `0002`；实现 WAL → PG 幂等 UPSERT、外键与冲突处理 | MT-P3-01 | 🔧 **FIXED（代码 + 单测 + 真实 PG 集成；待独立审查）** |
 | **MT-P3-03** | **Settlement D1 事务**：Preview/Commit 分离、`SettlementAccountingRepo`、PG 事务、错误通道、幂等与 COMMIT 歧义恢复 | MT-P3-01、MT-P3-02 | 🔧 **FIXED（代码 + 单测 + 真实 PG 集成；待独立审查）** |
 | **MT-P3-04** | **启动恢复与 Ready/Halt**：恢复 WAL、PG Fill 投影、未完成 Settlement、`accounting_effects` 与持久化 Halt；恢复未完成或完整性未知时**禁止 Ready** | MT-P3-03 | 🔧 **FIXED（2026-12-10 Human 批准并实施：`b631f1c` / `d6c84b3` / `97a964d`；复审判 FIXED，见 §7.15.1 与 `BUG_TRACKER.md` §46；本行原记「⬜ TODO（待授权）」为 2026-12-08 前状态，2026-12-27 文档对齐更新）** |
-| **MT-P3-05** | **独立验证与审计关闭**：故障注入、真实 PG 集成、并发、崩溃恢复、迁移与回滚测试；运行 Rust/Python 验收命令；独立审查 Finding | MT-P3-04 | ⬜ TODO（待授权） |
+| **MT-P3-05** | **独立验证与审计关闭**：故障注入、真实 PG 集成、并发、崩溃恢复、迁移与回滚测试；运行 Rust/Python 验收命令；独立审查 Finding | MT-P3-04 | ⬜ TODO（待授权）｜📌 2027-01-01 口径勘误（**状态不变**）：Batch-1 独立复审已于 2026-12-27 完成（WorkBuddy，senior-developer，非实施者；报告 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`）——`MT-P3-RV-001..003` 任务级已 ✅ VERIFIED、`MT-P3-RV-004` 任务级整体**不标 VERIFIED**（`SRV-002` 仍 OPEN）；子项 `SR-002`/`SR-003`/`FR-007`/`SRV-002` 仍 OPEN、`MT-P3-04` 未闭合 → 本包整体未关闭 |
 
 > **依赖性质**：MT-P3-01 → 02 → 03 → 04 → 05 为强序（事实源 → 投影 → 事务 → 恢复 → 验证）；任一包未通过验收，后续包不得开工。
 
@@ -1209,10 +1209,10 @@ python -m pytest -q
 
 | 编号 | 标题 | 级别 | 状态 | 归属 |
 |---|---|---|---|---|
-| `MT-P3-RV-001` | Settlement COMMIT ambiguity 与恢复 | P0 | 🔧 Batch 1 已修复（待复审） | MT-P3-03 修复轮 |
-| `MT-P3-RV-002` | `FillLedger::record()` 原子幂等 | P0 | 🔧 Batch 1 已修复（待复审） | MT-P3-01/03 修复轮 |
-| `MT-P3-RV-003` | Preview / Commit 绑定同一成交快照 | P0 | 🔧 Batch 1 已修复（待复审） | MT-P3-03 修复轮 |
-| `MT-P3-RV-004` | 生产启动强制 PG 与完整账务恢复 | P0 | ⚠️ 门禁已实现；恢复链由 MT-P3-04（`b631f1c`）交付；RV-004 本身无独立复审 | MT-P3-04 |
+| `MT-P3-RV-001` | Settlement COMMIT ambiguity 与恢复 | P0 | ✅ **VERIFIED**（2026-12-27；**仅限**已修复子项 `SR-001`/`SVC-02`；OPEN 子项 `SR-003`/`SR-002` 不在本次范围。复审人 WorkBuddy（senior-developer，非实施者），依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；Human 已批准回填（提交 `d279114`）；见 `BUG_TRACKER.md` §二-K §1） | MT-P3-03 修复轮 |
+| `MT-P3-RV-002` | `FillLedger::record()` 原子幂等 | P0 | ✅ **VERIFIED**（2026-12-27；**仅限**已修复子项 `FR-001`/`FR-003`/`FR-004`；`SR-003`/`SR-002` 仍 OPEN。勘误：报告 §7.2「`known_trade_matches` 忽略 `filled_at`」表述有误 —— 代码实际**比较** `filled_at`；复审人 WorkBuddy（非实施者），依据同上报告；Human 已批准回填；见 `BUG_TRACKER.md` §二-K §1） | MT-P3-01/03 修复轮 |
+| `MT-P3-RV-003` | Preview / Commit 绑定同一成交快照 | P0 | ✅ **VERIFIED**（2026-12-27；**仅限**已修复子项 `FR-002`/`FR-008`；`FR-007` 仍 OPEN；复审人 WorkBuddy（非实施者），依据同上报告；Human 已批准回填；见 `BUG_TRACKER.md` §二-K §1） | MT-P3-03 修复轮 |
+| `MT-P3-RV-004` | 生产启动强制 PG 与完整账务恢复 | P0 | ⚠️ **任务级整体不标 VERIFIED**（2026-12-27 复审结论 APPROVE WITH COMMENTS，任务级 NO）：门禁已实现；恢复链由 MT-P3-04（`b631f1c`）交付；子项 `SRV-001` 已单独 ✅ VERIFIED，`SRV-002` 仍 OPEN（其 OPEN 理由口径滞后于 HEAD，`run_startup_recovery_with_lifecycle` 已接线，待口径裁定）；复审人 WorkBuddy（非实施者），依据同上报告；见 `BUG_TRACKER.md` §二-K §1 | MT-P3-04 |
 | `MT-P3-RV-005` | Service `AlreadyApplied` / `Ambiguous` 错误处理 | P1 | 🔧 Batch 1 已修复（待复审） | MT-P3-03 修复轮 |
 | `MT-P3-RV-006` | `SettlementRepo` 幂等与数据完整性 | P1 | ⬜ TODO（未修复） | MT-P3-03 修复轮 |
 | `MT-P3-RV-007` | 数值精度与合法性 | P1 | ⬜ TODO（未修复） | MT-P3-03 修复轮 |
@@ -1222,9 +1222,9 @@ python -m pytest -q
 | `MT-P3-RV-011` | Fill Projection 与 watermark 生产接线 | P1 | ⬜ TODO（未接线） | MT-P3-04 |
 | `SR-011` ~ `SR-013`、`FR-010`、`SRV-008/009` | 时间戳范围、`fills_updated` 语义、测试隔离、slippage 口径、错误上下文与恢复输出 | P2 | ⬜ TODO | 各修复轮 |
 
-> **断点（2026-12-27）**：`MT-P3-RV-001` / `RV-002` / `RV-003` 代码已入库（`a692590`，2026-11-26），但**至今无任何非实施者独立复审**；`RV-004` 门禁已实现、恢复链由 `MT-P3-04`（`b631f1c`）交付，**RV-004 本身亦无独立复审**。四项均为「只做了一半」。
-> **下一步**：由非实施者（拟 WorkBuddy 或 Gemini）按 `docs/REVIEW_PACKET_MT-P3-RV_BATCH1_2026-12-27.md` 复审，逐条回填 verdict（APPROVE / APPROVE WITH COMMENTS / REJECT + 复审人身份 + 日期 + 复审的 commit + 门禁数字与退出码 + 是否可标 `VERIFIED`）；仍 OPEN 的子项 `SR-002` / `SR-003` / `FR-007` / `SRV-002` 不得随本次复审关闭。
-> **约束**：复审人**未定**；未回填 verdict 前不得标 `VERIFIED` / `CLOSED`；`LIVE = NO-GO` 不变。
+> **断点（2026-12-27；2027-01-01 勘误）**：`MT-P3-RV-001` / `RV-002` / `RV-003` 代码已入库（`a692590`，2026-11-26）——「**至今无任何非实施者独立复审**」为 **2026-12-27 复审前**的当时状态；该独立复审**已于 2026-12-27 完成**（WorkBuddy，senior-developer，非实施者；结论 APPROVE WITH COMMENTS），报告 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`（归档提交 `2cdf7e7`），verdict 已回填 `BUG_TRACKER.md` §二-K §1（提交 `d279114`）。`RV-004` 门禁已实现、恢复链由 `MT-P3-04`（`b631f1c`）交付；其复审同样已完成，但**任务级整体不标 VERIFIED**（仅 `SRV-001` 单独 VERIFIED，`SRV-002` 仍 OPEN）。
+> **下一步**：Batch-1（`RV-001..004`）复审**已闭合**；剩余 = 仍 OPEN 的子项 `SR-002` / `SR-003` / `FR-007` / `SRV-002`（**不得**随本批次关闭）+ `MT-P3-RV-005..011` 与 P2 候选的后续批次复审（沿用 `docs/REVIEW_PACKET_MT-P3-RV_BATCH1_2026-12-27.md` 同等格式：复审人身份 + 日期 + 复审的 commit + 门禁数字与退出码 + 是否可标 `VERIFIED`）。
+> **约束**：复审人已定为 WorkBuddy（senior-developer，非实施者）；未回填 verdict 前不得标 `VERIFIED` / `CLOSED`（Batch-1 已回填，其余仍适用）；`LIVE = NO-GO` 不变。
 
 ##### 7.9.2 定位参考（实施者自查，不作为“已修复/已复现”结论）
 
@@ -2255,4 +2255,38 @@ python -m pytest -q
   - **Required Tests**：无代码改动，**不跑** Rust / Python 门禁；仅需 `git status --short`、`git diff --stat`、`git diff` 供 Human review，并核对 `git diff` 内**无** `.rs` / `.py` / `.sql` / proto / config 文件。
   - **Acceptance**：上述 5 项对齐完成且 `git diff` 仅含 3 个 `.md`；代码侧零改动；不产生任何状态晋升；状态机停在 `FIXED`（`VERIFIED` 由**非实施者**判定）。
   - **实施（2026-12-27）**：见本轮 `git diff`（未提交）。核对依据（只读）：`polymarket-rust/polymarket-rust/src` 内 `claim_trade` 零命中；`.on_fill(` 仅命中 `fast/risk_engine.rs` 的 `#[cfg(test)]` 模块（`:2310` 起）内单测调用；`FillLedger` 三态 API 见 `fast/fill_records.rs:662/673/715/753`；`RiskEngine::on_trade_matched` / `on_trade_confirmed` / `on_trade_failed` 见 `fast/risk_engine.rs:981/1073/1168`；空 `trade_id` 拒绝点见 `fast/fill_identity.rs:131`、`grpc/service.rs:1614/2184/5971`、`fast/fill_records.rs:521/544/754/1204`、`fast/fill_wal.rs:53/730`、`fast/market_events.rs:413`、`fast/state_sync.rs:602`、`fast/trade_lifecycle.rs:225`、`fast/risk_engine.rs:1173`；`git diff --stat 0d4e75f..ad29436` = 20 文件，唯一 `.rs` 为 `f13ce2c` 注释级改名。
-  - **未纳入本任务（待 Human / WorkBuddy 复审后另议）**：`MT-P3-05` 行仍 `⬜ TODO（待授权）`；`BUG_TRACKER.md` `R5-002` 同号两义（§二-G VERIFIED 行 vs §三 kelly_fraction 未实施行）；`docs/REVIEW_PACKET_MT-P3-RV_BATCH1_2026-12-27.md` 头 `HEAD 1bcfe55` 与当前 `ad29436` 的快照漂移（纯文档区间，行号未变）；`BUG_TRACKER.md` §49 P1-RISK-015 条目内「仍 OPEN」措辞（同行已记 PARTIAL，未判为矛盾）；门禁基线独立复跑（Rust 704 / Python 173 / checksum 16/16）；`MT-P3-RV-001..004` 独立复审指派。
+  - **未纳入本任务（待 Human / WorkBuddy 复审后另议）** —— 📌 **2027-01-01 收口**（详见 §7.15.11 `DOC-ALIGN-002`）：WorkBuddy 独立复审已于 2026-12-27 完成（报告 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`，verdict 已回填 `BUG_TRACKER.md` §二-K §1）→ 末项「`MT-P3-RV-001..004` 独立复审指派」**已闭合**；其余各项处置：`MT-P3-05` 行加口径勘误（状态仍 `⬜ TODO（待授权）`）、`R5-002` 同号两义（§二-G VERIFIED 行 vs §四「未实施」行）已统一到实际实施口径、复审包头 `HEAD 1bcfe55` 漂移已加勘误（代码侧零改动，仅文档行号推移）、§49 P1-RISK-015「仍 OPEN」措辞已改为「总体仍 PARTIAL（未 CLOSED）」、门禁基线独立复跑（Rust 704 / Python 173 / checksum 16/16）与两个未跟踪 `REVIEW_BUNDLE` 废件处置见 §7.15.11。
+
+#### 7.15.11 DOC-ALIGN-002 复审收口后文档口径对齐（2027-01-01；🔧 FIXED，待非实施者复审）
+
+> **性质**：纯文档对齐任务，**零代码 / 零迁移 / 零 proto / 零配置 / 零阈值 / 零交易语义改动**；只校正**已被后续事实取代**的过期口径与自相矛盾行，**不产生任何新的状态晋升判断**（`VERIFIED` 的判定权仍属非实施者）。
+> **触发**：`MT-P3-RV-001..004` Batch-1 独立复审已于 2026-12-27 完成（WorkBuddy，非实施者）并回填 `BUG_TRACKER.md` §二-K §1（提交 `d279114`，Human 已批准），§7.15.10 的「未纳入本任务」清单所列前置条件（WorkBuddy 复审）**已满足**。
+> **总状态**：🔴 `LIVE = NO-GO` 不变。
+
+- **DOC-ALIGN-002 — 🔧 FIXED（2027-01-01 实施者完成；待非实施者复审；不标 VERIFIED / CLOSED）**
+  - **Task ID**：`DOC-ALIGN-002`（授权：2026-12-27 伯森先生「先做文档对齐，其他等 WorkBuddy 复审再决定」+ 2026-12-30 检查点「任务继续」；本轮 WorkBuddy 复审已完成，前置条件满足）。
+  - **Goal**：把 §7.15.10「未纳入本任务」清单逐项收口，全部为**口径对齐**：
+    1. `MT-P3-05` 行（§7.2）：**状态不变**（仍 `⬜ TODO（待授权）`），仅加口径勘误 —— Batch-1 复审已完成、四个子项仍 OPEN、`MT-P3-04` 未闭合 → 本包整体未关闭；
+    2. `R5-002` 同号两义：`BUG_TRACKER.md` §二-G §1「`R5-002 + A8` VERIFIED」vs §四「⏸️ 未实施」行 → 统一到**实际实施口径**（指数饱和 `edge = 1 - exp(-|market_dev|/dev_scale_sigma)`、USDC 层 cap 后 `/cost` 转 shares；`strategy_engine/strategies/multi_source.py:443-446`、`:476-484`）；同步勘误 `MASTER_TASKS.md` §7 分类整改表行、§7 详述块 `Status` 行与「改法」行（历史设计稿标注）；
+    3. `docs/REVIEW_PACKET_MT-P3-RV_BATCH1_2026-12-27.md` 头 `HEAD 1bcfe55` 漂移 → 加勘误：**复审基准仍为 `1bcfe55`**，`git diff --stat 1bcfe55..d279114` 仅含 3 个 `.md` + 3 份 `docs/*.md`，**代码侧零改动**；复审完成时 HEAD `ad29436`、回填后 `d279114`，行号推移一律以「ID + 章节号」为准；另补「独立复审 = 不存在」为生成时点状态的勘误；
+    4. `BUG_TRACKER.md` §49 `P1-RISK-015` 条目内「仍 OPEN」措辞 → 改为「**总体保持 PARTIAL（未 CLOSED —— 两个子项均已 VERIFIED）**」（`DECISIONS.md` 为**只追加**的决策日志，本轮**不**改动历史条目）；
+    5. `MT-P3-RV-001..004` 独立复审指派 → **本项已闭合**（报告 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`，归档提交 `2cdf7e7`，回填提交 `d279114`）；`MASTER_TASKS.md` §7.9.1 四行状态与 §7.9.1「断点 / 下一步 / 约束」三条注记同步为复审后口径；
+    6. 门禁基线独立复跑（Rust 704 / Python 173 / checksum 16/16）→ **见下方「门禁独立复跑」**；
+    7. 两个未跟踪 `REVIEW_BUNDLE_2026-12-27.md` 废件处置 → 见下方「废件处置」。
+  - **Allowed Files**：`MASTER_TASKS.md`、`BUG_TRACKER.md`、`docs/REVIEW_PACKET_MT-P3-RV_BATCH1_2026-12-27.md`。
+  - **Forbidden**：
+    - 不得改动任何 `.rs` / `.py` / SQL 迁移 / proto / config / 阈值 / Risk Model / Strategy / 交易语义 / 资金控制逻辑；
+    - 不得改动任何 Finding 的**级别**；不得**自行**把任何条目标为 `VERIFIED` / `CLOSED`（本轮只**传播**既有的非实施者判定，不作新判定）；
+    - 不得改写（rebase / squash / amend / reset）任何已提交历史；**不得 push**；
+    - 不得提交两个 `REVIEW_BUNDLE` 废件（按 §7.15.10 口径保持不入库）。
+  - **Required Tests**：本任务零代码改动，**不跑** Rust / Python 门禁为**必需项**；但仍执行**独立门禁复跑**以确认基线未漂移（结果见下），并提交 `git status --short`、`git diff --stat`、`git diff --check` 供复核。
+  - **Acceptance**：`git diff` 仅含 3 个 `.md`（`MASTER_TASKS.md`、`BUG_TRACKER.md`、`docs/REVIEW_PACKET_MT-P3-RV_BATCH1_2026-12-27.md`）；代码侧零改动；不产生任何新的状态晋升；工作区无未跟踪废件；状态机停在 `FIXED`（`VERIFIED` 由**非实施者**判定）。
+  - **实施（2027-01-01）**：上述 7 项逐条落地；`git diff --stat` = 3 个 `.md`；`git diff --check` 干净；`git status --short` = 3 个 `M`（无 `??`）。
+  - **门禁独立复跑（2027-01-01，独立执行，非实施者自测口径）**：基准 HEAD `d279114`（改动前树）；工具链 Python 3.13.14 / rustc 1.97.1 / cargo 1.97.1 / protoc v25.1（`C:/Users/32389/tools/protoc/bin/protoc.exe`）；crate root `polymarket-rust/polymarket-rust`。
+    - `cargo test --no-fail-fast --target x86_64-pc-windows-msvc`（`TRADING_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/postgres`）→ exit 0 = **704 passed / 0 failed / 1 ignored**（lib 655 + `server` 14 + `p0_production_validation` 34 + doctest 1）；
+    - 同命令**不设** `TRADING_DATABASE_URL` → 按设计 panic（`PG 环境缺失：TRADING_DATABASE_URL 未设置`，`src/fast/pg_test_support.rs:18`）= lib 581 passed / 74 failed / 1 ignored —— **环境缺口，非代码失败**；
+    - `cargo check --target x86_64-pc-windows-msvc` → exit 0，0 error（14 warning 为预存风格告警）；
+    - `python -m pytest --ignore=db/tests` → exit 0 = **173 passed / 0 failed**（`pytest.ini` 已含 `addopts = -q`，勿再加 `-q`）；
+    - `python -m pytest db/tests/test_migration_checksums.py` → exit 0 = **1 passed**，`db/migrations/*.sql` **16/16 LF SHA-256 匹配**。
+  - **废件处置（2027-01-01，裁决：归档出库，不删、不入库）**：两个未跟踪 `REVIEW_BUNDLE_2026-12-27.md`（根目录件内容 = `cargo test` 参数错误输出；`polymarket-rust/polymarket-rust/` 件 = 13/13 段全 `MISSING FILE`、标题 SHA `1bcfe55` 与正文 `Git HEAD: ad29436` 自相矛盾）均为**生成器废件**，非复审人收到的权威件（权威件 = `docs/REVIEW_PACKET_MT-P3-RV_BATCH1_2026-12-27.md` + `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`，均已入库）。处置 = **字节保留、移出仓库**至 `C:\Users\32389\AppData\Local\Temp\opencode\review-bundle-archive-2026-12-27\`（`REVIEW_BUNDLE_2026-12-27.md` + `polymarket-rust__REVIEW_BUNDLE_2026-12-27.md`），**未删除**、**未提交**；仓库工作区因此干净（§7.15.10「保持未跟踪」约束对「入库」仍然成立 —— 二者均未入库）。
+  - **未纳入本任务（后续另议）**：`MT-P3-RV-005..011` 与 P2 候选的后续批次复审；`SR-002` / `SR-003` / `FR-007` / `SRV-002` 四个 OPEN 子项（**不得**随 Batch-1 关闭）；`DECISIONS.md` 历史条目口径（只追加，不回改）；`MT-P3-04` / `MT-P3-05` 的**验收与关闭**（需独立验收 + Human 授权）。
