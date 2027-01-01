@@ -42,7 +42,7 @@
 ## 验证门禁（每次改动后必跑）
 - **Rust 编译**：`cargo check --target x86_64-pc-windows-msvc`
   （需 `PROTOC=C:/Users/32389/tools/protoc/bin/protoc.exe`；protoc v25.1）
-- **Rust 测试**：`cargo test --target x86_64-pc-windows-msvc`（**704 passed / 0 failed / 1 ignored**；口径来源 2026-12-25 NEX-003 独立门禁；`337` 是旧值；**2026-12-27 实施者复跑**：`cargo test --target x86_64-pc-windows-msvc` = **704 passed / 0 failed / 1 ignored**（lib 655 + server 14 + p2p 34 + doctest 1），退出码 0；独立门禁口径仍为 2026-12-25 NEX-003）
+- **Rust 测试**：`cargo test --target x86_64-pc-windows-msvc`（**704 passed / 0 failed / 1 ignored**；口径来源 2026-12-25 NEX-003 独立门禁；`337` 是旧值；**2026-12-27 实施者复跑**：`cargo test --target x86_64-pc-windows-msvc` = **704 passed / 0 failed / 1 ignored**（lib 655 + server 14 + **p0_production_validation 34** + doctest 1；2027-01-01 更正：集成测试 target 实为 `tests/p0_production_validation.rs`，此前误写「p2p 34」—— 仓库无 `p2p` target），退出码 0；独立门禁口径仍为 2026-12-25 NEX-003）
   - PG 集成测试需环境变量 `TRADING_DATABASE_URL`；未设置时**按设计 panic**（RUST-SKIP-001 / T-21 方案 A：no silent skip），表现为 **74 failed / lib 581 passed** —— 属**环境缺口**，非代码失败。DSN 形状：`postgresql://postgres@127.0.0.1:<port>/postgres`（端口随本地实例而定）。
 - **Python venv**：`C:\Users\32389\.workbuddy\binaries\python\envs\default\Scripts\python.exe`
 - **Python 依赖**：`python -m pip install -r requirements-dev.txt`（含 pytest / pytest-asyncio）
