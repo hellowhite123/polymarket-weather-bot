@@ -27,10 +27,10 @@
 | P0 账务门（R10 批次） | **MT-P3-04** 启动恢复三项（fill_projection_recovery / runtime_pnl_recovery / settlement_recovery） | 🔧 **FIXED（2026-12-10，T-22 交付独立复审 APPROVE；三项 unavailable 归零；T-22-R1 NULL 口径扫尾 §48）**（见 §45/§46/§48） |
 | P0（Round 07 审查） | **R7-REV-001** 同 token 不同 sid 并发竞争（无 DB 串行化、无并发测试） | 🔧 **FIXED_PENDING_REVIEW**（advisory lock + 唯一索引 + 3 个真实 PG 并发用例）（见 §15） |
 | P0 治理（Round 07 审查） | **R7-REV-006** DACL 损坏 + 整改未入库 | ✅ **VERIFIED**（审计方 2026-11-26；4 文件终验一致，Round 06/07 已 commit）（见 §15） |
-| P0 候选（Round 07b 审查） | **MT-P3-RV-001** Settlement COMMIT ambiguity 与恢复 | 🔧 **FIXED — 待独立复审**（Batch 1 实施者自证 2026-10-30；代码首次入库 `a692590`（2026-11-26）；**迄今无独立复审**；文件级仍 OPEN 子项：`SR-003`、`SR-002`、`FR-007`）（原登记「⬜ TODO（未修复）」，2026-10-30；已被 2026-12-27 Human 裁定取代）（见二-K §1） |
-| P0 候选（Round 07b 审查） | **MT-P3-RV-002** `FillLedger::record()` 原子幂等 | 🔧 **FIXED — 待独立复审**（Batch 1 实施者自证 2026-10-30；代码首次入库 `a692590`（2026-11-26）；**迄今无独立复审**；文件级仍 OPEN 子项：`SR-003`、`SR-002`、`FR-007`）（原登记「⬜ TODO（未修复）」，2026-10-30；已被 2026-12-27 Human 裁定取代）（见二-K §1） |
-| P0 候选（Round 07b 审查） | **MT-P3-RV-003** Preview / Commit 必须绑定相同成交快照 | 🔧 **FIXED — 待独立复审**（Batch 1 实施者自证 2026-10-30；代码首次入库 `a692590`（2026-11-26）；**迄今无独立复审**；文件级仍 OPEN 子项：`SR-003`、`SR-002`、`FR-007`）（原登记「⬜ TODO（未修复）」，2026-10-30；已被 2026-12-27 Human 裁定取代）（见二-K §1） |
-| P0 候选（Round 07b 审查） | **MT-P3-RV-004** 生产启动必须强制 PG 与完整账务恢复 | ⚠ **门禁已实现；恢复链由 MT-P3-04（`b631f1c`）交付；RV-004 本身无独立复审**（原登记「⬜ TODO（与 MT-P3-04 重叠）」，2026-10-30；已被 2026-12-27 Human 裁定取代）（见二-K §1） |
+| P0 候选（Round 07b 审查） | **MT-P3-RV-001** Settlement COMMIT ambiguity 与恢复 | ✅ **VERIFIED（2026-12-27；仅针对本行已修复子项，OPEN 子项 `SR-003`/`SR-002`/`FR-007` 不在本次 VERIFIED 范围内；复审人 WorkBuddy (senior-developer) non-implementer，依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`）**（原登记「🔧 FIXED — 待独立复审」，Batch 1 实施者自证 2026-10-30、`a692590` 首次入库；已被 2026-12-27 独立复审取代）（见二-K §1） |
+| P0 候选（Round 07b 审查） | **MT-P3-RV-002** `FillLedger::record()` 原子幂等 | ✅ **VERIFIED（2026-12-27；仅针对本行已修复子项，OPEN 子项 `SR-003`/`SR-002`/`FR-007` 不在本次 VERIFIED 范围内；复审人 WorkBuddy (senior-developer) non-implementer，依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`）**（原登记「🔧 FIXED — 待独立复审」，Batch 1 实施者自证 2026-10-30、`a692590` 首次入库；已被 2026-12-27 独立复审取代）（见二-K §1） |
+| P0 候选（Round 07b 审查） | **MT-P3-RV-003** Preview / Commit 必须绑定相同成交快照 | ✅ **VERIFIED（2026-12-27；仅针对本行已修复子项，OPEN 子项 `SR-003`/`SR-002`/`FR-007` 不在本次 VERIFIED 范围内；复审人 WorkBuddy (senior-developer) non-implementer，依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`）**（原登记「🔧 FIXED — 待独立复审」，Batch 1 实施者自证 2026-10-30、`a692590` 首次入库；已被 2026-12-27 独立复审取代）（见二-K §1） |
+| P0 候选（Round 07b 审查） | **MT-P3-RV-004** 生产启动必须强制 PG 与完整账务恢复 | ⚠ **任务级整体不标 VERIFIED**：`SRV-001` 已单独 ✅ **VERIFIED（2026-12-27；复审人 WorkBuddy (senior-developer) non-implementer，依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`）**；`SRV-002` 仍 OPEN，任务级整体待 SRV-002 口径裁定（原登记「门禁已实现；恢复链由 MT-P3-04（`b631f1c`）交付；RV-004 本身无独立复审」，已被 2026-12-27 独立复审取代）（见二-K §1） |
 | P0/P1 候选（Round 06 登记） | **OBS-FILL-01** Fill 事实持久化 | 🟡 **FIXED_PENDING_REVIEW（2026-12-14 实证；WAL↔PG 12 字段通过；交易所对账 provider 仍为桩、未验证）**（见二-H §3） |
 | P0/P1 候选（Round 06 登记） | **OBS-FILL-02** 启动恢复 / 冷启动重建 | 🟡 **FIXED_PENDING_REVIEW（WAL↔PG 双向完整性通过；交易所对账未验证）**（见二-H §3） |
 | P1 候选（Round 06 登记） | **OBS-FILL-03** 成交摄取完整性（分页 / 包装 / 500 条边界） | 🔧 **FIXED（代码级；待独立验证；禁止仅凭 WireMock 关闭）**（见二-H §3） |
@@ -899,12 +899,12 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 
 | 编号 | 主题 | 关键要求（摘要） | 状态 | 来源 |
 |---|---|---|---|---|
-| `MT-P3-RV-001` | Settlement COMMIT ambiguity 与恢复 | 区分“明确 COMMIT 失败”与“结果不确定”；歧义时按 `(account_id, settlement_id)` 查询持久化状态；仅确认 `Accounted` 才能恢复 `AlreadyApplied`；查询失败、状态未知或内存恢复失败必须 fail-closed/Halt；`FillLedger.commit_settlement()` 错误不得被忽略；不得重复记账或重复 `report_pnl` | 🔧 **FIXED — 待独立复审**（Batch 1 实施者自证 2026-10-30，报告 `docs/PHASE3_MT-P3-03_BATCH1_REMEDIATION_2026-10-30.md`（该报告第 222 行明示不得据此 VERIFIED/CLOSED）；代码首次入库 `a692590`（2026-11-26）；2026-11-07 Round 08 静态审查已见改动但明示非独立验证；`docs/`/`audits/` 内**迄今无独立复审**）｜文件级仍 OPEN 子项：`SR-003`、`SR-002`、`FR-007`（原登记「⬜ TODO（未修复）」，2026-10-30；已被 2026-12-27 Human 裁定取代） | SR-001、SVC-02 |
-| `MT-P3-RV-002` | `FillLedger::record()` 原子幂等 | 拒绝空 `trade_id`；相同 ID 相同内容 → Duplicate，不重复累计 order；相同 ID 不同内容 → Conflict，不覆盖原成交；seen IDs / fills / orders 聚合必须原子一致；WAL replay 的 claim 与 record 不得存在“已 claim、未写入、重放又跳过”的窗口 | 🔧 **FIXED — 待独立复审**（Batch 1 实施者自证 2026-10-30，报告 `docs/PHASE3_MT-P3-03_BATCH1_REMEDIATION_2026-10-30.md`（该报告第 222 行明示不得据此 VERIFIED/CLOSED）；代码首次入库 `a692590`（2026-11-26）；2026-11-07 Round 08 静态审查已见改动但明示非独立验证；`docs/`/`audits/` 内**迄今无独立复审**）｜文件级仍 OPEN 子项：`SR-003`、`SR-002`、`FR-007`（原登记「⬜ TODO（未修复）」，2026-10-30；已被 2026-12-27 Human 裁定取代） | FR-001/003/004 |
-| `MT-P3-RV-003` | Preview / Commit 必须绑定相同成交快照 | Preview 生成稳定快照/摘要；Commit 校验完整成交集合身份及关键字段（`trade_id`、order identity、token、side、size、price、fee 及计算字段）；Preview→Commit 必须有可证明的并发隔离策略，不能只依赖注释；固定遍历/累加顺序，明确金额精度与规范化比较策略；成交集合不同但数量/总 PnL 相同必须拒绝 | 🔧 **FIXED — 待独立复审**（Batch 1 实施者自证 2026-10-30，报告 `docs/PHASE3_MT-P3-03_BATCH1_REMEDIATION_2026-10-30.md`（该报告第 222 行明示不得据此 VERIFIED/CLOSED）；代码首次入库 `a692590`（2026-11-26）；2026-11-07 Round 08 静态审查已见改动但明示非独立验证；`docs/`/`audits/` 内**迄今无独立复审**）｜文件级仍 OPEN 子项：`SR-003`、`SR-002`、`FR-007`（原登记「⬜ TODO（未修复）」，2026-10-30；已被 2026-12-27 Human 裁定取代） | FR-002/008 |
-| `MT-P3-RV-004` | 生产启动必须强制 PG 与完整账务恢复 | 显式区分 production 与 paper/test；Production 下 DB URL 缺失、连接/schema 初始化失败、持久化状态无法读取，均不得 READY；Production 不得静默退化到内存结算；READY 前完成 WAL replay/completeness、Fill Projection recovery、`accounting_effects` 驱动的 runtime PnL recovery、未完成 settlement 检查/恢复、StateSync；任一必要恢复失败或结果不确定，保持非 READY | ⚠ **门禁已实现；恢复链由 MT-P3-04（`b631f1c`）交付；RV-004 本身无独立复审**（原登记「⬜ TODO（与 MT-P3-04 重叠）」，2026-10-30；已被 2026-12-27 Human 裁定取代） | SRV-001/002 |
+| `MT-P3-RV-001` | Settlement COMMIT ambiguity 与恢复 | 区分“明确 COMMIT 失败”与“结果不确定”；歧义时按 `(account_id, settlement_id)` 查询持久化状态；仅确认 `Accounted` 才能恢复 `AlreadyApplied`；查询失败、状态未知或内存恢复失败必须 fail-closed/Halt；`FillLedger.commit_settlement()` 错误不得被忽略；不得重复记账或重复 `report_pnl` | ✅ **VERIFIED（2026-12-27；仅针对本行已修复子项，OPEN 子项 `SR-003`/`SR-002`/`FR-007` 不在本次 VERIFIED 范围内；复审人 WorkBuddy (senior-developer) non-implementer，依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`）**（原登记「🔧 FIXED — 待独立复审」，Batch 1 实施者自证 2026-10-30，报告 `docs/PHASE3_MT-P3-03_BATCH1_REMEDIATION_2026-10-30.md` 第 222 行明示不得据此 VERIFIED/CLOSED；代码首次入库 `a692590`；2026-11-07 Round 08 静态审查非独立验证；已被 2026-12-27 独立复审取代） | SR-001、SVC-02 |
+| `MT-P3-RV-002` | `FillLedger::record()` 原子幂等 | 拒绝空 `trade_id`；相同 ID 相同内容 → Duplicate，不重复累计 order；相同 ID 不同内容 → Conflict，不覆盖原成交；seen IDs / fills / orders 聚合必须原子一致；WAL replay 的 claim 与 record 不得存在“已 claim、未写入、重放又跳过”的窗口 | ✅ **VERIFIED（2026-12-27；仅针对本行已修复子项，OPEN 子项 `SR-003`/`SR-002`/`FR-007` 不在本次 VERIFIED 范围内；复审人 WorkBuddy (senior-developer) non-implementer，依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`）**（原登记「🔧 FIXED — 待独立复审」，Batch 1 实施者自证 2026-10-30，报告 `docs/PHASE3_MT-P3-03_BATCH1_REMEDIATION_2026-10-30.md` 第 222 行明示不得据此 VERIFIED/CLOSED；代码首次入库 `a692590`；2026-11-07 Round 08 静态审查非独立验证；已被 2026-12-27 独立复审取代） | FR-001/003/004 |
+| `MT-P3-RV-003` | Preview / Commit 必须绑定相同成交快照 | Preview 生成稳定快照/摘要；Commit 校验完整成交集合身份及关键字段（`trade_id`、order identity、token、side、size、price、fee 及计算字段）；Preview→Commit 必须有可证明的并发隔离策略，不能只依赖注释；固定遍历/累加顺序，明确金额精度与规范化比较策略；成交集合不同但数量/总 PnL 相同必须拒绝 | ✅ **VERIFIED（2026-12-27；仅针对本行已修复子项，OPEN 子项 `SR-003`/`SR-002`/`FR-007` 不在本次 VERIFIED 范围内；复审人 WorkBuddy (senior-developer) non-implementer，依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`）**（原登记「🔧 FIXED — 待独立复审」，Batch 1 实施者自证 2026-10-30，报告 `docs/PHASE3_MT-P3-03_BATCH1_REMEDIATION_2026-10-30.md` 第 222 行明示不得据此 VERIFIED/CLOSED；代码首次入库 `a692590`；2026-11-07 Round 08 静态审查非独立验证；已被 2026-12-27 独立复审取代） | FR-002/008 |
+| `MT-P3-RV-004` | 生产启动必须强制 PG 与完整账务恢复 | 显式区分 production 与 paper/test；Production 下 DB URL 缺失、连接/schema 初始化失败、持久化状态无法读取，均不得 READY；Production 不得静默退化到内存结算；READY 前完成 WAL replay/completeness、Fill Projection recovery、`accounting_effects` 驱动的 runtime PnL recovery、未完成 settlement 检查/恢复、StateSync；任一必要恢复失败或结果不确定，保持非 READY | ⚠ **任务级整体不标 VERIFIED**：`SRV-001` 已单独 ✅ **VERIFIED（2026-12-27；复审人 WorkBuddy (senior-developer) non-implementer，依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`）**；`SRV-002` 仍 OPEN，任务级整体待 SRV-002 口径裁定（原登记「门禁已实现；恢复链由 MT-P3-04（`b631f1c`）交付；RV-004 本身无独立复审」，2026-10-30；已被 2026-12-27 独立复审取代） | SRV-001/002 |
 
-> **复审注意项（2026-12-27）**：`MT-P3-RV-002` —— 10-30 实施者报告 `docs/PHASE3_MT-P3-03_BATCH1_REMEDIATION_2026-10-30.md` §7.2（第 194 行）称 `known_trade_matches` **忽略** `filled_at`，但代码 `polymarket-rust/polymarket-rust/src/fast/fill_records.rs:541-552` 实际**会比较** `filled_at`。本条仅为**复审人需自行核对的不一致**，不改动任何结论；复审包见 `docs/REVIEW_PACKET_MT-P3-RV_BATCH1_2026-12-27.md` §2.2。
+> **复审注意项与勘误（2026-12-27）**：`MT-P3-RV-002` —— 10-30 实施者报告 `docs/PHASE3_MT-P3-03_BATCH1_REMEDIATION_2026-10-30.md` §7.2（第 194 行）称 `known_trade_matches` **忽略** `filled_at`，但代码 `polymarket-rust/polymarket-rust/src/fast/fill_records.rs:541-552` 实际**会比较** `filled_at`。**独立复审裁定**：§7.2 表述错误，代码确实比较 `filled_at`，与 `record` 同口径且有 `existing_filled_at` 回退（`service.rs:1621`），行为正确；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md` §3，原始复审包见 `docs/REVIEW_PACKET_MT-P3-RV_BATCH1_2026-12-27.md` §2.2。
 
 ### 2. P1（账务完整性、状态机、运行恢复）
 
@@ -951,7 +951,7 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 
 > **来源**：`C:\Users\32389\Downloads\BUGTRACKER_P3_FOUR_FILE_FINDINGS.MD`；逐字归档 `docs/PHASE3_FOUR_FILE_FINDINGS_2026-10-30.md`（SHA-256 `C8DA86AC…`，见归档文件）。
 > **审查对象**：`settlement_repo.rs`、`fill_records.rs`、`service.rs`、`server.rs`。
-> **性质**：基于既有源码静态审查记录；初始状态沿用源文件（默认 `OPEN` / `NEEDS-VERIFICATION`）。2026-10-30 **Batch 1 修复**的项已在表中标注 `FIXED-PENDING-REVIEW`（实施者声明，**未** `VERIFIED`/`CLOSED`），证据见 §9。
+> **性质**：基于既有源码静态审查记录；初始状态沿用源文件（默认 `OPEN` / `NEEDS-VERIFICATION`）。2026-10-30 **Batch 1 修复**的项已在表中标注 `FIXED-PENDING-REVIEW`（实施者声明，**未** `VERIFIED`/`CLOSED`），证据见 §9。📌 **2026-12-27 独立复审回填**：其中 `SR-001`、`SVC-02`、`FR-001`、`FR-003`、`FR-004`、`FR-002`、`FR-008`、`SRV-001` 共 8 项已升 `VERIFIED`（依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`，§9 状态汇总表同步）；`SR-003`、`SR-002`、`FR-007`、`SRV-002` 仍保持 OPEN。
 > **与 §二-K 的关系**：§二-K 为**任务级**汇总（`MT-P3-RV-001~011`）；本表为**文件级**明细（`SR/FR/SVC/SRV`）；二者为多对多映射（见 §7）。
 > **状态定义**（源文件口径）：`OPEN`＝未修复；`FIXED-PENDING-REVIEW`＝实施者称已修复待复审；`NEEDS-VERIFICATION`＝依赖调用方/DB/运行时确认；`VERIFIED`＝独立复审与验收通过；`CLOSED`＝满足关闭条件并留证。
 
@@ -961,8 +961,8 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 
 | ID | 优先级 | Finding | 状态 |
 |---|---|---|---|
-| `SR-001` | P0 | COMMIT 错误未充分区分确定失败与 ambiguity；真实 ambiguity 查询恢复路径需验证 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
-| `SR-002` | P0 | `num(f64)` 固定六位小数格式化，可能损失 PnL/size/price/fee/outcome 精度 | OPEN |
+| `SR-001` | P0 | COMMIT 错误未充分区分确定失败与 ambiguity；真实 ambiguity 查询恢复路径需验证 | ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW，2026-10-30 Batch 1） |
+| `SR-002` | P0 | `num(f64)` 固定六位小数格式化，可能损失 PnL/size/price/fee/outcome 精度 | OPEN（📌 2026-12-27 勘误：字面 `num(f64)` 固定 6 位在 `settlement_repo.rs:1878-1906` 已换成字段级 `quantize` scale，文字滞后；未逐项验证关闭） |
 | `SR-003` | P1 | 未验证空 `trade_id`，唯一索引仅对 `trade_id <> ''` 生效 | OPEN |
 | `SR-004` | P1 | `AlreadyApplied` 未比较完整 fills 集合身份 | OPEN |
 | `SR-005` | P1 | 已有 `accounting_effects` 时未完整验证 settlement canonical fields 与 effect 关联 | OPEN |
@@ -979,14 +979,14 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 
 | ID | 优先级 | Finding | 状态 |
 |---|---|---|---|
-| `FR-001` | P0 | 重复 `trade_id` 可能覆盖 fill 明细却再次累计 order 聚合 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
-| `FR-002` | P0 | Preview/Commit 只比较数量和 `actual_pnl.to_bits()`，未验证成交集合身份；并发隔离依赖调用方注释 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
-| `FR-003` | P1 | WAL rebuild 先 `claim_trade` 再 `record`，后续失败可能导致重放跳过成交 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
-| `FR-004` | P1 | fills / orders / seen_trade_ids 多锁更新不原子 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
+| `FR-001` | P0 | 重复 `trade_id` 可能覆盖 fill 明细却再次累计 order 聚合 | ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW，2026-10-30 Batch 1） |
+| `FR-002` | P0 | Preview/Commit 只比较数量和 `actual_pnl.to_bits()`，未验证成交集合身份；并发隔离依赖调用方注释 | ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW，2026-10-30 Batch 1） |
+| `FR-003` | P1 | WAL rebuild 先 `claim_trade` 再 `record`，后续失败可能导致重放跳过成交 | ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW，2026-10-30 Batch 1） |
+| `FR-004` | P1 | fills / orders / seen_trade_ids 多锁更新不原子 | ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW，2026-10-30 Batch 1） |
 | `FR-005` | P1 | `FillRecord::new()` 创建即 `Filled`，需核对是否可能代表未成交订单 | NEEDS-VERIFICATION |
 | `FR-006` | P1 | `compute_pnl()` 未知 side 返回 `0.0`，fail-open | OPEN |
 | `FR-007` | P1 | size/price/fee/PnL/聚合值缺统一 finite 与范围校验 | OPEN |
-| `FR-008` | P1 | 浮点 bit 比较与 `HashMap` 累加顺序可能导致账务比较不稳定 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
+| `FR-008` | P1 | 浮点 bit 比较与 `HashMap` 累加顺序可能导致账务比较不稳定 | ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW，2026-10-30 Batch 1） |
 | `FR-009` | P1 | `settle()` 与 `settle_by_token_with_pnl()` 逐笔 PnL 口径不一致 | OPEN |
 | `FR-010` | P2 | `total_slippage_pct` 简单累加百分比，缺加权口径 | OPEN |
 | `FR-011` | P2 | 找不到订单聚合时静默跳过 | OPEN |
@@ -996,8 +996,8 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 
 | ID | 优先级 | Finding | 状态 |
 |---|---|---|---|
-| `SVC-01` | P0 | `AlreadyApplied` 路径 `FillLedger` commit 失败只 `warn`，仍可能返回成功 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
-| `SVC-02` | P0 | Ambiguous COMMIT 查询 `Accounted` 后忽略 `FillLedger` commit 错误 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
+| `SVC-01` | P0 | `AlreadyApplied` 路径 `FillLedger` commit 失败只 `warn`，仍可能返回成功 | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1；本次 Batch-1 复审未纳入） |
+| `SVC-02` | P0 | Ambiguous COMMIT 查询 `Accounted` 后忽略 `FillLedger` commit 错误 | ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW，2026-10-30 Batch 1） |
 | `SVC-03` | P1 | PG path `count==0` 时 `Pending/Retryable` 可能被当作成功 noop | NEEDS-VERIFICATION |
 | `SVC-04` | P1 | consumer 错误路径是否可靠触发 Halt、Halt 持久化失败如何处理需验证 | NEEDS-VERIFICATION |
 
@@ -1005,8 +1005,8 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 
 | ID | 优先级 | Finding | 状态 |
 |---|---|---|---|
-| `SRV-001` | P0 | PG URL 缺失或 `SettlementRepo` 初始化失败仍继续启动，可能进入 READY | 🔧 FIXED-PENDING-REVIEW（2026-10-30 Batch 1） |
-| `SRV-002` | P0 | 启动代码未展示 WAL/Projection/PnL/未完成 settlement 完整恢复闸门 | ⚠️ 门禁已实现；恢复链未实现（依赖 MT-P3-04）— **仍 OPEN** |
+| `SRV-001` | P0 | PG URL 缺失或 `SettlementRepo` 初始化失败仍继续启动，可能进入 READY | ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW，2026-10-30 Batch 1） |
+| `SRV-002` | P0 | 启动代码未展示 WAL/Projection/PnL/未完成 settlement 完整恢复闸门 | ⚠️ 门禁已实现；恢复链未实现（依赖 MT-P3-04）— **仍 OPEN**（📌 2026-12-27 勘误：OPEN 理由「恢复链未实现」口径滞后于 HEAD，`run_startup_recovery_with_lifecycle` 已接线 `startup_gate.rs:441-500` / `bin/server.rs:718-781`；残余范围待单独逐项裁定） |
 | `SRV-003` | P1 | 后台对账恢复一致但未进入复核分支时，可能无法从 `Reconciling` 回 `Ready` | OPEN |
 | `SRV-004` | P1 | recovery 有 actions 但 `applied=0` 时可能跳过恢复后复核 | NEEDS-VERIFICATION |
 | `SRV-005` | P1 | 预留额度重建缺明确结果/额度校验 | NEEDS-VERIFICATION |
@@ -1062,19 +1062,19 @@ market_discovery 异常退出    → entrypoint 不立即退出 → container �
 
 > 依据：`OPENCODE_INSTRUCTIONS_P3_FOUR_FILE_REMEDIATION.md` §3；仅 Batch 1。
 > 报告：`docs/PHASE3_MT-P3-03_BATCH1_REMEDIATION_2026-10-30.md`。
-> 状态为**实施者声明**；**不得**据此 `VERIFIED`/`CLOSED`。
+> 状态为**实施者声明**；**不得**据此 `VERIFIED`/`CLOSED`。 📌 **2026-12-27 独立复审回填**：下表 `SR-001`、`SVC-02`、`FR-001`、`FR-003`、`FR-004`、`FR-002`、`FR-008`、`SRV-001` 共 8 项已升 `VERIFIED`（`SVC-01` 未纳入本次复审，仍 `FIXED-PENDING-REVIEW`；`SRV-002` 仍 OPEN）；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`。
 
 | Finding | 修复要点 | 状态 |
 |---|---|---|
-| `SR-001` | COMMIT 错误 → `Ambiguous`；COMMIT 前失败保持确定分类；服务层逐状态处理 | FIXED-PENDING-REVIEW |
-| `SVC-01` / `SVC-02` | 所有 `Accounted` 内存 commit 失败 → Halt + `LedgerCommit` | FIXED-PENDING-REVIEW |
-| `FR-001` | 拒绝空 `trade_id`；`Duplicate`/`Conflict`；订单聚合不重复累计 | FIXED-PENDING-REVIEW |
-| `FR-003` | 移除 claim→record 两步；WAL 重放单次原子入账 | FIXED-PENDING-REVIEW |
-| `FR-004` | 单 `RwLock<LedgerInner>` 覆盖 fills/orders/seen | FIXED-PENDING-REVIEW |
-| `FR-002` | Preview 稳定快照 + 摘要；Commit 全量校验 | FIXED-PENDING-REVIEW |
-| `FR-008` | 稳定排序累加 + bit 摘要；无 epsilon | FIXED-PENDING-REVIEW |
-| `SRV-001` | `TRADING_ENV` 显式化；production 缺 DB/仓储/Halt 不可读 → 启动失败 | FIXED-PENDING-REVIEW |
-| `SRV-002` | 启动恢复**门禁**已实现；恢复链本体未实现 → production 必然 fail-closed | ⚠️ 仍 OPEN（MT-P3-04） |
+| `SR-001` | COMMIT 错误 → `Ambiguous`；COMMIT 前失败保持确定分类；服务层逐状态处理 | ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW） |
+| `SVC-01` / `SVC-02` | 所有 `Accounted` 内存 commit 失败 → Halt + `LedgerCommit` | `SVC-01` FIXED-PENDING-REVIEW（本次未纳入复审）；`SVC-02` ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW） |
+| `FR-001` | 拒绝空 `trade_id`；`Duplicate`/`Conflict`；订单聚合不重复累计 | ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW） |
+| `FR-003` | 移除 claim→record 两步；WAL 重放单次原子入账 | ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW） |
+| `FR-004` | 单 `RwLock<LedgerInner>` 覆盖 fills/orders/seen | ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW） |
+| `FR-002` | Preview 稳定快照 + 摘要；Commit 全量校验 | ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW） |
+| `FR-008` | 稳定排序累加 + bit 摘要；无 epsilon | ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW） |
+| `SRV-001` | `TRADING_ENV` 显式化；production 缺 DB/仓储/Halt 不可读 → 启动失败 | ✅ VERIFIED（2026-12-27；WorkBuddy (senior-developer) non-implementer；依据 `docs/INDEPENDENT_REVIEW_MT-P3-RV_BATCH1_2026-12-27.md`；原 FIXED-PENDING-REVIEW） |
+| `SRV-002` | 启动恢复**门禁**已实现；恢复链本体未实现 → production 必然 fail-closed | ⚠️ 仍 OPEN（MT-P3-04；📌 2026-12-27 勘误：OPEN 理由「恢复链未实现」口径滞后于 HEAD，见 §二-L 文件级明细表） |
 
 **证据（2026-10-30）**
 
